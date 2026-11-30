@@ -214,9 +214,12 @@ def run_prompt(
     )
     lines.append(
         f"Notes: only when you learned something lasting that a later run needs (where a button is, an exact name, "
-        f"a trap, or a correction to a note), add it with `krewd routines notes {rid} --append \"...\"`, or fix the "
-        "note it corrects. Never note what this run did or found (\"checked in at 09:55\", \"no change needed\"): "
-        "your reply is kept as the run's summary. If nothing new was learned, leave the notes alone."
+        f"a trap). If a note above already covers it, fix that note: `krewd routines notes {rid} --replace \"OLD\" "
+        f"\"NEW\"` (or `--remove \"OLD\"`); add one with `--append \"...\"` only when no note covers it. Never "
+        "leave an old note next to the one that corrects it. A note never overrides the instructions: if what you "
+        "learned contradicts them, or contradicts a note and you are not sure which is right, do not write it; ask "
+        "the owner once in your reply. Never note what this run did or found (\"checked in at 09:55\", \"no "
+        "change needed\"): your reply is kept as the run's summary. If nothing new was learned, leave the notes alone."
     )
     lines.append(
         "Ask in this chat before anything consequential the instructions do not clearly allow, and wait for the "

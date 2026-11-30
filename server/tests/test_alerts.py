@@ -158,7 +158,12 @@ async def test_failed_routine_run_is_a_card_and_an_alarm_only_when_the_owner_ask
             break
         await asyncio.sleep(0.05)
     assert await hub.alerts.needs() == []
-    await hub.alerts.drain()
+    # The run's "done" alert is sent just after its cards close: wait for it, not only for pushes in flight.
+    for _ in range(100):
+        await hub.alerts.drain()
+        if len(fake.sent) >= 3:
+            break
+        await asyncio.sleep(0.05)
     levels = [m["data"]["l"] for m in fake.sent]
     assert levels == ["urgent", "critical", "action"]
 

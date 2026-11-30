@@ -175,10 +175,25 @@ async def run_prompt(request_id: int, sid: str, text: str, params: dict) -> None
     if "Scheduled run of the Krewd routine" in text or "Run started by the owner" in text:
         update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "m6",
                      "content": {"type": "text", "text": " routine-ran"}})
+    if "wakelater" in text:  # like Claude Code when a background command ends: a turn of its own, no prompt
+        task = asyncio.ensure_future(wake_later(sid))
+        woken.add(task)
+        task.add_done_callback(woken.discard)
     if "calls" in text:
         update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "m2",
                      "content": {"type": "text", "text": " calls=" + ",".join(f"{c[1]}:{c[2]}" for c in config_calls if c[0] == sid)}})
     send({"jsonrpc": "2.0", "id": request_id, "result": {"stopReason": "end_turn"}})
+
+
+woken: set = set()
+
+
+async def wake_later(sid: str) -> None:
+    await asyncio.sleep(0.3)
+    update(sid, {"sessionUpdate": "tool_call", "toolCallId": "bg1", "title": "Read the test results", "status": "in_progress"})
+    await asyncio.sleep(0.6)  # longer than the test's quiet time: a running tool keeps the turn open
+    update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": "bg1", "status": "completed"})
+    update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "w1", "content": {"type": "text", "text": "Woke up: tests passed."}})
 
 
 async def main() -> None:

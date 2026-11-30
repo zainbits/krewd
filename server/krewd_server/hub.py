@@ -49,10 +49,13 @@ CHAT_ID_RE = re.compile(r"(?<![0-9a-fA-F-])([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-
 SCHEDULER_TICK = 15  # seconds between looks for due routines
 PROBE_RETRY = 60.0  # seconds before probing an engine again after a failed probe
 RUN_SUMMARY_MAX = 2000
+AGENT_TURN_QUIET = 20.0  # seconds without output (and no tool running) that end a turn the agent started itself
+AGENT_TURN_CONTENT = ("agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan")
 RESULT_MAX = 20000  # characters of a reply sent back to the chat that asked for it
 MAX_HOPS = 4  # replies sent back in a chain (a sub-agent of a sub-agent...) before the next one stops owing one
 NO_RETURN = ("compact", "switch", "routine")  # Krewd's own turns: their replies never go back to another chat
 NOTES_MAX = 8000
+NOTES_HISTORY_KEEP = 50  # earlier texts of a routine's notes kept for undo
 TRIGGER_NAME = re.compile(r"^[a-z0-9][a-z0-9 _-]{0,39}$")
 HANDOVER_PROMPT = (
     "Krewd is compacting this chat: the owner asked to start a fresh agent session that keeps only what "
@@ -112,6 +115,11 @@ class Runtime:
     usage: dict[str, Any] | None = None
     last_error: str | None = None  # the running turn's error, for its alert
     turn_messages: list[uuid.UUID] = field(default_factory=list)  # messages the running turn started with or took in
+    # A turn the agent started by itself, without a prompt from Krewd (Claude Code wakes up when a background
+    # command it started ends): Krewd still shows it as running, with Stop and the tab lock, until it goes quiet.
+    agent_turn: bool = False
+    agent_turn_tools: set[str] = field(default_factory=set)
+    agent_turn_watch: asyncio.Task | None = None
 
 
 def _mtime(path: Any) -> float:
@@ -267,6 +275,23 @@ def _first_line(text: str, limit: int) -> str:
     line = text.strip().splitlines()[0] if text.strip() else ""
     return line if len(line) <= limit else line[: limit - 1] + "…"
 
+
+
+def _swap_passage(text: str, old: str, new: str) -> str:
+    """`old` (found once) replaced by `new`; removing a whole line also removes its line break."""
+    i = text.index(old)
+    j = i + len(old)
+    if not new and (i == 0 or text[i - 1] == "\n") and (j == len(text) or text[j] == "\n"):
+        if j < len(text):
+            j += 1  # the line's own break
+        elif i > 0:
+            i -= 1  # the last line: drop the break before it
+    return text[:i] + new + text[j:]
+
+
+def _tidy_notes(text: str) -> str:
+    """Notes after a passage was replaced or removed: no runs of blank lines, no blank start or end."""
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(line.rstrip() for line in text.splitlines())).strip()
 
 class Hub:
     def __init__(self, settings: Settings, pool: asyncpg.Pool):
@@ -1571,7 +1596,7 @@ class Hub:
         await self._stop_turn(rt)
 
     async def _stop_turn(self, rt: Runtime) -> None:
-        if rt.running:
+        if rt.running and not rt.agent_turn:
             rt.cancel_requested = True
         for approval_id, (sid, _) in list(self.waiters.items()):
             if sid == rt.id:
@@ -1579,6 +1604,70 @@ class Hub:
         proc = self.procs.get(rt.engine)
         if proc and proc.alive and rt.agent_session:
             await proc.notify("session/cancel", {"sessionId": rt.agent_session})
+        if rt.agent_turn:
+            await self._agent_turn_ended(rt, "cancelled")
+
+    # turns the agent starts by itself
+
+    async def _agent_turn_started(self, rt: Runtime) -> None:
+        rt.agent_turn, rt.agent_turn_tools = True, set()
+        rt.running, rt.cancel_requested = True, False
+        rt.assistant_run, rt.assistant_text = None, ""
+        rt.turn_tabs = set()
+        rt.last_error = None
+        log.info("agent of %s started a turn by itself", rt.id)
+        await self._set_status(rt, "running")
+        await self.emit(rt.id, "turn_start", {"message_id": None, "by": "agent"})
+
+    def _watch_agent_turn(self, rt: Runtime) -> None:
+        if rt.agent_turn_watch and not rt.agent_turn_watch.done():
+            rt.agent_turn_watch.cancel()
+        rt.agent_turn_watch = asyncio.create_task(self._agent_turn_quiet(rt))
+
+    async def _agent_turn_quiet(self, rt: Runtime) -> None:
+        try:
+            while rt.agent_turn:
+                await asyncio.sleep(AGENT_TURN_QUIET)
+                busy = [t for t in rt.agent_turn_tools
+                        if rt.tools.get(t, {}).get("status") in (None, "pending", "in_progress")]
+                if rt.agent_turn and not busy:
+                    await self._agent_turn_ended(rt, "end_turn")
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            log.exception("ending the agent's own turn failed for %s", rt.id)
+
+    def _agent_turn_over(self, rt: Runtime) -> None:
+        """Forget an agent's own turn without ending it in the chat (a Krewd turn takes over)."""
+        rt.agent_turn, rt.agent_turn_tools = False, set()
+        watch, rt.agent_turn_watch = rt.agent_turn_watch, None
+        if watch and not watch.done() and watch is not asyncio.current_task():
+            watch.cancel()
+
+    async def _agent_turn_ended(self, rt: Runtime, stop_reason: str) -> None:
+        if not rt.agent_turn:
+            return
+        self._agent_turn_over(rt)
+        rt.running = False
+        await self._flush_text(rt)
+        preview = _first_line(_plain(rt.assistant_text), PREVIEW_MAX) if rt.assistant_text else None
+        await self.pool.execute(
+            """update sessions set status = 'idle', usage = coalesce($2, usage),
+                   last_text = coalesce($3, last_text), updated_at = now() where id = $1""",
+            rt.id, rt.usage, preview,
+        )
+        end: dict[str, Any] = {"stop_reason": stop_reason, "usage": None, "preview": preview, "by": "agent"}
+        handed = shared_files.mentioned(rt.assistant_text, self.settings.shared)
+        if handed:
+            end["files"] = handed
+        named = await self.named_chats(rt.assistant_text, exclude=rt.id)
+        if named:
+            end["chats"] = named
+        await self.emit(rt.id, "turn_end", end)
+        if stop_reason != "cancelled":
+            await self._alert_chat(rt.id, "finished", "action", "{title}", preview or "Finished")
+        await self.emit_session(rt.id)
+        rt.wake.set()  # messages that waited behind it
 
     def restart(self) -> None:
         """Emergency restart from the app: stop every agent process group, then exit.
@@ -2000,6 +2089,7 @@ class Hub:
         meta: dict[str, Any] | None = None,
         chats: list[dict[str, Any]] | None = None,
     ) -> None:
+        self._agent_turn_over(rt)  # a prompt now: this turn carries on what the agent was doing by itself
         rt.assistant_run, rt.assistant_text = None, ""
         rt.running, rt.cancel_requested = True, False
         rt.turn_tabs = set()
@@ -2107,6 +2197,13 @@ class Hub:
             return
         update = params.get("update") or {}
         kind = update.get("sessionUpdate")
+        if kind in AGENT_TURN_CONTENT:
+            if not rt.running:
+                await self._agent_turn_started(rt)
+            if rt.agent_turn:
+                if kind in ("tool_call", "tool_call_update") and update.get("toolCallId"):
+                    rt.agent_turn_tools.add(update["toolCallId"])
+                self._watch_agent_turn(rt)
         if kind in ("agent_message_chunk", "agent_thought_chunk"):
             block = update.get("content") or {}
             if block.get("type") == "text" and block.get("text"):
@@ -3055,13 +3152,85 @@ class Hub:
         # A run's chat takes the routine's agent and settings when the run starts; chats already made keep theirs.
         return await self._routine_changed(routine_id)
 
-    async def set_routine_notes(self, routine_id: uuid.UUID, notes: str, append: bool = False) -> dict[str, Any]:
-        """The routine's notes: what its agent learned and keeps between runs. Not versioned."""
-        row = await self._routine_row(routine_id)
-        text = ((row["notes"].rstrip() + "\n") if append and row["notes"].strip() else "") + notes.strip()
-        if len(text) > NOTES_MAX:
-            raise rtn.Invalid(f"notes are limited to {NOTES_MAX} characters; tidy them up instead of appending")
-        await self.pool.execute("update routines set notes = $2, updated_at = now() where id = $1", routine_id, text)
+    async def set_routine_notes(
+        self,
+        routine_id: uuid.UUID,
+        notes: str,
+        append: bool = False,
+        replace: str | None = None,
+        changed_by: str = "agent",
+    ) -> dict[str, Any]:
+        """The routine's notes: what its agent learned and keeps between runs.
+
+        `replace` swaps one exact passage for `notes` (empty `notes` removes it), so a correction edits the note it
+        corrects instead of piling up beside it. Every change keeps the text it replaced in routine_notes_history
+        (newest NOTES_HISTORY_KEEP per routine) for `routine_notes_history` and `restore_routine_notes`.
+        """
+        async with self.pool.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow("select notes from routines where id = $1 for update", routine_id)
+            if row is None:
+                raise NotFound("routine not found")
+            before = row["notes"] or ""
+            if replace is not None:
+                old = replace.strip()
+                if not old:
+                    raise rtn.Invalid("say which passage to replace")
+                found = before.count(old)
+                if found != 1:
+                    raise rtn.Invalid(
+                        "that passage is not in the notes; copy it exactly (`krewd routines notes ID` shows them)"
+                        if not found else
+                        f"that passage is in the notes {found} times; give more of it so it matches once"
+                    )
+                text = _tidy_notes(_swap_passage(before, old, notes.strip()))
+                change = "replace"
+            elif append:
+                text = ((before.rstrip() + "\n") if before.strip() else "") + notes.strip()
+                change = "append"
+            else:
+                text, change = notes.strip(), "set"
+            if len(text) > NOTES_MAX:
+                raise rtn.Invalid(f"notes are limited to {NOTES_MAX} characters; tidy them up instead of appending")
+            if text != before:
+                await self._keep_notes(conn, routine_id, before, change, changed_by)
+                await conn.execute("update routines set notes = $2, updated_at = now() where id = $1", routine_id, text)
+        return await self._routine_changed(routine_id)
+
+    async def _keep_notes(self, conn: Any, routine_id: uuid.UUID, before: str, change: str, by: str) -> None:
+        await conn.execute(
+            "insert into routine_notes_history (routine_id, notes, change, changed_by) values ($1, $2, $3, $4)",
+            routine_id, before, change, by,
+        )
+        await conn.execute(
+            """delete from routine_notes_history where routine_id = $1 and id not in
+               (select id from routine_notes_history where routine_id = $1 order by id desc limit $2)""",
+            routine_id, NOTES_HISTORY_KEEP,
+        )
+
+    async def routine_notes_history(self, routine_id: uuid.UUID) -> list[dict[str, Any]]:
+        """Earlier texts of the notes, newest first: each is what the notes said before that change."""
+        await self._routine_row(routine_id)
+        rows = await self.pool.fetch(
+            "select id, notes, change, changed_by, changed_at from routine_notes_history where routine_id = $1"
+            " order by id desc", routine_id,
+        )
+        return [{"id": r["id"], "notes": r["notes"], "change": r["change"], "changed_by": r["changed_by"],
+                 "changed_at": r["changed_at"].isoformat()} for r in rows]
+
+    async def restore_routine_notes(self, routine_id: uuid.UUID, history_id: int, changed_by: str = "agent") -> dict[str, Any]:
+        """Put back an earlier text of the notes; the current text is kept in the history too."""
+        async with self.pool.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow("select notes from routines where id = $1 for update", routine_id)
+            if row is None:
+                raise NotFound("routine not found")
+            old = await conn.fetchval(
+                "select notes from routine_notes_history where id = $1 and routine_id = $2", history_id, routine_id
+            )
+            if old is None:
+                raise NotFound("no such notes version for this routine")
+            if old != (row["notes"] or ""):
+                await self._keep_notes(conn, routine_id, row["notes"] or "", "restore", changed_by)
+                await conn.execute("update routines set notes = $2, updated_at = now() where id = $1", routine_id, old)
         return await self._routine_changed(routine_id)
 
     async def delete_routine(self, routine_id: uuid.UUID) -> None:

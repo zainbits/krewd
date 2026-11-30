@@ -33,7 +33,7 @@ TOKEN = "test-token"
 async def hub(tmp_path):
     pool = await db.connect(DATABASE_URL)
     await pool.execute(
-        "drop table if exists alerts, needs_items, push_tokens, browser_tabs, proposals, session_agents, routine_triggers, routine_runs, routine_versions, routines, messages, events, approvals, sessions,"
+        "drop table if exists alerts, needs_items, push_tokens, browser_tabs, proposals, session_agents, routine_triggers, routine_runs, routine_versions, routine_notes_history, routines, messages, events, approvals, sessions,"
         " engines, devices, app_prefs, browser_locations, schema_version cascade"
     )
     settings = Settings(
@@ -888,6 +888,66 @@ async def test_notes_and_the_month_end_trigger(hub):
         await hub.update_routine(rid, {"triggers": [{"name": "a", "schedule": "0 9 * * *"}, {"name": "a", "schedule": "0 9 * * *"}]})
 
 
+async def test_a_turn_the_agent_starts_by_itself_shows_as_running_and_ends_when_quiet(hub, monkeypatch):
+    from krewd_server import hub as hub_module
+    monkeypatch.setattr(hub_module, "AGENT_TURN_QUIET", 0.4)
+    session = await hub.create_session("wakelater please", "fake")
+    sid = uuid.UUID(session["id"])
+    await wait_for(hub, sid, "turn_end")
+    start = await wait_for(hub, sid, "turn_start", lambda p: p.get("by") == "agent")
+    assert start["message_id"] is None
+    assert (await hub.get_session(sid))["status"] == "running" and hub._busy(sid)
+    await asyncio.sleep(0.5)  # quiet longer than AGENT_TURN_QUIET, but its tool still runs
+    assert hub._busy(sid)
+    end = await wait_for(hub, sid, "turn_end", lambda p: p.get("by") == "agent", timeout=10)
+    assert end["stop_reason"] == "end_turn" and "Woke up" in (end["preview"] or "")
+    assert (await hub.get_session(sid))["status"] == "idle" and not hub._busy(sid)
+
+
+async def test_stop_ends_a_turn_the_agent_started_by_itself(hub, monkeypatch):
+    from krewd_server import hub as hub_module
+    monkeypatch.setattr(hub_module, "AGENT_TURN_QUIET", 30.0)
+    session = await hub.create_session("wakelater please", "fake")
+    sid = uuid.UUID(session["id"])
+    await wait_for(hub, sid, "turn_start", lambda p: p.get("by") == "agent")
+    await hub.cancel(sid)
+    end = await wait_for(hub, sid, "turn_end", lambda p: p.get("by") == "agent")
+    assert end["stop_reason"] == "cancelled" and not hub._busy(sid)
+
+
+async def test_notes_replace_remove_history_and_restore(hub):
+    from krewd_server.routines import Invalid
+    routine = await hub.create_routine("N", "Do it.", "0 9 * * *", timezone="UTC")
+    rid = uuid.UUID(routine["id"])
+    await hub.set_routine_notes(rid, "Counter resets at midnight.\nButton is top right.\nUse tab B.")
+    r = await hub.set_routine_notes(rid, "Counter does not reset; it freezes.", replace="Counter resets at midnight.")
+    assert r["notes"] == "Counter does not reset; it freezes.\nButton is top right.\nUse tab B."
+    r = await hub.set_routine_notes(rid, "", replace="Button is top right.")
+    assert r["notes"] == "Counter does not reset; it freezes.\nUse tab B."
+    r = await hub.set_routine_notes(rid, "", replace="Use tab B.")
+    assert r["notes"] == "Counter does not reset; it freezes."
+    with pytest.raises(Invalid):
+        await hub.set_routine_notes(rid, "x", replace="not there")
+    await hub.set_routine_notes(rid, "freezes again", append=True)
+    with pytest.raises(Invalid):
+        await hub.set_routine_notes(rid, "x", replace="freezes")  # twice: must match once
+    unchanged = await hub.set_routine_notes(rid, "freezes again", replace="freezes again")
+    history = await hub.routine_notes_history(rid)
+    assert [h["change"] for h in history] == ["append", "replace", "replace", "replace", "set"]
+    assert history[-1]["notes"] == "" and history[0]["notes"] == unchanged["notes"].rsplit("\n", 1)[0]
+    first = history[-2]["id"]  # before the first replace
+    r = await hub.restore_routine_notes(rid, first, changed_by="owner")
+    assert r["notes"] == "Counter resets at midnight.\nButton is top right.\nUse tab B."
+    latest = (await hub.routine_notes_history(rid))[0]
+    assert latest["change"] == "restore" and latest["changed_by"] == "owner"
+    from krewd_server import hub as hub_module
+    for i in range(hub_module.NOTES_HISTORY_KEEP + 5):
+        await hub.set_routine_notes(rid, f"v{i}")
+    assert len(await hub.routine_notes_history(rid)) == hub_module.NOTES_HISTORY_KEEP
+    await hub.delete_routine(rid)
+    assert not await hub.pool.fetchval("select count(*) from routine_notes_history where routine_id = $1", rid)
+
+
 async def test_existing_routines_become_a_main_trigger(hub):
     routine = await hub.create_routine("Old", "x", "0 9 * * *", timezone="UTC")
     assert [(t["name"], t["schedule"]) for t in routine["triggers"]] == [("main", "0 9 * * *")]
@@ -914,6 +974,17 @@ async def test_trigger_api_later_and_notes(hub):
         assert (await client.delete(f"/api/routines/{rid}/later/{tid}", headers=h)).status_code == 200
         r = await client.put(f"/api/routines/{rid}/notes", headers=h, json={"notes": "learned"})
         assert r.json()["notes"] == "learned"
+        r = await client.put(f"/api/routines/{rid}/notes", headers=h, json={"notes": "learned well", "replace": "learned", "by": "agent"})
+        assert r.json()["notes"] == "learned well"
+        r = await client.put(f"/api/routines/{rid}/notes", headers=h, json={"notes": "x", "replace": "nope"})
+        assert r.status_code == 422
+        r = await client.put(f"/api/routines/{rid}/notes", headers=h, json={"notes": "x", "replace": "learned", "append": True})
+        assert r.status_code == 422
+        history = (await client.get(f"/api/routines/{rid}/notes/history", headers=h)).json()
+        assert [(x["notes"], x["changed_by"]) for x in history] == [("learned", "agent"), ("", "owner")]
+        r = await client.post(f"/api/routines/{rid}/notes/restore", headers=h, json={"id": history[0]["id"]})
+        assert r.json()["notes"] == "learned"
+        assert (await client.post(f"/api/routines/{rid}/notes/restore", headers=h, json={"id": 999999})).status_code == 404
         await hub.cancel(uuid.UUID(detail["session_id"]))
 
 
@@ -1065,7 +1136,9 @@ async def test_storage_report_and_clean_keep_live_chats_resumable(hub):
     new_file.write_text("new")
     # Older snapshots of the chat are dropped as new ones are written.
     assert await hub.pool.fetchval("select count(*) from events where session_id = $1 and kind = 'session'", sid) == 1
-    shown_before = [(e["kind"], e["payload"].get("tool_call_id")) for e in await hub.events(0, sid) if e["kind"] != "tool"]
+    # Session snapshots are left out: a late one (the turn's alert, a title) may replace the last at any moment.
+    shown_before = [(e["kind"], e["payload"].get("tool_call_id")) for e in await hub.events(0, sid)
+                    if e["kind"] not in ("tool", "session")]
     tools_before = [e for e in await hub.events(0, sid) if e["kind"] == "tool"]
     assert len(tools_before) > 1
 
@@ -1086,7 +1159,8 @@ async def test_storage_report_and_clean_keep_live_chats_resumable(hub):
     tools = [e for e in events if e["kind"] == "tool"]
     assert len(tools) == 1 and tools[0]["seq"] == tools_before[0]["seq"]  # in its place, with its last state
     assert tools[0]["payload"] == tools_before[-1]["payload"]
-    assert [(e["kind"], e["payload"].get("tool_call_id")) for e in events if e["kind"] != "tool"] == shown_before
+    assert [(e["kind"], e["payload"].get("tool_call_id")) for e in events if e["kind"] not in ("tool", "session")] == shown_before
+    assert sum(e["kind"] == "session" for e in events) == 1
     # The chat goes on in the same agent session.
     last = events[-1]["seq"]
     await hub.send(sid, "Say hello again")
