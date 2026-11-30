@@ -140,6 +140,8 @@ fun ColumnScope.ChatSettingsContent(state: UiState, viewModel: KrewdViewModel, s
         ActionButton(R.drawable.ic_compress_24, "Compact") { confirmCompact = true }
         ActionButton(R.drawable.ic_edit_24, "Rename") { renaming = true }
         ActionButton(if (session.pinned) R.drawable.ic_unpin_24 else R.drawable.ic_pin_24, if (session.pinned) "Unpin" else "Pin") { viewModel.setPinned(session.id, !session.pinned) }
+        // Back to Home with the dot on: leaving the chat first, or the open chat would count as seen again.
+        ActionButton(R.drawable.ic_chat_24, "Mark unread") { close(); viewModel.closeSession(); viewModel.markUnread(session.id) }
         ActionButton(R.drawable.ic_web_24, "Watch the browser") { close(); viewModel.openBrowserAt(session.browserTab?.id) }
         session.routineId?.let { routineId ->
             ActionButton(R.drawable.ic_schedule_24, "Routine") {

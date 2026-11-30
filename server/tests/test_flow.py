@@ -1118,10 +1118,25 @@ def _transcript(hub: Hub, agent_session: str, entrypoint: str, age_hours: float 
     return path
 
 
+async def _quiet(hub, sid, still: float = 0.3, timeout: float = 5.0) -> None:
+    """Waits until the chat has had no new event for `still` seconds."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    last, since = None, loop.time()
+    while loop.time() < deadline:
+        newest = await hub.pool.fetchval("select max(seq) from events where session_id = $1", sid)
+        if newest != last:
+            last, since = newest, loop.time()
+        elif loop.time() - since >= still:
+            return
+        await asyncio.sleep(0.05)
+
+
 async def test_storage_report_and_clean_keep_live_chats_resumable(hub):
     session = await hub.create_session("screenshot please")
     sid = uuid.UUID(session["id"])
     await wait_for(hub, sid, "turn_end")
+    await _quiet(hub, sid)  # the turn's last bookkeeping (alert, unread, snapshot) comes just after turn_end
     agent_session = (await hub.pool.fetchrow("select agent_session from sessions where id = $1", sid))["agent_session"]
     linked = _transcript(hub, agent_session, "sdk-ts")
     left = _transcript(hub, str(uuid.uuid4()), "sdk-ts")  # a deleted chat's agent session
@@ -1435,3 +1450,60 @@ async def test_quiet_chats_lose_their_browser_harness_daemon(hub, monkeypatch):
     await hub.delete_session(sid)
     await asyncio.sleep(0.1)
     assert stopped == [mine]
+
+
+async def _settled(hub, sid, check, timeout=5.0):
+    """The session once `check` holds (a turn's last bookkeeping runs just after its turn_end event)."""
+    deadline = asyncio.get_running_loop().time() + timeout
+    while True:
+        session = await hub.get_session(sid)
+        if check(session) or asyncio.get_running_loop().time() > deadline:
+            return session
+        await asyncio.sleep(0.05)
+
+
+async def test_a_finished_reply_is_unread_until_the_owner_has_seen_it(hub):
+    session = await hub.create_session("Say hello")
+    sid = uuid.UUID(session["id"])
+    assert not session["unread"]
+    await wait_for(hub, sid, "turn_end")
+    assert (await _settled(hub, sid, lambda s: s["unread"]))["unread"]
+    end_seq = [e["seq"] for e in await hub.events(0, sid) if e["kind"] == "turn_end"][-1]
+    assert (await hub.mark_read(sid, end_seq - 1))["unread"]  # shown only up to before the reply
+    assert not (await hub.mark_read(sid, end_seq))["unread"]
+    assert not (await hub.mark_read(sid, 1))["unread"]  # never moves back
+    assert (await hub.mark_unread(sid))["unread"]
+    assert not (await hub.mark_read(sid))["unread"]  # no seq: all of it
+    await hub.send(sid, "Again")
+    assert (await _settled(hub, sid, lambda s: s["unread"]))["unread"]  # a newer reply is unread again
+    assert [e["seq"] for e in await hub.events(0, sid) if e["kind"] == "turn_end"][-1] > end_seq
+
+
+async def test_a_stopped_turn_and_a_chat_without_replies_stay_read(hub):
+    session = await hub.create_session("slow please")
+    sid = uuid.UUID(session["id"])
+    await wait_for(hub, sid, "turn_start")
+    await hub.cancel(sid)
+    await wait_for(hub, sid, "turn_end")
+    await asyncio.sleep(0.2)
+    assert not (await hub.get_session(sid))["unread"]
+    assert not (await hub.mark_unread(sid))["unread"]  # nothing to mark unread
+
+
+async def test_read_api(hub):
+    app = create_app(hub, TOKEN, lifespan_hub=False)
+    transport = httpx.ASGITransport(app=app)
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        sid = uuid.UUID((await client.post("/api/sessions", json={"text": "hi"}, headers=headers)).json()["id"])
+        await wait_for(hub, sid, "turn_end")
+        await _settled(hub, sid, lambda s: s["unread"])
+        listed = (await client.get("/api/sessions", headers=headers)).json()
+        assert next(s for s in listed if s["id"] == str(sid))["unread"]
+        assert (await client.post(f"/api/sessions/{sid}/read", json={"seq": -1}, headers=headers)).status_code == 422
+        read = (await client.post(f"/api/sessions/{sid}/read", json={}, headers=headers)).json()
+        assert read["unread"] is False
+        again = (await client.post(f"/api/sessions/{sid}/read", json={"unread": True}, headers=headers)).json()
+        assert again["unread"] is True
+        missing = await client.post("/api/sessions/00000000-0000-0000-0000-000000000000/read", json={}, headers=headers)
+        assert missing.status_code == 404

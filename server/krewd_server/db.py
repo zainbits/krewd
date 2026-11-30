@@ -13,7 +13,7 @@ MIGRATIONS = {1: "schema.sql", 2: "schema_v2.sql", 3: "schema_v3.sql", 4: "schem
               6: "schema_v6.sql", 7: "schema_v7.sql", 8: "schema_v8.sql",
               9: "schema_v9.sql", 10: "schema_v10.sql", 11: "schema_v11.sql",
               12: "schema_v12.sql", 13: "schema_v13.sql", 14: "schema_v14.sql", 15: "schema_v15.sql",
-              16: "schema_v16.sql"}
+              16: "schema_v16.sql", 17: "schema_v17.sql"}
 
 
 async def _init_connection(conn: asyncpg.Connection) -> None:
@@ -43,7 +43,7 @@ ROUTINE_OF = (
 
 SESSION_COLUMNS = (
     "id, engine, title, status, mode, modes, auto_approve, usage, last_text, pinned, archived, created_at, updated_at,"
-    " agent, config_options, config_wanted, model_used, browser_tab, commands,"
+    " agent, config_options, config_wanted, model_used, browser_tab, commands, reply_seq, read_seq,"
     f" {ROUTINE_OF} as routine_id, run_chat,"
     " parent_id, returns, (select p.title from sessions p where p.id = s.parent_id) as parent_title,"
     # The chats this one waits on: each owes it a reply (a sub-agent's or a prompted chat's) not sent yet.
@@ -107,6 +107,8 @@ def session_json(row: asyncpg.Record, pending_approvals: int = 0) -> dict[str, A
         # The agent's own slash commands and skills (ACP available_commands_update), for the composer's suggestions.
         "commands": command_list(row["commands"]),
         "pending_approvals": pending_approvals,
+        # A finished reply the owner has not seen yet (the app reports what it showed: POST /api/sessions/{id}/read).
+        "unread": row["reply_seq"] > row["read_seq"],
         # Side sessions: the parent chat, and whether this chat's finished replies go back to it (a sub-agent).
         "parent_id": str(row["parent_id"]) if row["parent_id"] else None,
         "parent_title": row["parent_title"],

@@ -483,6 +483,14 @@ class KrewdApi(
     fun updateSession(id: String, changes: JSONObject): SessionInfo =
         SessionInfo.from(obj("PATCH", "/api/sessions/$id", changes))
 
+    /** The owner has seen the chat up to event [seq]; with [unread] its newest reply counts as unseen again. */
+    fun markRead(id: String, seq: Long?, unread: Boolean = false): SessionInfo {
+        val body = JSONObject()
+        if (seq != null) body.put("seq", seq)
+        if (unread) body.put("unread", true)
+        return SessionInfo.from(obj("POST", "/api/sessions/$id/read", body))
+    }
+
     /**
      * Sends a message. [clientId] makes a resend safe (the server keeps one copy); [delivery] is steer,
      * queue or interrupt, or null for the server's default. Returns the stored message.
