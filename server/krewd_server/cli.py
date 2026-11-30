@@ -8,7 +8,8 @@
     krewd routines run ID [--trigger NAME]
     krewd routines later ID (--in 5m | --at 19:05) --reason TEXT     during a run: try this trigger again later
     krewd routines result ID failed|waiting --reason TEXT     during a run: it failed, or waits for the owner
-    krewd routines notes ID [--set TEXT | --set-file PATH | --append TEXT]
+    krewd routines notes ID [--set TEXT | --set-file PATH | --append TEXT | --replace OLD NEW | --remove OLD]
+    krewd routines notes ID --history | --restore N      earlier texts of the notes; put one back
     krewd routines skip ID [--trigger NAME] (--today | --runs N | --clear)   skip coming runs (owner's ask only)
     krewd schedule CRON [--timezone TZ]      check a schedule and show its next runs
     krewd chat history CHAT [--last N] [--after SEQ]     a chat's messages (owner, agents), e.g. after a switch
@@ -80,9 +81,14 @@ Rules for agents:
   - Retries: give a trigger attempts only when the owner wants retries, and use `krewd routines later` only for
     "not yet" (a counter or time not reached). On a real failure, run `krewd routines result ID failed`,
     stop and tell the owner.
-  - Notes: append only something lasting a later run needs (where a button is, an exact name, a trap, a
-    correction to a note). Never what a run did or found ("checked in at 09:55", "nothing changed"): that is in
-    the run's summary already. If nothing new was learned, do not touch the notes.
+  - Notes hold only something lasting a later run needs (where a button is, an exact name, a trap). Never what a
+    run did or found ("checked in at 09:55", "nothing changed"): that is in the run's summary already. If nothing
+    new was learned, do not touch the notes.
+  - Before adding a note, read the notes and the instructions. If a note already covers it, fix that note with
+    `--replace OLD NEW` (or `--remove OLD`); `--append` only when no note covers it. Never leave an old note next
+    to the one that corrects it. A note never overrides the instructions: when what you learned contradicts them,
+    or contradicts a note and you are not sure which is right, do not write it; ask the owner once (replace it,
+    keep both with when each applies, or keep the old one). Every change is kept: `--history`, `--restore N`.
 """
 
 
@@ -669,6 +675,12 @@ def main(argv: list[str] | None = None) -> int:
     ngroup.add_argument("--set", dest="set_text")
     ngroup.add_argument("--set-file")
     ngroup.add_argument("--append")
+    ngroup.add_argument("--replace", nargs=2, metavar=("OLD", "NEW"),
+                        help="swap one exact passage of the notes for NEW (fix the note a lesson corrects)")
+    ngroup.add_argument("--remove", metavar="OLD", help="delete one exact passage (a whole line goes with its break)")
+    ngroup.add_argument("--history", action="store_true", help="earlier texts of the notes, newest first")
+    ngroup.add_argument("--restore", type=int, metavar="N", help="put back the earlier text numbered N in --history")
+    notes.add_argument("--by", choices=["agent", "owner"], default="agent")
 
     def editable(p: argparse.ArgumentParser, required: bool) -> None:
         p.add_argument("--title", required=required)
@@ -791,15 +803,34 @@ def main(argv: list[str] | None = None) -> int:
                                                  else "not skipping"))
             print(f"Next real run: {_when(r.get('next_live_at'))}")
         elif args.action == "notes":
-            if args.set_text is None and args.set_file is None and args.append is None:
+            if args.history:
+                rows = call("GET", f"/api/routines/{routine_id}/notes/history")
+                if not rows:
+                    print("(no earlier notes)")
+                for h in rows:
+                    print(f"--- {h['id']}: before a {h['change']} by {h['changed_by']}, {_when(h['changed_at'])}")
+                    print(h["notes"] or "(empty)")
+                return 0
+            if args.restore is not None:
+                r = call("POST", f"/api/routines/{routine_id}/notes/restore", {"id": args.restore, "by": args.by})
+                print(f"Notes restored to {args.restore} ({len(r.get('notes') or '')} characters).")
+                return 0
+            body: dict[str, Any] = {"by": args.by}
+            if args.replace is not None:
+                body |= {"replace": args.replace[0], "notes": args.replace[1]}
+            elif args.remove is not None:
+                body |= {"replace": args.remove, "notes": ""}
+            elif args.set_file:
+                with open(os.path.expanduser(args.set_file)) as f:
+                    body["notes"] = f.read()
+            elif args.append is not None:
+                body |= {"notes": args.append, "append": True}
+            elif args.set_text is not None:
+                body["notes"] = args.set_text
+            else:
                 print(call("GET", f"/api/routines/{routine_id}").get("notes") or "(no notes yet)")
                 return 0
-            if args.set_file:
-                with open(os.path.expanduser(args.set_file)) as f:
-                    text, append = f.read(), False
-            else:
-                text, append = (args.append, True) if args.append is not None else (args.set_text, False)
-            r = call("PUT", f"/api/routines/{routine_id}/notes", {"notes": text, "append": append})
+            r = call("PUT", f"/api/routines/{routine_id}/notes", body)
             print(f"Notes saved ({len(r.get('notes') or '')} characters).")
         elif args.action == "delete":
             call("DELETE", f"/api/routines/{routine_id}")

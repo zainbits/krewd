@@ -53,6 +53,7 @@ RESULT_MAX = 20000  # characters of a reply sent back to the chat that asked for
 MAX_HOPS = 4  # replies sent back in a chain (a sub-agent of a sub-agent...) before the next one stops owing one
 NO_RETURN = ("compact", "switch", "routine")  # Krewd's own turns: their replies never go back to another chat
 NOTES_MAX = 8000
+NOTES_HISTORY_KEEP = 50  # earlier texts of a routine's notes kept for undo
 TRIGGER_NAME = re.compile(r"^[a-z0-9][a-z0-9 _-]{0,39}$")
 HANDOVER_PROMPT = (
     "Krewd is compacting this chat: the owner asked to start a fresh agent session that keeps only what "
@@ -267,6 +268,23 @@ def _first_line(text: str, limit: int) -> str:
     line = text.strip().splitlines()[0] if text.strip() else ""
     return line if len(line) <= limit else line[: limit - 1] + "…"
 
+
+
+def _swap_passage(text: str, old: str, new: str) -> str:
+    """`old` (found once) replaced by `new`; removing a whole line also removes its line break."""
+    i = text.index(old)
+    j = i + len(old)
+    if not new and (i == 0 or text[i - 1] == "\n") and (j == len(text) or text[j] == "\n"):
+        if j < len(text):
+            j += 1  # the line's own break
+        elif i > 0:
+            i -= 1  # the last line: drop the break before it
+    return text[:i] + new + text[j:]
+
+
+def _tidy_notes(text: str) -> str:
+    """Notes after a passage was replaced or removed: no runs of blank lines, no blank start or end."""
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(line.rstrip() for line in text.splitlines())).strip()
 
 class Hub:
     def __init__(self, settings: Settings, pool: asyncpg.Pool):
@@ -3055,13 +3073,85 @@ class Hub:
         # A run's chat takes the routine's agent and settings when the run starts; chats already made keep theirs.
         return await self._routine_changed(routine_id)
 
-    async def set_routine_notes(self, routine_id: uuid.UUID, notes: str, append: bool = False) -> dict[str, Any]:
-        """The routine's notes: what its agent learned and keeps between runs. Not versioned."""
-        row = await self._routine_row(routine_id)
-        text = ((row["notes"].rstrip() + "\n") if append and row["notes"].strip() else "") + notes.strip()
-        if len(text) > NOTES_MAX:
-            raise rtn.Invalid(f"notes are limited to {NOTES_MAX} characters; tidy them up instead of appending")
-        await self.pool.execute("update routines set notes = $2, updated_at = now() where id = $1", routine_id, text)
+    async def set_routine_notes(
+        self,
+        routine_id: uuid.UUID,
+        notes: str,
+        append: bool = False,
+        replace: str | None = None,
+        changed_by: str = "agent",
+    ) -> dict[str, Any]:
+        """The routine's notes: what its agent learned and keeps between runs.
+
+        `replace` swaps one exact passage for `notes` (empty `notes` removes it), so a correction edits the note it
+        corrects instead of piling up beside it. Every change keeps the text it replaced in routine_notes_history
+        (newest NOTES_HISTORY_KEEP per routine) for `routine_notes_history` and `restore_routine_notes`.
+        """
+        async with self.pool.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow("select notes from routines where id = $1 for update", routine_id)
+            if row is None:
+                raise NotFound("routine not found")
+            before = row["notes"] or ""
+            if replace is not None:
+                old = replace.strip()
+                if not old:
+                    raise rtn.Invalid("say which passage to replace")
+                found = before.count(old)
+                if found != 1:
+                    raise rtn.Invalid(
+                        "that passage is not in the notes; copy it exactly (`krewd routines notes ID` shows them)"
+                        if not found else
+                        f"that passage is in the notes {found} times; give more of it so it matches once"
+                    )
+                text = _tidy_notes(_swap_passage(before, old, notes.strip()))
+                change = "replace"
+            elif append:
+                text = ((before.rstrip() + "\n") if before.strip() else "") + notes.strip()
+                change = "append"
+            else:
+                text, change = notes.strip(), "set"
+            if len(text) > NOTES_MAX:
+                raise rtn.Invalid(f"notes are limited to {NOTES_MAX} characters; tidy them up instead of appending")
+            if text != before:
+                await self._keep_notes(conn, routine_id, before, change, changed_by)
+                await conn.execute("update routines set notes = $2, updated_at = now() where id = $1", routine_id, text)
+        return await self._routine_changed(routine_id)
+
+    async def _keep_notes(self, conn: Any, routine_id: uuid.UUID, before: str, change: str, by: str) -> None:
+        await conn.execute(
+            "insert into routine_notes_history (routine_id, notes, change, changed_by) values ($1, $2, $3, $4)",
+            routine_id, before, change, by,
+        )
+        await conn.execute(
+            """delete from routine_notes_history where routine_id = $1 and id not in
+               (select id from routine_notes_history where routine_id = $1 order by id desc limit $2)""",
+            routine_id, NOTES_HISTORY_KEEP,
+        )
+
+    async def routine_notes_history(self, routine_id: uuid.UUID) -> list[dict[str, Any]]:
+        """Earlier texts of the notes, newest first: each is what the notes said before that change."""
+        await self._routine_row(routine_id)
+        rows = await self.pool.fetch(
+            "select id, notes, change, changed_by, changed_at from routine_notes_history where routine_id = $1"
+            " order by id desc", routine_id,
+        )
+        return [{"id": r["id"], "notes": r["notes"], "change": r["change"], "changed_by": r["changed_by"],
+                 "changed_at": r["changed_at"].isoformat()} for r in rows]
+
+    async def restore_routine_notes(self, routine_id: uuid.UUID, history_id: int, changed_by: str = "agent") -> dict[str, Any]:
+        """Put back an earlier text of the notes; the current text is kept in the history too."""
+        async with self.pool.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow("select notes from routines where id = $1 for update", routine_id)
+            if row is None:
+                raise NotFound("routine not found")
+            old = await conn.fetchval(
+                "select notes from routine_notes_history where id = $1 and routine_id = $2", history_id, routine_id
+            )
+            if old is None:
+                raise NotFound("no such notes version for this routine")
+            if old != (row["notes"] or ""):
+                await self._keep_notes(conn, routine_id, row["notes"] or "", "restore", changed_by)
+                await conn.execute("update routines set notes = $2, updated_at = now() where id = $1", routine_id, old)
         return await self._routine_changed(routine_id)
 
     async def delete_routine(self, routine_id: uuid.UUID) -> None:

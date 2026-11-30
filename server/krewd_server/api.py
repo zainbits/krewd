@@ -223,6 +223,13 @@ class RunResult(BaseModel):
 class NotesChange(BaseModel):
     notes: str = Field(max_length=8000)
     append: bool = False
+    replace: str | None = Field(default=None, max_length=8000)  # swap this exact passage for `notes`
+    by: Literal["owner", "agent"] = "owner"
+
+
+class NotesRestore(BaseModel):
+    id: int
+    by: Literal["owner", "agent"] = "owner"
 
 
 class SchedulePreview(BaseModel):
@@ -944,7 +951,17 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
 
     @app.put("/api/routines/{routine_id}/notes", dependencies=auth)
     async def routine_notes(routine_id: uuid.UUID, body: NotesChange) -> dict[str, Any]:
-        return await hub.set_routine_notes(routine_id, body.notes, body.append)
+        if body.append and body.replace is not None:
+            raise HTTPException(422, "append or replace, not both")
+        return await hub.set_routine_notes(routine_id, body.notes, body.append, body.replace, changed_by=body.by)
+
+    @app.get("/api/routines/{routine_id}/notes/history", dependencies=auth)
+    async def routine_notes_history(routine_id: uuid.UUID) -> list[dict[str, Any]]:
+        return await hub.routine_notes_history(routine_id)
+
+    @app.post("/api/routines/{routine_id}/notes/restore", dependencies=auth)
+    async def routine_notes_restore(routine_id: uuid.UUID, body: NotesRestore) -> dict[str, Any]:
+        return await hub.restore_routine_notes(routine_id, body.id, changed_by=body.by)
 
     @app.post("/api/routines/{routine_id}/later", dependencies=auth, status_code=201)
     async def routine_later(routine_id: uuid.UUID, body: FollowUp) -> dict[str, Any]:
