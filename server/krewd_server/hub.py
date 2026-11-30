@@ -49,6 +49,8 @@ CHAT_ID_RE = re.compile(r"(?<![0-9a-fA-F-])([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-
 SCHEDULER_TICK = 15  # seconds between looks for due routines
 PROBE_RETRY = 60.0  # seconds before probing an engine again after a failed probe
 RUN_SUMMARY_MAX = 2000
+AGENT_TURN_QUIET = 20.0  # seconds without output (and no tool running) that end a turn the agent started itself
+AGENT_TURN_CONTENT = ("agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan")
 RESULT_MAX = 20000  # characters of a reply sent back to the chat that asked for it
 MAX_HOPS = 4  # replies sent back in a chain (a sub-agent of a sub-agent...) before the next one stops owing one
 NO_RETURN = ("compact", "switch", "routine")  # Krewd's own turns: their replies never go back to another chat
@@ -113,6 +115,11 @@ class Runtime:
     usage: dict[str, Any] | None = None
     last_error: str | None = None  # the running turn's error, for its alert
     turn_messages: list[uuid.UUID] = field(default_factory=list)  # messages the running turn started with or took in
+    # A turn the agent started by itself, without a prompt from Krewd (Claude Code wakes up when a background
+    # command it started ends): Krewd still shows it as running, with Stop and the tab lock, until it goes quiet.
+    agent_turn: bool = False
+    agent_turn_tools: set[str] = field(default_factory=set)
+    agent_turn_watch: asyncio.Task | None = None
 
 
 def _mtime(path: Any) -> float:
@@ -1589,7 +1596,7 @@ class Hub:
         await self._stop_turn(rt)
 
     async def _stop_turn(self, rt: Runtime) -> None:
-        if rt.running:
+        if rt.running and not rt.agent_turn:
             rt.cancel_requested = True
         for approval_id, (sid, _) in list(self.waiters.items()):
             if sid == rt.id:
@@ -1597,6 +1604,70 @@ class Hub:
         proc = self.procs.get(rt.engine)
         if proc and proc.alive and rt.agent_session:
             await proc.notify("session/cancel", {"sessionId": rt.agent_session})
+        if rt.agent_turn:
+            await self._agent_turn_ended(rt, "cancelled")
+
+    # turns the agent starts by itself
+
+    async def _agent_turn_started(self, rt: Runtime) -> None:
+        rt.agent_turn, rt.agent_turn_tools = True, set()
+        rt.running, rt.cancel_requested = True, False
+        rt.assistant_run, rt.assistant_text = None, ""
+        rt.turn_tabs = set()
+        rt.last_error = None
+        log.info("agent of %s started a turn by itself", rt.id)
+        await self._set_status(rt, "running")
+        await self.emit(rt.id, "turn_start", {"message_id": None, "by": "agent"})
+
+    def _watch_agent_turn(self, rt: Runtime) -> None:
+        if rt.agent_turn_watch and not rt.agent_turn_watch.done():
+            rt.agent_turn_watch.cancel()
+        rt.agent_turn_watch = asyncio.create_task(self._agent_turn_quiet(rt))
+
+    async def _agent_turn_quiet(self, rt: Runtime) -> None:
+        try:
+            while rt.agent_turn:
+                await asyncio.sleep(AGENT_TURN_QUIET)
+                busy = [t for t in rt.agent_turn_tools
+                        if rt.tools.get(t, {}).get("status") in (None, "pending", "in_progress")]
+                if rt.agent_turn and not busy:
+                    await self._agent_turn_ended(rt, "end_turn")
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            log.exception("ending the agent's own turn failed for %s", rt.id)
+
+    def _agent_turn_over(self, rt: Runtime) -> None:
+        """Forget an agent's own turn without ending it in the chat (a Krewd turn takes over)."""
+        rt.agent_turn, rt.agent_turn_tools = False, set()
+        watch, rt.agent_turn_watch = rt.agent_turn_watch, None
+        if watch and not watch.done() and watch is not asyncio.current_task():
+            watch.cancel()
+
+    async def _agent_turn_ended(self, rt: Runtime, stop_reason: str) -> None:
+        if not rt.agent_turn:
+            return
+        self._agent_turn_over(rt)
+        rt.running = False
+        await self._flush_text(rt)
+        preview = _first_line(_plain(rt.assistant_text), PREVIEW_MAX) if rt.assistant_text else None
+        await self.pool.execute(
+            """update sessions set status = 'idle', usage = coalesce($2, usage),
+                   last_text = coalesce($3, last_text), updated_at = now() where id = $1""",
+            rt.id, rt.usage, preview,
+        )
+        end: dict[str, Any] = {"stop_reason": stop_reason, "usage": None, "preview": preview, "by": "agent"}
+        handed = shared_files.mentioned(rt.assistant_text, self.settings.shared)
+        if handed:
+            end["files"] = handed
+        named = await self.named_chats(rt.assistant_text, exclude=rt.id)
+        if named:
+            end["chats"] = named
+        await self.emit(rt.id, "turn_end", end)
+        if stop_reason != "cancelled":
+            await self._alert_chat(rt.id, "finished", "action", "{title}", preview or "Finished")
+        await self.emit_session(rt.id)
+        rt.wake.set()  # messages that waited behind it
 
     def restart(self) -> None:
         """Emergency restart from the app: stop every agent process group, then exit.
@@ -2018,6 +2089,7 @@ class Hub:
         meta: dict[str, Any] | None = None,
         chats: list[dict[str, Any]] | None = None,
     ) -> None:
+        self._agent_turn_over(rt)  # a prompt now: this turn carries on what the agent was doing by itself
         rt.assistant_run, rt.assistant_text = None, ""
         rt.running, rt.cancel_requested = True, False
         rt.turn_tabs = set()
@@ -2125,6 +2197,13 @@ class Hub:
             return
         update = params.get("update") or {}
         kind = update.get("sessionUpdate")
+        if kind in AGENT_TURN_CONTENT:
+            if not rt.running:
+                await self._agent_turn_started(rt)
+            if rt.agent_turn:
+                if kind in ("tool_call", "tool_call_update") and update.get("toolCallId"):
+                    rt.agent_turn_tools.add(update["toolCallId"])
+                self._watch_agent_turn(rt)
         if kind in ("agent_message_chunk", "agent_thought_chunk"):
             block = update.get("content") or {}
             if block.get("type") == "text" and block.get("text"):

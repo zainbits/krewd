@@ -83,7 +83,7 @@ Event: `{seq, session_id, kind, payload, created_at}`. Kinds:
 - `tool` `{tool_call_id, title, kind, status, input, output, paths, images}`: replace the row with the same id
 - `plan` `{entries: [{content, status}]}`
 - `approval` approval object (pending, then again when decided)
-- `turn_start` `{message_id}`, `turn_end` `{stop_reason, usage, preview, files?, chats?}` (`preview`: first line of the reply; `files`: see Files from the agent; `chats`: see Chats named in a reply), `error` `{message}`
+- `turn_start` `{message_id, by?}`, `turn_end` `{stop_reason, usage, preview, files?, chats?, by?}` (`by: "agent"`: a turn the agent started by itself, without a prompt from Krewd, as Claude Code does when a background command it started ends; it shows as running, with Stop and the tab lock, and ends after 20 s without output while none of its tools runs, or when a prompt takes it over; `preview`: first line of the reply; `files`: see Files from the agent; `chats`: see Chats named in a reply), `error` `{message}`
 - `alert` alert object, when Krewd raises one and when it is acknowledged; `needs` Needs you item, whenever it changes (see Alerts and push). Both may have no session (`session_id` `""`)
 - `session` session object, whenever it changes
 

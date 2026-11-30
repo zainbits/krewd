@@ -888,6 +888,33 @@ async def test_notes_and_the_month_end_trigger(hub):
         await hub.update_routine(rid, {"triggers": [{"name": "a", "schedule": "0 9 * * *"}, {"name": "a", "schedule": "0 9 * * *"}]})
 
 
+async def test_a_turn_the_agent_starts_by_itself_shows_as_running_and_ends_when_quiet(hub, monkeypatch):
+    from krewd_server import hub as hub_module
+    monkeypatch.setattr(hub_module, "AGENT_TURN_QUIET", 0.4)
+    session = await hub.create_session("wakelater please", "fake")
+    sid = uuid.UUID(session["id"])
+    await wait_for(hub, sid, "turn_end")
+    start = await wait_for(hub, sid, "turn_start", lambda p: p.get("by") == "agent")
+    assert start["message_id"] is None
+    assert (await hub.get_session(sid))["status"] == "running" and hub._busy(sid)
+    await asyncio.sleep(0.5)  # quiet longer than AGENT_TURN_QUIET, but its tool still runs
+    assert hub._busy(sid)
+    end = await wait_for(hub, sid, "turn_end", lambda p: p.get("by") == "agent", timeout=10)
+    assert end["stop_reason"] == "end_turn" and "Woke up" in (end["preview"] or "")
+    assert (await hub.get_session(sid))["status"] == "idle" and not hub._busy(sid)
+
+
+async def test_stop_ends_a_turn_the_agent_started_by_itself(hub, monkeypatch):
+    from krewd_server import hub as hub_module
+    monkeypatch.setattr(hub_module, "AGENT_TURN_QUIET", 30.0)
+    session = await hub.create_session("wakelater please", "fake")
+    sid = uuid.UUID(session["id"])
+    await wait_for(hub, sid, "turn_start", lambda p: p.get("by") == "agent")
+    await hub.cancel(sid)
+    end = await wait_for(hub, sid, "turn_end", lambda p: p.get("by") == "agent")
+    assert end["stop_reason"] == "cancelled" and not hub._busy(sid)
+
+
 async def test_notes_replace_remove_history_and_restore(hub):
     from krewd_server.routines import Invalid
     routine = await hub.create_routine("N", "Do it.", "0 9 * * *", timezone="UTC")
@@ -1109,7 +1136,9 @@ async def test_storage_report_and_clean_keep_live_chats_resumable(hub):
     new_file.write_text("new")
     # Older snapshots of the chat are dropped as new ones are written.
     assert await hub.pool.fetchval("select count(*) from events where session_id = $1 and kind = 'session'", sid) == 1
-    shown_before = [(e["kind"], e["payload"].get("tool_call_id")) for e in await hub.events(0, sid) if e["kind"] != "tool"]
+    # Session snapshots are left out: a late one (the turn's alert, a title) may replace the last at any moment.
+    shown_before = [(e["kind"], e["payload"].get("tool_call_id")) for e in await hub.events(0, sid)
+                    if e["kind"] not in ("tool", "session")]
     tools_before = [e for e in await hub.events(0, sid) if e["kind"] == "tool"]
     assert len(tools_before) > 1
 
@@ -1130,7 +1159,8 @@ async def test_storage_report_and_clean_keep_live_chats_resumable(hub):
     tools = [e for e in events if e["kind"] == "tool"]
     assert len(tools) == 1 and tools[0]["seq"] == tools_before[0]["seq"]  # in its place, with its last state
     assert tools[0]["payload"] == tools_before[-1]["payload"]
-    assert [(e["kind"], e["payload"].get("tool_call_id")) for e in events if e["kind"] != "tool"] == shown_before
+    assert [(e["kind"], e["payload"].get("tool_call_id")) for e in events if e["kind"] not in ("tool", "session")] == shown_before
+    assert sum(e["kind"] == "session" for e in events) == 1
     # The chat goes on in the same agent session.
     last = events[-1]["seq"]
     await hub.send(sid, "Say hello again")
