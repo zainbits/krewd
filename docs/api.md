@@ -281,11 +281,11 @@ Tokens FCM says are gone are dropped at once; others after 60 days without a reg
 
 ### Needs you
 
-Things the owner must do or decide, as cards on the app's Krewd tab with a countdown, Done, Snooze, Dismiss and Add to calendar (which opens the phone's calendar app with the event filled in; nothing is written to a calendar by Krewd). An item: `{id, key, title, source, link, due_at, level, suggested_level, status: open|done|dismissed, snoozed_until, session_id, routine_id, created_by: agent|krewd|owner, seen_count, created_at, updated_at, closed_at}`.
+Things the owner must do or decide, as cards on the app's Krewd tab with a countdown, Done, Snooze, Dismiss and Calendar (which opens the phone's calendar app with the event filled in; nothing is written to a calendar by Krewd). An item: `{id, key, title, source, link, due_at, level, suggested_level, status: open|done|dismissed, snoozed_until, calendar_at, session_id, routine_id, created_by: agent|krewd|owner, seen_count, created_at, updated_at, closed_at}`.
 
 - `POST /api/needs` `{key, title, source?, link?, due_at?, level?, session_id?, again?}` (agents: `krewd needs add`): adds the card, or updates the one with the same `key` (one card per key; `seen_count` goes up). A card the owner closed stays closed (`outcome: closed`) unless `again`. `link` is `http(s)://...` or `krewd://chat/<id>`; without one the card opens the chat that raised it. The answer has `outcome`: `added`, `updated`, `reopened` or `closed`. A new or reopened card (or a raised level) is an alert.
 - `GET /api/needs` open items (soonest due first); `?closed=true` all, newest first.
-- `GET /api/needs/{id}`; `POST /api/needs/{id}` or `POST /api/needs/key/{key}` `{action: done|dismissed|snooze|open, until?}`.
+- `GET /api/needs/{id}`; `POST /api/needs/{id}` or `POST /api/needs/key/{key}` `{action: done|dismissed|snooze|open|calendar, until?}`. `snooze` needs `until`; `open` reopens a card (with `until`, snoozed until then: the app's Undo); `calendar` says the owner put the card in their calendar with the event starting at `until` (`calendar_at`; a future start snoozes it until then without a push when it ends, since the calendar reminds) or, with `until` null, that the event is gone (its calendar snooze ends too).
 
 A snoozed card alerts again when the snooze ends, and a card with a due time alerts once 15 minutes before it. A routine run that failed or waits is a card too (`created_by: krewd`, key `run:<run id>`); the routine's next good run marks those done. Closed items are deleted after 30 days.
 

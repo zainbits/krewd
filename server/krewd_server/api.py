@@ -196,8 +196,10 @@ class NewNeed(BaseModel):
 
 
 class NeedAction(BaseModel):
-    action: Literal["done", "dismissed", "snooze", "open"]
-    until: datetime | None = None  # snooze: until when
+    action: Literal["done", "dismissed", "snooze", "open", "calendar"]
+    # snooze: until when; open: snoozed again until then (an undone Done); calendar: the event's start (null: not
+    # in the calendar any more)
+    until: datetime | None = None
 
 
 class TestAlert(BaseModel):

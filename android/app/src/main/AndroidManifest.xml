@@ -15,6 +15,9 @@
     <uses-feature android:name="android.hardware.nfc" android:required="false" />
     <uses-feature android:name="android.hardware.usb.host" android:required="false" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Asked the first time Calendar is tapped on a Needs you card: Krewd finds the events it opened the calendar
+         for (their notes carry "From Krewd · card ...") to mark the card. It never writes to a calendar. -->
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
     <!-- Critical alerts: a full-screen alarm over the lock screen, ringing (alarm stream) and vibrating until Got it,
          from a foreground service that runs only while it rings. -->
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
