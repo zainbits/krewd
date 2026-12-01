@@ -201,6 +201,31 @@ async def test_snooze_and_due_soon_push_again(hub):
     assert titles[-1].startswith("Due in 14 min")
 
 
+async def test_calendar_snoozes_quietly_and_undo_reopens(hub):
+    now = datetime.now(UTC)
+    item = await hub.alerts.add_need(key="survey", title="Fill the survey", due_at=now + timedelta(hours=3))
+    nid = uuid.UUID(item["id"])
+    event = now + timedelta(hours=2)
+    marked = await hub.alerts.set_need(nid, "calendar", event)
+    assert marked["calendar_at"] and marked["snoozed_until"] == marked["calendar_at"]
+    assert await hub.alerts.tick(event + timedelta(minutes=1)) == 0  # the calendar reminds, not a push
+    moved = await hub.alerts.set_need(nid, "calendar", event + timedelta(hours=1))
+    assert moved["snoozed_until"] == moved["calendar_at"]
+    gone = await hub.alerts.set_need(nid, "calendar", None)
+    assert gone["calendar_at"] is None and gone["snoozed_until"] is None
+    # A snooze of its own stays when an event in the past is reported.
+    await hub.alerts.set_need(nid, "snooze", now + timedelta(minutes=30))
+    past = await hub.alerts.set_need(nid, "calendar", now - timedelta(hours=1))
+    assert past["snoozed_until"] is not None and past["calendar_at"] is not None
+
+    # Undo of Done: open again, snoozed as it was.
+    await hub.alerts.set_need(nid, "done")
+    back = await hub.alerts.set_need(nid, "open", now + timedelta(minutes=30))
+    assert back["status"] == "open" and back["snoozed_until"] is not None
+    assert await hub.alerts.tick(now + timedelta(minutes=31)) == 1  # its own snooze still ends with a push
+    assert (await hub.alerts.set_need(nid, "open"))["snoozed_until"] is None
+
+
 async def test_replies_name_chats_by_title(hub, tmp_path):
     earlier = await hub.create_session("Say hello", title="Zoho check-in fix")
     eid = uuid.UUID(earlier["id"])

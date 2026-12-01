@@ -150,7 +150,30 @@ fun TasksScreen(
             value = java.time.Instant.now()
         }
     }
-    val cards = NeedItem.sorted(state.needs, now)
+    val sortedNeeds = NeedItem.sorted(state.needs, now)
+    // Snoozed cards fold away under "Snoozed" and do not count as needing you.
+    val cards = sortedNeeds.filterNot { it.snoozed(now) }
+    val snoozedCards = sortedNeeds.filter { it.snoozed(now) }
+    var showSnoozed by rememberSaveable { mutableStateOf(false) }
+    val needSwipe = rememberNeedSwipe()
+    LaunchedEffect(cards.firstOrNull()?.id) { needSwipe.offerHint(cards.firstOrNull()?.id) }
+    val needCalendar = rememberNeedCalendar(state.needs) { item, at -> viewModel.needAction(item, "calendar", at) }
+    val needHandlers = remember(viewModel, needCalendar) {
+        NeedHandlers(
+            open = viewModel::openNeed,
+            done = { viewModel.needAction(it, "done") },
+            dismiss = { viewModel.needAction(it, "dismissed") },
+            snooze = { item, until -> viewModel.needAction(item, "snooze", until) },
+            wake = { viewModel.needAction(it, "open") },
+            calendar = needCalendar,
+        )
+    }
+    state.needUndo?.let { undo ->
+        LaunchedEffect(undo.seq) {
+            kotlinx.coroutines.delay(6_000)
+            viewModel.needUndoExpired(undo.seq)
+        }
+    }
     val permissions = rememberAlertPermissions()
     val context = androidx.compose.ui.platform.LocalContext.current
     val ringing by app.krewd.push.AlertCenter.alarm.collectAsStateWithLifecycle()
@@ -162,13 +185,19 @@ fun TasksScreen(
         listState.animateScrollToItem(0)
     }
     var flashNeed by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(state.focusNeed, cards.size) {
+    LaunchedEffect(state.focusNeed, cards.size, snoozedCards.size) {
         val id = state.focusNeed ?: return@LaunchedEffect
-        val at = cards.indexOfFirst { it.id == id }
-        if (at < 0) return@LaunchedEffect
+        val active = cards.indexOfFirst { it.id == id }
+        val asleep = snoozedCards.indexOfFirst { it.id == id }
+        if (active < 0 && asleep < 0) return@LaunchedEffect
         viewModel.focusNeedDone()
-        // header, [ringing alarm], hero, [setup banner], [roster], needs title, then the cards
+        // header, [ringing alarm], hero, [setup banner], [roster], needs title, the cards, the other needs, then
+        // the Snoozed fold and its cards
         val before = 2 + (if (ringing != null) 1 else 0) + (if (!permissions.complete) 1 else 0) + (if (members.isNotEmpty()) 1 else 0) + 1
+        val at = if (active >= 0) active else {
+            showSnoozed = true
+            cards.size + proposals.size + signIns.size + pending.size + 1 + asleep
+        }
         listState.animateScrollToItem(before + at)
         flashNeed = id
         kotlinx.coroutines.delay(1_800)
@@ -206,6 +235,7 @@ fun TasksScreen(
             item(key = "hero") {
                 Hero(
                     needs = pending.size + signIns.size + proposals.size + cards.size,
+                    snoozed = snoozedCards.size,
                     working = running.size,
                     next = upcoming.firstOrNull(),
                 )
@@ -215,7 +245,7 @@ fun TasksScreen(
                 Roster(members, needsOf = { id -> pending.count { a -> sessions.firstOrNull { it.id == a.sessionId }?.engine == id } }, onTap = ask)
             }
             val needs = proposals.size + signIns.size + pending.size + cards.size
-            if (needs > 0) item(key = "needs-title") { SectionTitle("Needs you", needs.toString()) }
+            if (needs > 0 || snoozedCards.isNotEmpty()) item(key = "needs-title") { SectionTitle("Needs you", needs.toString()) }
             if (cards.isNotEmpty()) {
                 items(cards.size, key = { "need-" + cards[it].id }) { i ->
                     val card = cards[i]
@@ -223,11 +253,10 @@ fun TasksScreen(
                         item = card,
                         now = now,
                         shape = groupShape(i, cards.size),
+                        corner = groupEndCorner(i, cards.size),
                         flash = flashNeed == card.id,
-                        onOpen = { viewModel.openNeed(card) },
-                        onDone = { viewModel.needAction(card, "done") },
-                        onSnooze = { until -> viewModel.needAction(card, "snooze", until) },
-                        onDismiss = { viewModel.needAction(card, "dismissed") },
+                        handlers = needHandlers,
+                        swipe = needSwipe,
                     )
                 }
             }
@@ -271,6 +300,15 @@ fun TasksScreen(
                         onDecide = { viewModel.decide(approval, it) },
                         onOpen = { viewModel.openSession(approval.sessionId) },
                     )
+                }
+            }
+            if (snoozedCards.isNotEmpty()) {
+                item(key = "snoozed-fold") { SnoozedFold(snoozedCards.size, showSnoozed) { showSnoozed = !showSnoozed } }
+                if (showSnoozed) {
+                    items(snoozedCards.size, key = { "snoozed-" + snoozedCards[it].id }) { i ->
+                        val card = snoozedCards[i]
+                        SnoozedNeedRow(card, now, groupShape(i, snoozedCards.size), groupEndCorner(i, snoozedCards.size), needHandlers, needSwipe)
+                    }
                 }
             }
             if (running.isNotEmpty()) {
@@ -327,6 +365,20 @@ fun TasksScreen(
         // The Ask Krewd bar ([HomeAskBar], drawn by the shell outside the glass source so it can be glass) floats
         // above the nav bar; rows scroll full bleed behind both.
         val navRoom = MeniscusNavBarDefaults.BottomGap + MeniscusNavBarDefaults.Height
+        // Undo for a card just marked Done or dismissed, above the Ask Krewd bar.
+        androidx.compose.animation.AnimatedVisibility(
+            visible = state.needUndo != null,
+            enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.slideInVertically { it / 2 },
+            exit = androidx.compose.animation.fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .windowInsetsPadding(WindowInsets.navigationBars)
+                .padding(start = 16.dp, end = 16.dp, bottom = navRoom + ASK_BAR_GAP + ASK_BAR_HEIGHT + 10.dp),
+        ) {
+            var shown by remember { mutableStateOf(state.needUndo) }
+            state.needUndo?.let { shown = it }
+            shown?.let { undo -> NeedUndoBar(undo.item.title, undo.action, onUndo = viewModel::undoNeed) }
+        }
         // Transparent shield over the dock: taps on the gaps around the bar and nav bar must not reach rows behind;
         // drags still pass through, so the list scrolls from there.
         Box(
@@ -387,7 +439,7 @@ private fun HomeHeader(connection: Connection, onOpenSettings: () -> Unit) {
 
 /** The headline: how many need you, or how many are working, or all clear. */
 @Composable
-private fun Hero(needs: Int, working: Int, next: Routine?) {
+private fun Hero(needs: Int, snoozed: Int, working: Int, next: Routine?) {
     val krewd = LocalKrewdColors.current
     val headline = buildAnnotatedString {
         when {
@@ -400,6 +452,7 @@ private fun Hero(needs: Int, working: Int, next: Routine?) {
         if (needs > 0 && working > 0) "$working working" else null,
         if (needs == 0 && working > 0) "Nothing needs you" else null,
         if (needs == 0 && working == 0) "Nothing running" else null,
+        if (snoozed > 0) "$snoozed snoozed" else null,
         next?.let { "${it.title.lowercase().replaceFirstChar { c -> c.uppercase() }} at ${shortTime(it.nextLiveAt)}" },
     ).joinToString(" · ")
     Column(Modifier.padding(start = 6.dp, end = 6.dp, top = 22.dp, bottom = 4.dp)) {

@@ -177,6 +177,8 @@ data class UiState(
     val needs: List<NeedItem> = emptyList(),
     /** A Needs you card to scroll to and flash on the Krewd tab (a notification was tapped). */
     val focusNeed: String? = null,
+    /** The card just marked Done or dismissed, for the Undo bar on the Krewd tab (a few seconds). */
+    val needUndo: NeedUndo? = null,
     val focusAlarm: Boolean = false,
     /** Push on this phone and the server; see [PushState.active]. */
     val push: PushState = PushState(built = PushProvider.built, provider = PushProvider.NAME),
@@ -900,27 +902,61 @@ class KrewdViewModel(private val app: Application) {
 
     fun focusAlarmDone() = _state.update { it.copy(focusAlarm = false) }
 
-    /** Done, Dismiss or Snooze on a card; the card goes (or moves) at once and comes back if the server says no. */
+    /**
+     * Done, Dismiss, Snooze, Open (wake a snoozed card, or bring one back) or Calendar on a card: the card goes (or
+     * changes) at once and comes back as it was if the server says no. Done and Dismiss offer Undo for a few seconds.
+     */
     fun needAction(item: NeedItem, action: String, until: java.time.Instant? = null) {
         val before = _state.value.needs
+        val now = java.time.Instant.now()
         _state.update { s ->
-            s.copy(needs = if (action == "snooze") s.needs.map { if (it.id == item.id) it.copy(snoozedUntil = until) else it } else s.needs.filterNot { it.id == item.id })
+            val needs = when (action) {
+                "done", "dismissed" -> s.needs.filterNot { it.id == item.id }
+                "snooze" -> s.needs.map { if (it.id == item.id) it.copy(snoozedUntil = until) else it }
+                "open" -> s.needs.filterNot { it.id == item.id } + item.copy(status = "open", snoozedUntil = until)
+                "calendar" -> s.needs.map {
+                    if (it.id != item.id) it
+                    else it.copy(
+                        calendarAt = until,
+                        snoozedUntil = when {
+                            until != null && until.isAfter(now) -> until
+                            it.snoozedUntil != null && it.snoozedUntil == it.calendarAt -> null
+                            else -> it.snoozedUntil
+                        },
+                    )
+                }
+                else -> s.needs
+            }
+            val undo = if (action == "done" || action == "dismissed") NeedUndo(item, action, System.nanoTime()) else s.needUndo?.takeIf { it.item.id != item.id }
+            s.copy(needs = needs, needUndo = undo)
         }
-        AlertCenter.clearNeeds(app, item.id)
+        if (action == "done" || action == "dismissed") AlertCenter.clearNeeds(app, item.id)
         val client = api ?: run {
-            _state.update { it.copy(needs = before, message = "Not connected to Krewd") }
+            _state.update { it.copy(needs = before, needUndo = null, message = "Not connected to Krewd") }
             return
         }
         scope.launch(Dispatchers.IO) {
             try {
-                client.needAction(item.id, action, until)
+                val saved = client.needAction(item.id, action, until)
+                if (saved.open) _state.update { s -> s.copy(needs = s.needs.map { if (it.id == saved.id) saved else it }) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _state.update { it.copy(needs = before, message = e.message ?: "Could not change the card") }
+                android.util.Log.w("Krewd", "needs $action on ${item.id} failed", e)
+                _state.update { it.copy(needs = before, needUndo = null, message = e.message ?: "Could not change the card") }
             }
         }
     }
+
+    /** Undo on the bar: the card comes back as it was (snoozed again if it was snoozed). */
+    fun undoNeed() {
+        val undo = _state.value.needUndo ?: return
+        _state.update { it.copy(needUndo = null) }
+        needAction(undo.item, "open", undo.item.snoozedUntil?.takeIf { it.isAfter(java.time.Instant.now()) })
+    }
+
+    /** The Undo bar timed out (only if it still shows [seq]'s card). */
+    fun needUndoExpired(seq: Long) = _state.update { if (it.needUndo?.seq == seq) it.copy(needUndo = null) else it }
 
     /** A card's link: a Krewd chat opens here, a web address in the browser; without one, the chat that raised it. */
     fun openNeed(item: NeedItem) {
@@ -2877,3 +2913,6 @@ internal fun findConnectLink(text: String): String? {
     }
     return link.toString().takeIf { "?" in it }
 }
+
+/** A card just marked Done or dismissed, while its Undo bar shows; [seq] tells two in a row apart. */
+data class NeedUndo(val item: NeedItem, val action: String, val seq: Long)

@@ -37,10 +37,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -356,7 +359,7 @@ private fun Block(node: Node, style: MdStyle, depth: Int) {
             if (language.equals("mermaid", ignoreCase = true) && node.closingFenceLength != null && code.isNotBlank()) {
                 MermaidBlock(code)
             } else {
-                CodeBlock(code = code, language = language)
+                CodeBlock(code = code, language = language, closed = node.closingFenceLength != null)
             }
         }
         is IndentedCodeBlock -> CodeBlock(code = node.literal.orEmpty().removeSuffix("\n"), language = null)
@@ -419,7 +422,7 @@ private fun Quote(quote: BlockQuote, style: MdStyle, depth: Int) {
 }
 
 @Composable
-private fun CodeBlock(code: String, language: String?) {
+private fun CodeBlock(code: String, language: String?, closed: Boolean = true) {
     val wrapPick = LocalCodeWrap.current
     var wrap by remember { mutableStateOf(wrapPick.default) }
     var copies by remember { mutableIntStateOf(0) }
@@ -432,6 +435,15 @@ private fun CodeBlock(code: String, language: String?) {
         if (copies > 0) { copied = true; delay(COPIED_MS); copied = false }
     }
     val colors = MaterialTheme.colorScheme
+    // Colours come once the block is complete (a fence still streaming in stays plain), worked out off the main thread.
+    val context = LocalContext.current
+    val dark = colors.surface.luminance() < 0.5f
+    val grammar = remember(language) { CodeLanguages.scopeFor(language) }
+    val highlighted by produceState(CodeHighlight.cached(code, grammar, dark), code, grammar, dark, closed) {
+        value = CodeHighlight.cached(code, grammar, dark)
+        if (value == null && grammar != null && closed) value = CodeHighlight.highlight(context, code, grammar, dark)
+    }
+    val shown = remember(code, highlighted) { highlightedText(code, highlighted) }
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = colors.surfaceContainerLow,
@@ -464,7 +476,7 @@ private fun CodeBlock(code: String, language: String?) {
             Box(Modifier.fillMaxWidth().then(if (wrap) Modifier else Modifier.horizontalScroll(scroll))) {
                 SelectionContainer {
                     Text(
-                        text = code,
+                        text = shown,
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp, lineHeight = 18.sp),
                         fontFamily = FontFamily.Monospace,
                         color = colors.onSurface,

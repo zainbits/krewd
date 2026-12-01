@@ -6,15 +6,25 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
-import android.provider.CalendarContract
 import android.provider.Settings
 import androidx.compose.animation.animateColorAsState
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Stable
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.Dp
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,8 +34,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -89,22 +97,34 @@ private fun whenShort(at: Instant): String {
     return day + " " + local.format(DateTimeFormatter.ofPattern("HH:mm"))
 }
 
-/** One Needs you card: what, where from, the countdown, and Done, Snooze, Dismiss and Add to calendar. */
-@OptIn(ExperimentalLayoutApi::class)
+/** What the Needs you cards do, from the Krewd tab. */
+class NeedHandlers(
+    val open: (NeedItem) -> Unit,
+    val done: (NeedItem) -> Unit,
+    val dismiss: (NeedItem) -> Unit,
+    val snooze: (NeedItem, Instant) -> Unit,
+    /** A snoozed card back now. */
+    val wake: (NeedItem) -> Unit,
+    val calendar: NeedCalendar,
+)
+
+/**
+ * One open Needs you card: where from, the countdown, the title, its calendar mark and Done. Swipe it left for
+ * Snooze, Calendar and Dismiss (a long press opens the same as a sheet); after the calendar app it may ask "Added to
+ * calendar?". Tapping it opens its link, or slides an open swipe back.
+ */
 @Composable
 fun NeedItemCard(
     item: NeedItem,
     now: Instant,
     shape: RoundedCornerShape,
+    corner: Dp,
     flash: Boolean,
-    onOpen: () -> Unit,
-    onDone: () -> Unit,
-    onSnooze: (Instant) -> Unit,
-    onDismiss: () -> Unit,
+    handlers: NeedHandlers,
+    swipe: NeedSwipe,
 ) {
     val colors = MaterialTheme.colorScheme
     val krewd = LocalKrewdColors.current
-    val context = LocalContext.current
     val due = dueText(item.dueAt, now)
     val late = item.dueAt?.isBefore(now) == true
     val soon = item.dueAt?.let { Duration.between(now, it).toMinutes() in 0..60 } == true
@@ -114,54 +134,259 @@ fun NeedItemCard(
         else -> colors.onSurfaceVariant
     }
     val fill by animateColorAsState(if (flash) krewd.needsContainer else colors.surfaceContainer, label = "needs-flash")
-    var snoozeMenu by remember { mutableStateOf(false) }
-    Surface(
-        onClick = onOpen,
-        shape = shape,
-        color = fill,
-        border = if (item.level == AlertLevel.CRITICAL || item.level == AlertLevel.URGENT) BorderStroke(1.dp, accent.copy(alpha = 0.6f)) else null,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(Modifier.padding(start = 18.dp, end = 14.dp, top = 14.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Icon(painterResource(R.drawable.ic_schedule_24), contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
-                Text(
-                    listOfNotNull(levelWord(item.level), item.source.ifBlank { null }).joinToString(" · "),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = colors.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                val snoozed = item.snoozedUntil?.takeIf { it.isAfter(now) }
-                (if (snoozed != null) "snoozed until " + whenShort(snoozed).removePrefix("today ") else due)?.let {
-                    Text(it, style = MaterialTheme.typography.labelLarge, color = if (snoozed != null) colors.outline else accent, fontWeight = FontWeight.SemiBold)
+    var sheet by remember { mutableStateOf<NeedSheet?>(null) }
+    LiquidSwipeActions(
+        actions = listOf(
+            SwipeAction("Dismiss", R.drawable.ic_ph_dismiss_24, colors.error) { close -> close(); handlers.dismiss(item) },
+            SwipeAction("Calendar", R.drawable.ic_ph_calendar_plus_24, colors.primary) { close -> close(); handlers.calendar.add(item) },
+            SwipeAction("Snooze", R.drawable.ic_ph_snooze_24, krewd.needs) { close -> close(); sheet = NeedSheet.SNOOZE },
+        ),
+        cardColor = fill,
+        cardCorner = corner,
+        showLabels = true,
+        shut = swipe.shouldShut(item.id),
+        peek = swipe.peekAt == item.id,
+        onPeeked = swipe::peeked,
+        onOpenChange = { open -> swipe.opened(item.id, open) },
+    ) { open, close ->
+        NeedSurface(shape, fill, if (item.level == AlertLevel.CRITICAL || item.level == AlertLevel.URGENT) BorderStroke(1.dp, accent.copy(alpha = 0.6f)) else null,
+            onClick = { if (open) close() else handlers.open(item) },
+            onLongClick = { close(); sheet = NeedSheet.ACTIONS },
+        ) {
+            Column(Modifier.padding(start = 18.dp, end = 14.dp, top = 14.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(painterResource(R.drawable.ic_ph_clock_24), contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
+                    Text(
+                        listOfNotNull(levelWord(item.level), item.source.ifBlank { null }).joinToString(" · "),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    due?.let { Text(it, style = MaterialTheme.typography.labelLarge, color = accent, fontWeight = FontWeight.SemiBold) }
                 }
-            }
-            Text(item.title, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
-            FlowRow(
-                Modifier.fillMaxWidth().padding(top = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                TextButton(onClick = { addToCalendar(context, item) }) {
-                    Icon(painterResource(R.drawable.ic_add_24), contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Add to calendar")
+                Text(item.title, style = MaterialTheme.typography.titleMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                if (handlers.calendar.waiting == item.id) {
+                    CalendarQuestion(onAnswer = { added -> handlers.calendar.answer(item, added) })
                 }
-                TextButton(onClick = onDismiss) { Text("Dismiss") }
-                Box {
-                    TextButton(onClick = { snoozeMenu = true }) { Text("Snooze") }
-                    DropdownMenu(expanded = snoozeMenu, onDismissRequest = { snoozeMenu = false }) {
-                        snoozeChoices(now, item.dueAt).forEach { (label, until) ->
-                            DropdownMenuItem(text = { Text(label) }, onClick = { snoozeMenu = false; onSnooze(until) })
-                        }
+                Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { item.calendarAt?.let { CalendarTag(it) } }
+                    Button(onClick = { handlers.done(item) }, colors = ButtonDefaults.buttonColors(containerColor = krewd.needs, contentColor = krewd.onNeeds)) {
+                        Text("Done", fontWeight = FontWeight.SemiBold)
                     }
                 }
-                Button(onClick = onDone, colors = ButtonDefaults.buttonColors(containerColor = krewd.needs, contentColor = krewd.onNeeds)) {
-                    Text("Done", fontWeight = FontWeight.SemiBold)
-                }
             }
+        }
+    }
+    sheet?.let { NeedActionsSheet(item, it, now, snoozed = false, handlers) { sheet = null } }
+}
+
+/**
+ * A snoozed card, folded to one line under "Snoozed": its title and when it comes back. Swipe it left for Wake,
+ * Done and Dismiss (or long-press); a tap opens its link.
+ */
+@Composable
+fun SnoozedNeedRow(item: NeedItem, now: Instant, shape: RoundedCornerShape, corner: Dp, handlers: NeedHandlers, swipe: NeedSwipe) {
+    val colors = MaterialTheme.colorScheme
+    val krewd = LocalKrewdColors.current
+    var sheet by remember { mutableStateOf<NeedSheet?>(null) }
+    val back = item.snoozedUntil?.let { "back " + whenShort(it).removePrefix("today ") }
+    LiquidSwipeActions(
+        actions = listOf(
+            SwipeAction("Dismiss", R.drawable.ic_ph_dismiss_24, colors.error) { close -> close(); handlers.dismiss(item) },
+            SwipeAction("Done", R.drawable.ic_ph_check_24, krewd.ok) { close -> close(); handlers.done(item) },
+            SwipeAction("Wake", R.drawable.ic_ph_wake_24, krewd.needs) { close -> close(); handlers.wake(item) },
+        ),
+        cardColor = colors.surfaceContainerLow,
+        cardCorner = corner,
+        showLabels = true,
+        shut = swipe.shouldShut(item.id),
+        onOpenChange = { open -> swipe.opened(item.id, open) },
+    ) { open, close ->
+        NeedSurface(shape, colors.surfaceContainerLow, null,
+            onClick = { if (open) close() else handlers.open(item) },
+            onLongClick = { close(); sheet = NeedSheet.ACTIONS },
+        ) {
+            Row(Modifier.padding(start = 18.dp, end = 16.dp, top = 16.dp, bottom = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Icon(
+                    painterResource(if (item.calendarAt != null && item.snoozedUntil == item.calendarAt) R.drawable.ic_ph_calendar_check_24 else R.drawable.ic_ph_snooze_24),
+                    contentDescription = null, tint = colors.outline, modifier = Modifier.size(18.dp),
+                )
+                Text(item.title, style = MaterialTheme.typography.bodyLarge, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                back?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = colors.outline) }
+            }
+        }
+    }
+    sheet?.let { NeedActionsSheet(item, it, now, snoozed = true, handlers) { sheet = null } }
+}
+
+/** "Snoozed (2)": opens and folds the snoozed cards. */
+@Composable
+fun SnoozedFold(count: Int, expanded: Boolean, onToggle: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(onClick = onToggle, shape = RoundedCornerShape(50), color = Color.Transparent, modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
+        Row(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(painterResource(R.drawable.ic_ph_snooze_24), contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
+            Text("Snoozed ($count)", style = MaterialTheme.typography.labelLarge, color = colors.onSurfaceVariant, modifier = Modifier.weight(1f))
+            Icon(
+                painterResource(R.drawable.ic_ph_caret_down_24),
+                contentDescription = if (expanded) "Fold" else "Show",
+                tint = colors.onSurfaceVariant,
+                modifier = Modifier.size(20.dp).rotate(if (expanded) 180f else 0f),
+            )
+        }
+    }
+}
+
+/** The surface of a card: a tap and a long press (with a haptic), the ripple clipped to its shape. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun NeedSurface(
+    shape: RoundedCornerShape,
+    color: Color,
+    border: BorderStroke?,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val haptics = LocalHapticFeedback.current
+    Surface(shape = shape, color = color, border = border, modifier = Modifier.fillMaxWidth()) {
+        Box(
+            Modifier
+                .clip(shape)
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); onLongClick() },
+                    onLongClickLabel = "More actions",
+                ),
+        ) { content() }
+    }
+}
+
+@Composable
+private fun CalendarTag(at: Instant) {
+    val colors = MaterialTheme.colorScheme
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Icon(painterResource(R.drawable.ic_ph_calendar_check_24), contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
+        Text("In calendar · " + whenShort(at).removePrefix("today "), style = MaterialTheme.typography.labelMedium, color = colors.primary)
+    }
+}
+
+@Composable
+private fun CalendarQuestion(onAnswer: (Boolean) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(shape = RoundedCornerShape(14.dp), color = colors.surfaceContainerHighest, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+        Row(Modifier.padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(painterResource(R.drawable.ic_ph_calendar_plus_24), contentDescription = null, tint = colors.primary, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Added to calendar?", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+            TextButton(onClick = { onAnswer(false) }) { Text("No") }
+            TextButton(onClick = { onAnswer(true) }) { Text("Yes", fontWeight = FontWeight.SemiBold) }
+        }
+    }
+}
+
+private enum class NeedSheet { ACTIONS, SNOOZE }
+
+/** A long press (every action of the card) or Snooze (the times). */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun NeedActionsSheet(item: NeedItem, start: NeedSheet, now: Instant, snoozed: Boolean, handlers: NeedHandlers, onClose: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    var page by remember { mutableStateOf(start) }
+    ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 24.dp)) {
+            Text(
+                if (page == NeedSheet.SNOOZE) "Snooze until" else item.title,
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+            )
+            if (page == NeedSheet.SNOOZE) {
+                snoozeChoices(now, item.dueAt).forEach { (label, until) ->
+                    SheetRow(R.drawable.ic_ph_snooze_24, label) { onClose(); handlers.snooze(item, until) }
+                }
+            } else {
+                if (snoozed) SheetRow(R.drawable.ic_ph_wake_24, "Wake now") { onClose(); handlers.wake(item) }
+                SheetRow(R.drawable.ic_ph_check_24, "Done") { onClose(); handlers.done(item) }
+                SheetRow(R.drawable.ic_ph_snooze_24, if (snoozed) "Snooze longer" else "Snooze") { page = NeedSheet.SNOOZE }
+                SheetRow(R.drawable.ic_ph_calendar_plus_24, if (item.calendarAt != null) "Add to calendar again" else "Add to calendar") { onClose(); handlers.calendar.add(item) }
+                SheetRow(R.drawable.ic_ph_dismiss_24, "Dismiss", colors.error) { onClose(); handlers.dismiss(item) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SheetRow(@DrawableRes icon: Int, label: String, tint: Color = MaterialTheme.colorScheme.onSurface, onClick: () -> Unit) {
+    Surface(onClick = onClick, shape = RoundedCornerShape(14.dp), color = Color.Transparent, modifier = Modifier.fillMaxWidth()) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            Icon(painterResource(icon), contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
+            Text(label, style = MaterialTheme.typography.bodyLarge, color = tint)
+        }
+    }
+}
+
+/**
+ * Which card's swipe is open (only one at a time), and the one-time hint: the first card slides open a little and
+ * back, once per install.
+ */
+@Stable
+class NeedSwipe internal constructor(private val prefs: android.content.SharedPreferences) {
+    var openId by mutableStateOf<String?>(null)
+        private set
+    var peekAt by mutableStateOf<String?>(null)
+        private set
+
+    fun shouldShut(id: String): Boolean = openId != null && openId != id
+
+    fun opened(id: String, open: Boolean) {
+        if (open) {
+            openId = id
+            if (!prefs.getBoolean(HINT, false)) prefs.edit().putBoolean(HINT, true).apply()
+        } else if (openId == id) {
+            openId = null
+        }
+    }
+
+    /** Called with the first open card: it peeks once if the owner has never swiped one. */
+    fun offerHint(id: String?) {
+        if (id != null && peekAt == null && !prefs.getBoolean(HINT, false)) peekAt = id
+    }
+
+    fun peeked() {
+        prefs.edit().putBoolean(HINT, true).apply()
+        peekAt = ""
+    }
+
+    private companion object {
+        const val HINT = "needs_swipe_hint_shown"
+    }
+}
+
+@Composable
+fun rememberNeedSwipe(): NeedSwipe {
+    val context = LocalContext.current
+    return remember { NeedSwipe(context.getSharedPreferences("krewd_ui", Context.MODE_PRIVATE)) }
+}
+
+/** The bar after Done or Dismiss: "Marked done · Undo". */
+@Composable
+fun NeedUndoBar(title: String, action: String, onUndo: () -> Unit, modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
+    Surface(shape = RoundedCornerShape(18.dp), color = colors.inverseSurface, shadowElevation = 6.dp, modifier = modifier.fillMaxWidth()) {
+        Row(Modifier.padding(start = 18.dp, end = 6.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                (if (action == "done") "Marked done: " else "Dismissed: ") + title,
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.inverseOnSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onUndo) { Text("Undo", color = colors.inversePrimary, fontWeight = FontWeight.SemiBold) }
         }
     }
 }
@@ -185,24 +410,6 @@ private fun snoozeChoices(now: Instant, due: Instant?): List<Pair<String, Instan
         if (evening.isAfter(now.plusSeconds(3600))) add("This evening, 18:00" to evening)
         add("Tomorrow, 09:00" to tomorrow)
     }.filter { (_, until) -> due == null || !until.isAfter(due) || due.isBefore(now) }.ifEmpty { listOf("15 minutes" to now.plusSeconds(15 * 60)) }
-}
-
-/**
- * Opens the phone's calendar app with a new event filled in (the card's title, due time, source and link); the owner
- * saves it there or not. Krewd never writes to a calendar itself.
- */
-fun addToCalendar(context: Context, item: NeedItem) {
-    val start = item.dueAt ?: Instant.now().plusSeconds(3600).let { Instant.ofEpochSecond(it.epochSecond / 3600 * 3600) }
-    val intent = Intent(Intent.ACTION_INSERT)
-        .setData(CalendarContract.Events.CONTENT_URI)
-        .putExtra(CalendarContract.Events.TITLE, item.title)
-        .putExtra(CalendarContract.Events.DESCRIPTION, listOfNotNull(item.source.ifBlank { null }, item.link?.takeUnless { it.startsWith("krewd:") }).joinToString("\n"))
-        .putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, start.toEpochMilli() - 30 * 60_000)
-        .putExtra(CalendarContract.EXTRA_EVENT_END_TIME, start.toEpochMilli())
-        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    runCatching { context.startActivity(intent) }.onFailure {
-        android.widget.Toast.makeText(context, "No calendar app to add it to", android.widget.Toast.LENGTH_SHORT).show()
-    }
 }
 
 /** What the phone allows for Krewd's alerts, checked again whenever the app comes back to the front. */

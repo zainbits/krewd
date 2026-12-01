@@ -720,6 +720,8 @@ data class NeedItem(
     val sessionId: String?,
     val createdBy: String,
     val createdAt: java.time.Instant?,
+    /** The start of the event the owner put in their phone's calendar for it; null when it is not in one. */
+    val calendarAt: java.time.Instant? = null,
 ) {
     val open: Boolean get() = status == "open"
 
@@ -742,6 +744,7 @@ data class NeedItem(
             sessionId = o.optStringOrNull("session_id"),
             createdBy = o.optString("created_by", "agent"),
             createdAt = time(o, "created_at"),
+            calendarAt = time(o, "calendar_at"),
         )
 
         /**

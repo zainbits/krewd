@@ -85,6 +85,7 @@ def need_json(row: asyncpg.Record) -> dict[str, Any]:
         "suggested_level": row["suggested_level"],
         "status": row["status"],
         "snoozed_until": _iso(row["snoozed_until"]),
+        "calendar_at": _iso(row["calendar_at"]),
         "session_id": str(row["session_id"]) if row["session_id"] else None,
         "routine_id": str(row["routine_id"]) if row["routine_id"] else None,
         "created_by": row["created_by"],
@@ -314,26 +315,46 @@ class Alerts:
 
     async def set_need(self, need_id: uuid.UUID | None, action: str, until: datetime | None = None,
                        key: str | None = None) -> dict[str, Any] | None:
+        """done, dismissed, snooze (until), open (reopens; with until it is snoozed again, for an undone Done) or
+        calendar: the owner put the card in their phone's calendar with the event starting at until (null: the event
+        is gone). A future event snoozes the card until it starts, without a push when it ends (the calendar
+        reminds); a calendar snooze ends when the event goes."""
         where, arg = ("id = $1", need_id) if need_id is not None else ("key = $1", key)
+        if until is not None and until.tzinfo is None:
+            raise Invalid("a time needs its timezone")
         if action in ("done", "dismissed"):
             row = await self.pool.fetchrow(
                 f"""update needs_items set status = $2, closed_at = now(), updated_at = now(), snoozed_until = null
                     where {where} returning *""", arg, action)
         elif action == "snooze":
-            if until is None or until.tzinfo is None:
+            if until is None:
                 raise Invalid("snooze needs a time with its timezone")
             row = await self.pool.fetchrow(
                 f"""update needs_items set snoozed_until = $2, snooze_pushed = false, updated_at = now()
                     where {where} and status = 'open' returning *""", arg, until)
         elif action == "open":
             row = await self.pool.fetchrow(
-                f"""update needs_items set status = 'open', closed_at = null, snoozed_until = null, updated_at = now()
-                    where {where} returning *""", arg)
+                f"""update needs_items set status = 'open', closed_at = null, snoozed_until = $2,
+                           snooze_pushed = $2::timestamptz is null, updated_at = now()
+                    where {where} returning *""", arg, until)
+        elif action == "calendar":
+            row = await self.pool.fetchrow(
+                f"""update needs_items set
+                           snoozed_until = case
+                               when $2::timestamptz > now() then $2
+                               when snoozed_until = calendar_at then null
+                               else snoozed_until end,
+                           snooze_pushed = case
+                               when $2::timestamptz > now() then true
+                               when snoozed_until = calendar_at then true
+                               else snooze_pushed end,
+                           calendar_at = $2, updated_at = now()
+                    where {where} and status = 'open' returning *""", arg, until)
         else:
-            raise Invalid("action is done, dismissed, snooze or open")
+            raise Invalid("action is done, dismissed, snooze, open or calendar")
         if row is None:
             return None
-        if action != "snooze" and action != "open":
+        if action in ("done", "dismissed"):
             await self.pool.execute("update alerts set acked_at = coalesce(acked_at, now()) where needs_id = $1",
                                     row["id"])
         item = need_json(row)

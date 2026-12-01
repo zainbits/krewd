@@ -75,4 +75,33 @@ class SwipeDropsTest {
         assertTrue(d.isAtRest)
         assertTrue(d.exposure(SwipeDrops.DELETE) < 0.05f)
     }
+
+    @Test
+    fun threeDropsPopInOrderAndAllReachTheirSpots() {
+        val d = SwipeDrops(3)
+        d.configure(width, tile, gap, breakGap = 20f, joinGap = 5f, squashLimit = 30f)
+        assertEquals(3 * (tile + gap), d.reveal, 0f)
+        d.slide(0f, d.firstPop * 1.3f, 0.8f, hold = 0.2f)
+        assertTrue(d.isPopped(0))
+        assertFalse(d.isPopped(1))
+        assertFalse(d.isPopped(2))
+        d.slide(d.firstPop * 1.3f, d.reveal, 0.8f, hold = 0.2f)
+        d.popAll()
+        d.slide(d.reveal, d.reveal, 0.1f, hold = 1.5f)
+        for (i in 0..2) assertEquals(d.spot(i), d.center(i), 1f)
+        d.slide(d.reveal, 0f, 0.5f, hold = 1.5f)
+        for (i in 0..2) assertFalse(d.isPopped(i))
+        assertTrue(d.isAtRest)
+    }
+
+    @Test
+    fun shortRowWithRoundCornersStillShowsItsIcons() {
+        // A one-line row: the tile is as high as the row, and the card's corners ask for a held drop that wide.
+        val d = SwipeDrops(3)
+        d.configure(width, tile = 150f, gap = gap, breakGap = 20f, joinGap = 5f, squashLimit = 30f, heldWidth = 150f)
+        d.slide(0f, d.reveal, 0.4f)
+        d.popAll()
+        d.slide(d.reveal, d.reveal, 0.1f, hold = 1.5f)
+        for (i in 0..2) assertEquals(1f, d.exposure(i), 0.05f)
+    }
 }
