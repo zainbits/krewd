@@ -137,6 +137,11 @@ class SessionChanges(BaseModel):
         return value
 
 
+class ReadMark(BaseModel):
+    seq: int | None = Field(default=None, ge=0)  # the newest event of the chat the app has shown; none: all of it
+    unread: bool = False  # true: mark the newest reply unread again
+
+
 class TriggerFields(BaseModel):
     name: str = Field(default="main", min_length=1, max_length=40)
     schedule: str = Field(min_length=9, max_length=200)  # 5-field cron
@@ -798,6 +803,12 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
     @app.patch("/api/sessions/{session_id}", dependencies=auth)
     async def change_session(session_id: uuid.UUID, body: SessionChanges) -> dict[str, Any]:
         return await hub.update_session(session_id, body.model_dump(exclude_none=True))
+
+    @app.post("/api/sessions/{session_id}/read", dependencies=auth)
+    async def read_session(session_id: uuid.UUID, body: ReadMark) -> dict[str, Any]:
+        if body.unread:
+            return await hub.mark_unread(session_id)
+        return await hub.mark_read(session_id, body.seq)
 
     @app.delete("/api/sessions/{session_id}", dependencies=auth)
     async def delete_session(session_id: uuid.UUID) -> dict[str, Any]:

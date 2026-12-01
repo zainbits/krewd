@@ -398,7 +398,7 @@ class Hub:
         )
         for row in interrupted:
             await self.emit(row["id"], "error", {"message": "Krewd restarted during this turn. Send a message to continue."})
-            await self.emit(row["id"], "turn_end", {"stop_reason": "error"})
+            await self._replied(row["id"], await self.emit(row["id"], "turn_end", {"stop_reason": "error"}))
         # Replies owed by turns the restart cut off: the chats waiting on them hear why nothing comes.
         owed = await self.pool.fetch(
             """select id from messages where state = 'delivered' and return_to is not null and returned_at is null"""
@@ -818,6 +818,35 @@ class Hub:
         await self.pool.execute(
             "delete from events where session_id = $1 and kind = 'session' and seq < $2", session_id, seq
         )
+
+    async def _replied(self, session_id: uuid.UUID, seq: int) -> None:
+        """A finished reply (its turn_end event): the chat shows as unread until the owner has seen that event."""
+        await self.pool.execute("update sessions set reply_seq = greatest(reply_seq, $2) where id = $1", session_id, seq)
+
+    async def mark_read(self, session_id: uuid.UUID, seq: int | None = None) -> dict[str, Any]:
+        """The owner has seen the chat up to event `seq` (everything when not given). Only ever moves forward,
+        and never past the chat's newest event, so a later reply still shows as unread."""
+        row = await self.pool.fetchrow(
+            """update sessions set read_seq = greatest(read_seq, least(coalesce($2, reply_seq), reply_seq))
+               where id = $1 returning id""",
+            session_id, seq,
+        )
+        if row is None:
+            raise NotFound("session not found")
+        await self.emit_session(session_id)
+        return await self.get_session(session_id)
+
+    async def mark_unread(self, session_id: uuid.UUID) -> dict[str, Any]:
+        """Back to unread: the newest reply counts as not seen (a chat with no reply yet stays read)."""
+        row = await self.pool.fetchrow(
+            """update sessions set read_seq = case when reply_seq > 0 then least(read_seq, reply_seq - 1) else read_seq end
+               where id = $1 returning id""",
+            session_id,
+        )
+        if row is None:
+            raise NotFound("session not found")
+        await self.emit_session(session_id)
+        return await self.get_session(session_id)
 
     async def events(self, after: int, session_id: uuid.UUID | None = None, limit: int = 1000) -> list[dict[str, Any]]:
         if session_id is None:
@@ -1663,8 +1692,9 @@ class Hub:
         named = await self.named_chats(rt.assistant_text, exclude=rt.id)
         if named:
             end["chats"] = named
-        await self.emit(rt.id, "turn_end", end)
+        end_seq = await self.emit(rt.id, "turn_end", end)
         if stop_reason != "cancelled":
+            await self._replied(rt.id, end_seq)
             await self._alert_chat(rt.id, "finished", "action", "{title}", preview or "Finished")
         await self.emit_session(rt.id)
         rt.wake.set()  # messages that waited behind it
@@ -2160,7 +2190,9 @@ class Hub:
         named = await self.named_chats(rt.assistant_text, exclude=rt.id)
         if named:
             end["chats"] = named
-        await self.emit(rt.id, "turn_end", end)
+        end_seq = await self.emit(rt.id, "turn_end", end)
+        if purpose not in ("compact", "switch") and stop_reason != "cancelled":
+            await self._replied(rt.id, end_seq)
         if purpose not in ("routine", "compact", "switch"):
             if stop_reason == "error":
                 await self._alert_chat(rt.id, "error", "action", "Stopped: {title}",

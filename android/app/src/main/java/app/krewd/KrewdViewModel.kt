@@ -302,6 +302,7 @@ class KrewdViewModel(private val app: Application) {
             if (value != was) streamVisibility(value)
             // Back in front: the long poll may have died while the app was away, so check it now.
             if (value && !was) kick(Kick.Resume)
+            if (value && !was) markSeen()  // the open chat is on screen again
         }
 
     /**
@@ -713,7 +714,45 @@ class KrewdViewModel(private val app: Application) {
                 _state.update { it.copy(timeline = snapshot) }
                 dropStored()
             }
+            markSeen()
         }
+    }
+
+    // unread replies
+
+    /** The newest event of each chat already reported as seen, so one view is reported once. */
+    private val readSent = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /**
+     * The open chat is on screen with its timeline loaded: tell the server the owner has seen it up to the
+     * newest event shown, so its unread dot on Home goes (on every device). A reply that lands later is unread
+     * again until it is shown too.
+     */
+    private fun markSeen() {
+        val s = _state.value
+        val id = s.openSessionId ?: return
+        if (!inForeground || s.timelineLoading || s.session(id)?.unread != true) return
+        val seq = synchronized(pendingLive) { timeline?.lastSeq }?.takeIf { it > 0 } ?: return
+        val client = api ?: return
+        if ((readSent.put(id, seq) ?: -1) >= seq) return
+        _state.update { st -> st.copy(sessions = st.sessions.map { if (it.id == id) it.copy(unread = false) else it }) }
+        scope.launch(Dispatchers.IO) {
+            try {
+                val session = client.markRead(id, seq)
+                _state.update { it.copy(sessions = upsert(it.sessions, session)) }
+            } catch (e: Exception) {
+                readSent.remove(id)  // the next view or reply tries again
+                _state.update { st -> st.copy(sessions = st.sessions.map { if (it.id == id) it.copy(unread = true) else it }) }
+                android.util.Log.w("Krewd", "marking chat $id read failed", e)
+            }
+        }
+    }
+
+    /** From a chat's menu: its newest reply shows as unread on Home again. */
+    fun markUnread(id: String) = act { client ->
+        readSent.remove(id)
+        val session = client.markRead(id, null, unread = true)
+        _state.update { it.copy(sessions = upsert(it.sessions, session)) }
     }
 
     private fun routineEvent(payload: JSONObject) {
@@ -1056,6 +1095,7 @@ class KrewdViewModel(private val app: Application) {
             }
             _state.update { it.copy(timeline = fresh.snapshot(), timelineLoading = false) }
             dropStored()
+            markSeen()
         } catch (e: Exception) {
             _state.update { it.copy(timelineLoading = false, message = "Could not load the task: ${e.message}") }
         }

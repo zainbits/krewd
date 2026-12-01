@@ -163,6 +163,8 @@ data class SessionInfo(
     val returns: Boolean = false,
     /** Chats that owe this one a reply (its sub-agents at work, chats it sent a message to). */
     val waitingOn: List<String> = emptyList(),
+    /** A finished reply the owner has not seen yet (the dot on Home). */
+    val unread: Boolean = false,
 ) {
     val isSide: Boolean get() = parentId != null
 
@@ -212,6 +214,7 @@ data class SessionInfo(
                 parentTitle = o.optStringOrNull("parent_title"),
                 returns = o.optBoolean("returns"),
                 waitingOn = o.optJSONArray("waiting_on").strings(),
+                unread = o.optBoolean("unread"),
             )
         }
     }

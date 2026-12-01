@@ -64,6 +64,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -785,7 +786,14 @@ private fun TaskRow(session: SessionInfo, look: KrewdLook, onClick: () -> Unit, 
                     if (session.pinned) {
                         Icon(painterResource(R.drawable.ic_pin_24), contentDescription = "Pinned", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(15.dp))
                     }
-                    Text(session.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    Text(
+                        session.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = if (session.unread) FontWeight.Bold else null,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
                     session.sideLabel?.let { SideTag(it) }
                     if (session.waitingOn.isNotEmpty()) SideTag("waiting on ${session.waitingOn.size}")
                 }
@@ -794,16 +802,35 @@ private fun TaskRow(session: SessionInfo, look: KrewdLook, onClick: () -> Unit, 
                     Text(
                         plainPreview(session.lastText),
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (session.unread) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(top = 2.dp),
                     )
                 }
             }
-            Text(shortAge(session.updatedAt), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
+            Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    shortAge(session.updatedAt),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (session.unread) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                )
+                if (session.unread) UnreadDot()
+            }
         }
     }
+}
+
+/** A new reply not seen yet. */
+@Composable
+private fun UnreadDot() {
+    Box(
+        Modifier
+            .size(10.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.primary)
+            .semantics { contentDescription = "Unread reply" },
+    )
 }
 
 /** "↳ parent title" under a side session's title: one tap opens the parent. */
