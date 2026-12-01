@@ -1,0 +1,53 @@
+Code-block syntax colours (ui/CodeHighlight.kt)
+
+Tokenizer libraries
+- kotlin-textmate-core (io.github.ivan-magda), MIT, https://github.com/ivan-magda/kotlin-textmate
+- Joni and JCodings (org.jruby), MIT, https://github.com/jruby/joni
+- Gson (com.google.code.gson), Apache-2.0, https://github.com/google/gson
+
+Grammars in app/src/main/assets/grammars (refreshed by android/tools/update-grammars.py)
+Most come from Visual Studio Code's built-in extensions (https://github.com/microsoft/vscode, extensions/*/syntaxes),
+MIT, Copyright (c) Microsoft Corporation. VS Code takes them from these upstream projects:
+
+- batchfile: mmims/language-batchfile, MIT
+- c, cpp, cpp.embedded.macro: jeff-hykin/better-c-syntax, jeff-hykin/better-cpp-syntax, MIT; textmate/c.tmbundle, TextMate Bundle License
+- csharp: dotnet/csharp-tmLanguage, MIT
+- css: microsoft/vscode-css, MIT
+- dart: dart-lang/dart-syntax-highlight, BSD-3-Clause
+- diff: textmate/diff.tmbundle, TextMate Bundle License
+- docker: moby/moby (language-docker), Apache-2.0
+- dotenv: dotenv-org/dotenv-vscode, MIT
+- go: worlpaker/go-syntax, MIT
+- groovy: textmate/groovy.tmbundle, TextMate Bundle License
+- html: textmate/html.tmbundle, TextMate Bundle License
+- ini: textmate/ini.tmbundle, TextMate Bundle License
+- java: redhat-developer/vscode-java, MIT
+- JavaScript, JavaScriptReact, TypeScript, TypeScriptReact: microsoft/TypeScript-TmLanguage, MIT; textmate/javascript.tmbundle, TextMate Bundle License
+- JSON, JSONC, JSONL: microsoft/vscode-JSON.tmLanguage, MIT
+- log: emilast/vscode-logfile-highlighter, MIT
+- lua: sumneko/lua.tmbundle, TextMate Bundle License
+- make: fadeevab/make.tmbundle, TextMate Bundle License
+- markdown: microsoft/vscode-markdown-tm-grammar, MIT; textmate/markdown.tmbundle, TextMate Bundle License
+- perl: textmate/perl.tmbundle, TextMate Bundle License
+- php, php-html: KapitanOczywisty/language-php, MIT
+- powershell: PowerShell/EditorSyntax, MIT
+- MagicPython, MagicRegExp: MagicStack/MagicPython, MIT
+- r: REditorSupport/vscode-R-syntax, MIT
+- ruby: Shopify/ruby-lsp, MIT
+- rust: dustypomerleau/rust-syntax, MIT
+- scss, sassdoc: atom/language-sass, MIT
+- shell-unix-bash: jeff-hykin/better-shell-syntax, MIT
+- sql: microsoft/vscode-mssql, MIT
+- swift: jtbandes/swift-tmlanguage, owensd/vscode-swift, MIT
+- xml: atom/language-xml, MIT
+- yaml, yaml-1.0 to 1.3, yaml-embedded: RedCMD/YAML-Syntax-Highlighter, MIT
+
+Others
+- kotlin: nishtahir/language-kotlin, Apache-2.0
+- toml: tamasfe/taplo (editors/vscode), MIT
+
+TextMate Bundle License: "Permission to copy, use, modify, sell and distribute this software is granted. This
+software is provided "as is" without express or implied warranty, and with no claim as to its suitability for any
+purpose."
+
+Colours: GitHub Primer syntax palette values (MIT, https://github.com/primer/primitives).
