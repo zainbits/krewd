@@ -1,5 +1,5 @@
 /** What needs the owner, as cards (the app's NeedsCards.kt and TasksScreen.kt): approvals, Needs you items, proposals, sign-ins. */
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Alarm, ArrowSquareOut, Check, Clock, Key, X } from '@phosphor-icons/react'
 import type { Approval, EngineInfo, NeedItem, Proposal, SecretAsk, Session } from '../lib/models'
 import { approvalAllows } from '../lib/models'
@@ -7,7 +7,7 @@ import { store } from '../lib/store'
 import { dueText, shortAge, shortTime } from '../lib/format'
 import { CrewFace, lookFor } from './CrewFace'
 import { navigate } from './nav'
-import { Button, Menu, MenuItem, Popover } from './kit'
+import { Button, Dialog, Menu, MenuItem, Popover } from './kit'
 
 export function ApprovalCard({ approval, session, engines, compact }: { approval: Approval; session?: Session; engines: EngineInfo[]; compact?: boolean }) {
   const engine = engines.find((e) => e.id === session?.engine)
@@ -104,6 +104,7 @@ export function ProposalCard({ proposal, engines, sessions, onReview }: { propos
 }
 
 export function SecretCard({ ask, session, engines }: { ask: SecretAsk; session?: Session; engines: EngineInfo[] }) {
+  const [filling, setFilling] = useState(false)
   return (
     <div className="card secret-card" onClick={() => navigate(`/chat/${ask.session_id}`)}>
       <div className="card-head">
@@ -112,11 +113,79 @@ export function SecretCard({ ask, session, engines }: { ask: SecretAsk; session?
       </div>
       <div className="body-l">{ask.site ?? 'A site'}</div>
       {ask.reason && <div className="muted">{ask.reason}</div>}
-      <div className="muted small">Fill it on your phone for now: filling sign-ins from the browser (with Touch ID) comes in the next version.</div>
       <div className="actions" onClick={(e) => e.stopPropagation()}>
         <span className="grow" />
         <Button onClick={() => store.cancelSecret(ask)}>Decline</Button>
+        <Button variant="needs" icon={<Key />} onClick={() => setFilling(true)}>Fill in</Button>
+        {/* Inside the actions, so clicks in the dialog do not reach the card (React events bubble through portals). */}
+        {filling && <SecretDialog ask={ask} onClose={() => setFilling(false)} />}
       </div>
     </div>
+  )
+}
+
+const FIELD_TYPES: Record<string, { type: string; autoComplete: string; inputMode?: 'numeric' | 'email' }> = {
+  username: { type: 'text', autoComplete: 'off' },
+  email: { type: 'email', autoComplete: 'off', inputMode: 'email' },
+  password: { type: 'password', autoComplete: 'new-password' },
+  otp: { type: 'text', autoComplete: 'one-time-code', inputMode: 'numeric' },
+  text: { type: 'text', autoComplete: 'off' },
+}
+
+/**
+ * A sign-in request, filled from this browser (the app's SecretSheet.kt): the fields the agent asked for, then Send
+ * asks for Touch ID and Krewd types the values into the page and submits it. The agent only hears whether it worked;
+ * the values live in this dialog until it closes and are never saved.
+ */
+function SecretDialog({ ask, onClose }: { ask: SecretAsk; onClose: () => void }) {
+  const fields = ask.fields?.length ? ask.fields : [{ name: 'username', label: 'Username', kind: 'username' }, { name: 'password', label: 'Password', kind: 'password' }]
+  const [values, setValues] = useState<Record<string, string>>({})
+  const [shown, setShown] = useState(false)
+  const [sending, setSending] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const first = useRef<HTMLInputElement>(null)
+  useEffect(() => { first.current?.focus(); return () => setValues({}) }, [])
+  const ready = fields.every((f) => !!values[f.name]) && !sending
+  const send = async () => {
+    if (!ready) return
+    setSending(true)
+    setError(null)
+    const problem = await store.fillSecret(ask, Object.fromEntries(fields.map((f) => [f.name, values[f.name]])))
+    setSending(false)
+    if (problem) return setError(problem)
+    setValues({})
+    store.toast(`Signed in on ${ask.site ?? 'the site'}; the agent carries on`)
+    onClose()
+  }
+  return (
+    <Dialog title={`Sign in on ${ask.site ?? 'the site'}`} className="secret-dialog" onClose={() => { setValues({}); onClose() }}>
+      <form className="col secret-form" autoComplete="off" onSubmit={(e) => { e.preventDefault(); void send() }}>
+        {ask.reason && <p>{ask.reason}</p>}
+        <p className="muted small">Only this browser sees what you type. Krewd types it into the page and submits it after Touch ID; the agent never sees it.</p>
+        {fields.map((f, i) => {
+          const t = FIELD_TYPES[f.kind] ?? FIELD_TYPES.text
+          return (
+            <label key={f.name} className="field">
+              <span className="small muted">{f.label || f.name}</span>
+              <input
+                ref={i === 0 ? first : undefined}
+                type={f.kind === 'password' && shown ? 'text' : t.type} autoComplete={t.autoComplete} inputMode={t.inputMode}
+                spellCheck={false} autoCapitalize="off" autoCorrect="off" disabled={sending}
+                value={values[f.name] ?? ''} onChange={(e) => setValues((v) => ({ ...v, [f.name]: e.target.value }))}
+              />
+            </label>
+          )
+        })}
+        {fields.some((f) => f.kind === 'password') && (
+          <label className="small row-check"><input type="checkbox" checked={shown} onChange={(e) => setShown(e.target.checked)} /> Show the password</label>
+        )}
+        {error && <div className="notice error">{error}</div>}
+        <div className="actions">
+          <span className="grow" />
+          <Button disabled={sending} onClick={() => { store.cancelSecret(ask); onClose() }}>Decline</Button>
+          <Button submit variant="primary" icon={<Key />} disabled={!ready}>{sending ? 'Sending…' : 'Send with Touch ID'}</Button>
+        </div>
+      </form>
+    </Dialog>
   )
 }

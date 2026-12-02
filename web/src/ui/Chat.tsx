@@ -4,7 +4,7 @@
  * text you are on, and a button goes back to the latest.
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ArrowDown, CaretDown, DotsThree, PushPin, PushPinSlash, Trash, ArrowsClockwise, PencilSimple, EnvelopeSimple, Archive, X, Stop, Paperclip, Hourglass } from '@phosphor-icons/react'
+import { ArrowDown, CaretDown, DotsThree, PushPin, PushPinSlash, Trash, PencilSimple, EnvelopeSimple, Archive, X, Stop, Paperclip, Hourglass } from '@phosphor-icons/react'
 import type { ConfigOption, Session } from '../lib/models'
 import { isBusy, sideLabel, settingsSummary } from '../lib/models'
 import { store, useStore } from '../lib/store'
@@ -13,6 +13,9 @@ import { AgentOptions, CrewPicker } from './AgentOptions'
 import { Composer } from './Composer'
 import { CrewFace, faceOf, lookFor } from './CrewFace'
 import { ChatRow } from './Rows'
+import { NoteLayer, NoteTray } from './Notes'
+import { BrowserPip } from './Pip'
+import { SecretCard } from './Cards'
 import { Button, IconButton, Menu, MenuItem, Popover, Segments, inPopover } from './kit'
 import { navigate } from './nav'
 
@@ -24,12 +27,19 @@ function subtitle(s: Session, engineName: string): string {
   return [engineName, settingsSummary(opts), approvals].filter(Boolean).join(' · ')
 }
 
+const hostOf = (url: string) => { try { return new URL(url).host.replace(/^www\./, '') } catch { return '' } }
+
 export function Chat({ id }: { id: string }) {
   const chat = useStore((s) => s.chat)
   const session = useStore((s) => s.sessions.find((x) => x.id === id))
   const engines = useStore((s) => s.engines)
   const outbox = useStore((s) => s.outbox)
   const live = useStore((s) => s.live[id])
+  const noteMap = useStore((s) => s.notes)
+  const notes = useMemo(() => noteMap[id] ?? [], [noteMap, id])
+  const secrets = useStore((s) => s.secrets)
+  const pipTab = useStore((s) => s.pip[id])
+  const column = useRef<HTMLDivElement>(null)
   const [panel, setPanel] = useState(false)
   const [menu, setMenu] = useState(false)
   const [renaming, setRenaming] = useState(false)
@@ -154,7 +164,6 @@ export function Chat({ id }: { id: string }) {
               <MenuItem icon={<PencilSimple />} onClick={() => { setMenu(false); setRenaming(true) }}>Rename</MenuItem>
               <MenuItem icon={session.pinned ? <PushPinSlash /> : <PushPin />} onClick={() => { setMenu(false); store.setPinned(id, !session.pinned) }}>{session.pinned ? 'Unpin' : 'Pin'}</MenuItem>
               <MenuItem icon={<EnvelopeSimple />} onClick={() => { setMenu(false); store.markUnread(id); navigate('/') }}>Mark unread</MenuItem>
-              <MenuItem icon={<ArrowsClockwise />} onClick={() => { setMenu(false); store.compact(id) }}>Compact the context</MenuItem>
               <MenuItem icon={<Archive />} onClick={() => { setMenu(false); store.patchSession(id, { archived: !session.archived }) }}>{session.archived ? 'Unarchive' : 'Archive'}</MenuItem>
               <MenuItem icon={<Trash />} danger onClick={() => { setMenu(false); if (confirm(`Delete “${session.title}” and its chat?`)) store.deleteSession(id) }}>Delete</MenuItem>
             </Menu>
@@ -165,7 +174,8 @@ export function Chat({ id }: { id: string }) {
       {panel && session && <QuickPanel session={session} options={options} onClose={() => setPanel(false)} />}
       </div>
       <div className="timeline" ref={scroller} onScroll={onScroll} style={{ paddingBottom: dockHeight + 32 }}>
-        <div className="timeline-inner">
+        <div className="timeline-inner" ref={column}>
+          <NoteLayer chatId={id} column={column} notes={notes} />
           {session?.parent_id && (
             <button className="link-row" onClick={() => navigate(`/chat/${session.parent_id}`)}>↳ Side session of <b>{store.state.sessions.find((s) => s.id === session.parent_id)?.title ?? session.parent_title ?? 'a chat'}</b></button>
           )}
@@ -177,18 +187,24 @@ export function Chat({ id }: { id: string }) {
           {mineInChat.map((m) => (
             <ChatRow
               key={`local-${m.clientId}`}
-              item={{ type: 'user', key: `local-${m.clientId}`, seq: 0, text: m.text, attachments: m.attachments.map((a) => ({ name: a.name, path: '', size: a.size })), tabs: [], clientId: m.clientId, state: m.state, meta: {}, chats: m.chats, notes: [], voice: false }}
+              item={{ type: 'user', key: `local-${m.clientId}`, seq: 0, text: m.text, attachments: m.attachments.map((a) => ({ name: a.name, path: '', size: a.size })), tabs: [], clientId: m.clientId, state: m.state, meta: {}, chats: m.chats, notes: m.notes ?? [], voice: false }}
               busy={busy} engines={engines} live={false} local={m}
             />
           ))}
+          {secrets.filter((a) => a.session_id === id).map((a) => <SecretCard key={a.id} ask={a} session={session} engines={engines} />)}
           {busy && live && <div className="working-line" title={live.activity}><span className="spinner" /><span className="ellipsis">{live.activity}</span></div>}
         </div>
       </div>
+      {pipTab && session && (
+        <BrowserPip key={pipTab} chatId={id} tabId={pipTab} top={64} bottom={dockHeight}
+          label={[engine?.name ?? session.engine, hostOf(session.browser_tab?.id === pipTab ? session.browser_tab.url ?? '' : '')].filter(Boolean).join(' · ')} />
+      )}
       {showDown && <button className="down-btn" onClick={toBottom} title="Latest" style={{ bottom: dockHeight + 12 }}><ArrowDown weight="bold" /></button>}
       <div className="composer-dock" ref={dock}>
         <Composer
-          head={queued.length > 0 && (
-            <div className="queue">
+          canSendEmpty={notes.length > 0}
+          head={(queued.length > 0 || notes.length > 0) && (<>
+            {queued.length > 0 && <div className="queue">
               <div className="queue-head"><Hourglass /> {queued.length === 1 ? '1 message waits' : `${queued.length} messages wait`} · {busy ? 'sent together when this turn ends' : 'sending'}</div>
               {queued.map(({ key, text, files, item: m }) => (
                 <div key={key} className="queue-item">
@@ -203,8 +219,9 @@ export function Chat({ id }: { id: string }) {
                   )}
                 </div>
               ))}
-            </div>
-          )}
+            </div>}
+            <NoteTray chatId={id} notes={notes} />
+          </>)}
           inject={inject}
           draftId={id}
           placeholder={busy ? 'Steer the agent…' : 'Reply · @ adds a chat · / for commands'}
@@ -218,7 +235,7 @@ export function Chat({ id }: { id: string }) {
           onCompact={() => store.compact(id)}
           compactNative={session?.compact === 'native'}
           onStop={() => store.stop(id)}
-          onSend={(text, uploads, chats, delivery) => { atBottom.current = true; store.send(id, text, uploads, chats, delivery) }}
+          onSend={(text, uploads, chats, delivery) => { atBottom.current = true; store.send(id, text, uploads, chats, delivery, notes); store.setNotes(id, []) }}
         />
       </div>
     </div>

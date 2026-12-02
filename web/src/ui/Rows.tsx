@@ -12,6 +12,7 @@ import { toolView } from '../lib/toolView'
 import { ApprovalCard, ProposalCard } from './Cards'
 import { CrewFace, lookFor } from './CrewFace'
 import { Markdown } from './Markdown'
+import { jumpToPart, shownQuote } from './Notes'
 import { openLightbox } from './Lightbox'
 import { navigate } from './nav'
 import { reviewProposal } from './NewTask'
@@ -105,7 +106,12 @@ export function UserBubble({ item, busy, local }: { item: Extract<ChatItem, { ty
         {item.tabs.map((t) => <div key={t.id} className="bubble-tab"><Globe /> <span className="ellipsis">{t.title || t.url}</span></div>)}
         {item.notes.length > 0 && (
           <div className="sent-notes">
-            {item.notes.map((n, i) => <div key={i} className="sent-note"><Quotes /><div><div className="quote">{n.quote}</div>{n.note && <div>{n.note}</div>}</div></div>)}
+            {item.notes.map((n, i) => (
+              <div key={i} className={`sent-note${n.ref ? ' jumps' : ''}`} title={n.ref ? 'Show where it is' : undefined}
+                onClick={n.ref ? (e) => { e.stopPropagation(); jumpToPart(n.ref!) } : undefined}>
+                <Quotes /><div><div className="quote">{shownQuote(n.quote)}</div>{n.note && <div>{n.note}</div>}</div>
+              </div>
+            ))}
           </div>
         )}
         {item.voice && <div className="voice-mark"><Microphone weight="fill" /> voice</div>}
@@ -254,7 +260,7 @@ export function ChatRow({ item, busy, engines, live, local }: { item: ChatItem; 
       if (item.purpose === 'result' || item.purpose === 'prompt') return <FromChat item={item} />
       return <UserBubble item={item} busy={busy} local={local} />
     case 'text':
-      return item.role === 'thought' ? <Thought text={item.text} /> : <StreamedReply text={item.text} live={live} />
+      return item.role === 'thought' ? <Thought text={item.text} /> : <StreamedReply itemKey={item.key} text={item.text} live={live} />
     case 'tool':
       return <ToolCard item={item} />
     case 'plan':
@@ -332,7 +338,9 @@ function useSmoothText(text: string, live: boolean): string {
   return live ? text.slice(0, shown) : text
 }
 
-function StreamedReply({ text, live }: { text: string; live: boolean }) {
+function StreamedReply({ itemKey, text, live }: { itemKey: string; text: string; live: boolean }) {
   const shown = useSmoothText(text, live)
-  return <div className="reply"><Markdown text={shown} live={live || shown.length < text.length} /></div>
+  const streaming = live || shown.length < text.length
+  // A finished reply takes margin notes (Notes.tsx): its parts carry ids, the reply its timeline key.
+  return <div className="reply" data-item={streaming ? undefined : itemKey}><Markdown text={shown} live={streaming} notes={!streaming} /></div>
 }

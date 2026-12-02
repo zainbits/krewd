@@ -145,19 +145,58 @@ function textOf(node: ReactNode): string {
 const components = (closed: boolean): Components => ({
   a: ({ href, children }) => <Link href={href}>{children}</Link>,
   img: ({ src, alt }) => (src ? <a href={String(src)} target="_blank" rel="noopener noreferrer">[image: {alt || src}]</a> : null),
-  pre: ({ children }) => {
+  pre: ({ children, ...rest }) => {
     const child: any = Array.isArray(children) ? children[0] : children
     const className: string = child?.props?.className ?? ''
     const label = /language-(\S+)/.exec(className)?.[1] ?? null
     const code = textOf(child?.props?.children).replace(/\n$/, '')
-    if (label === 'mermaid' && closed) return <MermaidBlock source={code} />
-    return <CodeBlock code={code} label={label} />
+    const part = (rest as any)['data-part'] as string | undefined
+    const block = label === 'mermaid' && closed ? <MermaidBlock source={code} /> : <CodeBlock code={code} label={label} />
+    return part ? <div data-part={part}>{block}</div> : block
   },
-  table: ({ children }) => <div className="table-wrap"><table>{children}</table></div>,
+  table: ({ children, ...rest }) => {
+    const part = (rest as any)['data-part'] as string | undefined
+    const table = <div className="table-wrap"><table>{children}</table></div>
+    // The part sits outside the sideways scroll, so its note number is not clipped.
+    return part ? <div data-part={part}>{table}</div> : table
+  },
 })
 
-const Block = memo(function Block({ text, closed }: { text: string; closed: boolean }) {
-  return <ReactMarkdown remarkPlugins={[remarkGfm]} urlTransform={urlTransform} components={components(closed)}>{text}</ReactMarkdown>
+/**
+ * Marks the parts of a reply that take margin notes, with the phone's ids: `b<i>` for the i-th top-level part, and
+ * `b<i>.<j>` for each item of a top-level list (the list itself is not one) and each body row of a table (web only;
+ * the phone notes the whole table). Notes refer to them as `<item key>#<id>`.
+ */
+function rehypeNoteParts() {
+  return (tree: any) => {
+    let i = 0
+    for (const node of tree.children ?? []) {
+      if (node.type !== 'element') continue
+      if (node.tagName === 'ul' || node.tagName === 'ol') {
+        let j = 0
+        for (const li of node.children ?? []) if (li.type === 'element' && li.tagName === 'li') li.properties = { ...li.properties, dataPart: `b${i}.${j++}` }
+      } else {
+        node.properties = { ...node.properties, dataPart: `b${i}` }
+        // A table's body rows take notes one by one (`b<i>.<j>`); its head notes the whole table.
+        if (node.tagName === 'table') {
+          let j = 0
+          for (const body of node.children ?? []) {
+            if (body.type !== 'element' || body.tagName !== 'tbody') continue
+            for (const tr of body.children ?? []) if (tr.type === 'element' && tr.tagName === 'tr') tr.properties = { ...tr.properties, dataPart: `b${i}.${j++}` }
+          }
+        }
+      }
+      i++
+    }
+  }
+}
+
+const Block = memo(function Block({ text, closed, parts = false }: { text: string; closed: boolean; parts?: boolean }) {
+  return (
+    <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={parts ? [rehypeNoteParts] : []} urlTransform={urlTransform} components={components(closed)}>
+      {text}
+    </ReactMarkdown>
+  )
 })
 
 /** Splits at blank lines outside code fences. */
@@ -177,10 +216,11 @@ function blocks(text: string): string[] {
   return out
 }
 
-export function Markdown({ text, live = false }: { text: string; live?: boolean }) {
+/** [notes]: a finished reply whose parts take margin notes (see rehypeNoteParts). */
+export function Markdown({ text, live = false, notes = false }: { text: string; live?: boolean; notes?: boolean }) {
   const titles = useChatTitles()
   const shown = useMemo(() => linkChats(text, titles), [text, titles])
-  if (!live) return <div className="md"><Block text={shown} closed /></div>
+  if (!live) return <div className="md"><Block text={shown} closed parts={notes} /></div>
   const parts = blocks(shown)
   return (
     <div className="md">

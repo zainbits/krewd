@@ -172,7 +172,7 @@ export function Composer(props: {
   const hasDraft = !!draft.text.trim() || draft.uploads.length > 0 || draft.chats.length > 0
   const uploading = pending.some((p) => !p.error)
   const refused = pending.some((p) => p.error)
-  const stop = busy && !hasDraft && !!props.onStop
+  const stop = busy && !hasDraft && !props.canSendEmpty && !!props.onStop
   const canSend = stop || ((hasDraft || props.canSendEmpty) && !uploading && !refused && !sending)
 
   const send = async () => {
@@ -272,7 +272,7 @@ export function Composer(props: {
         {props.left}
         {props.steps ? <span className="steps-pill"><span className="spinner" />{props.steps === 1 ? '1 step' : `${props.steps} steps`}</span> : null}
         <span className="grow" />
-        {busy && hasDraft && (
+        {busy && (hasDraft || props.canSendEmpty) && (
           <Popover open={deliveryOpen} onClose={() => setDeliveryOpen(false)} placement="up-end"
             trigger={<Pill onClick={() => setDeliveryOpen(!deliveryOpen)}>{DELIVERY.find((d) => d.id === delivery)?.label} <CaretDown /></Pill>}>
             <Menu label="While the task is running" wide>

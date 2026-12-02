@@ -1,10 +1,10 @@
-/** The app's pages as addresses (/, /chat/<id>, /routines[/<id>], /browser, /settings), with the browser's history. */
+/** The app's pages as addresses (/, /chat/<id>, /routines[/<id>], /browser[/<tab id>], /settings), with the browser's history. */
 import { useSyncExternalStore } from 'react'
 
 export type Route =
   | { page: 'home'; chat: string | null }
   | { page: 'routines'; routine: string | null }
-  | { page: 'browser' }
+  | { page: 'browser'; tab: string | null }
   | { page: 'settings' }
 
 export function parse(path: string): Route {
@@ -12,7 +12,8 @@ export function parse(path: string): Route {
   if (chat) return { page: 'home', chat: chat[1].toLowerCase() }
   const routine = /^\/routines(?:\/([0-9a-f-]{36}))?\/?$/i.exec(path)
   if (routine) return { page: 'routines', routine: routine[1]?.toLowerCase() ?? null }
-  if (/^\/browser\/?$/.test(path)) return { page: 'browser' }
+  const browser = /^\/browser(?:\/([0-9A-Za-z_-]{1,64}))?\/?$/.exec(path)
+  if (browser) return { page: 'browser', tab: browser[1] ?? null }
   if (/^\/settings\/?$/.test(path)) return { page: 'settings' }
   return { page: 'home', chat: null }
 }

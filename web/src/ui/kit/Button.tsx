@@ -17,13 +17,15 @@ export interface ButtonProps extends Native {
   /** As wide as its container. */
   full?: boolean
   icon?: ReactNode
+  /** Submits its form (Enter in a field presses it); every other button is type="button". */
+  submit?: boolean
 }
 
 export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
-  { variant = 'tonal', size = 'm', full, icon, className, children, ...rest }, ref,
+  { variant = 'tonal', size = 'm', full, icon, submit, className, children, ...rest }, ref,
 ) {
   const base = variant === 'link' ? 'text-btn' : cx('btn', variant, size === 's' && 'small-btn', size === 'l' && 'big')
-  return <button ref={ref} type="button" className={cx(base, full && 'full', className)} {...rest}>{icon}{children}</button>
+  return <button ref={ref} type={submit ? 'submit' : 'button'} className={cx(base, full && 'full', className)} {...rest}>{icon}{children}</button>
 })
 
 export interface IconButtonProps extends Native {

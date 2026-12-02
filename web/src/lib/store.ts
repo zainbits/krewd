@@ -8,7 +8,7 @@ import { Api, ApiError, Unpaired, backoff } from './api'
 import { forgetDevice, loadDevice, type BrowserDevice } from './keys'
 import type { Approval, EngineInfo, KrewdEvent, NeedItem, Proposal, Routine, SecretAsk, Session, ChatRef } from './models'
 import { isBusy } from './models'
-import { Timeline, type ChatItem } from './timeline'
+import { Timeline, type ChatItem, type Note } from './timeline'
 
 export interface LiveInfo { activity: string; since: number; kind: 'think' | 'read' | 'write' | 'needs'; steps: number }
 export type Connection = { kind: 'online' } | { kind: 'connecting' } | { kind: 'offline'; reason: string }
@@ -19,6 +19,7 @@ export interface OutboxMsg {
   text: string
   attachments: Upload[]
   chats: ChatRef[]
+  notes?: Note[]
   delivery?: string | null
   state: 'sending' | 'failed' | 'stored'
   error?: string
@@ -43,10 +44,39 @@ export interface State {
   live: Record<string, LiveInfo>
   chat: { id: string; items: ChatItem[]; loading: boolean; error?: string } | null
   outbox: OutboxMsg[]
+  /** Margin notes on parts of agent replies, waiting for the chat's next message (kept in this browser). */
+  notes: Record<string, Note[]>
+  /**
+   * The picture-in-picture of each chat whose turn used the browser (chat id to tab id): it opens when a turn first
+   * uses the browser and stays, after the turn too, until the owner closes it (the app's `pipUsed`).
+   */
+  pip: Record<string, string>
+  /** "chat:tab" pairs whose picture-in-picture the owner closed; the next turn that browses opens it again. */
+  pipHidden: string[]
   toasts: Toast[]
 }
 
+/** Opens the picture-in-picture of chats whose running turn has used the browser, unless the owner closed it. */
+function withBrowserUse(st: Pick<State, 'pip' | 'pipHidden'>, sessions: Session[]): Record<string, string> | null {
+  const open = sessions.filter((x) => x.browser_in_turn && x.browser_tab?.id && !(x.id in st.pip) && !st.pipHidden.includes(`${x.id}:${x.browser_tab.id}`))
+  if (!open.length) return null
+  return { ...st.pip, ...Object.fromEntries(open.map((x) => [x.id, x.browser_tab!.id])) }
+}
+
 const OUTBOX_KEY = 'krewd.outbox'
+const NOTES_KEY = 'krewd.notes'
+/** At most this many margin notes in one message (the server takes 20), each quoting at most this much. */
+export const MAX_NOTES = 20
+const MAX_QUOTE = 4000
+
+function readNotes(): Record<string, Note[]> {
+  try {
+    const all = JSON.parse(localStorage.getItem(NOTES_KEY) ?? '{}')
+    return all && typeof all === 'object' && !Array.isArray(all) ? all : {}
+  } catch {
+    return {}
+  }
+}
 
 function readOutbox(): OutboxMsg[] {
   try {
@@ -76,7 +106,7 @@ const faceKind = (kind?: string): LiveInfo['kind'] =>
 export class Store {
   state: State = {
     phase: 'loading', device: null, connection: { kind: 'connecting' }, engines: [], sessions: [], approvals: [], needs: [],
-    proposals: [], secrets: [], routines: [], prefs: {}, workdir: '', version: '', live: {}, chat: null, outbox: readOutbox(), toasts: [],
+    proposals: [], secrets: [], routines: [], prefs: {}, workdir: '', version: '', live: {}, chat: null, outbox: readOutbox(), notes: readNotes(), pip: {}, pipHidden: [], toasts: [],
   }
   api = new Api(null)
   private listeners = new Set<() => void>()
@@ -100,6 +130,7 @@ export class Store {
     const next = typeof change === 'function' ? change(this.state) : change
     this.state = { ...this.state, ...next }
     if ('outbox' in next) localStorage.setItem(OUTBOX_KEY, JSON.stringify(this.state.outbox))
+    if ('notes' in next) localStorage.setItem(NOTES_KEY, JSON.stringify(this.state.notes))
     this.listeners.forEach((fn) => fn())
   }
 
@@ -219,6 +250,8 @@ export class Store {
       engines: st.engines, workdir: st.workdir, sessions: sortSessions(sessions), approvals, needs, proposals,
       secrets: secrets.filter((x) => x.status === 'pending'), routines, prefs, version: health.version,
     })
+    const pip = withBrowserUse(this.state, sessions)
+    if (pip) this.set({ pip })
     this.pushLive()
     if (this.state.chat) await this.loadChat(this.state.chat.id)
   }
@@ -253,7 +286,7 @@ export class Store {
     switch (e.kind) {
       case 'session': {
         const s = p as Session
-        this.set((st) => ({ sessions: sortSessions(upsert(st.sessions, s)) }))
+        this.set((st) => ({ sessions: sortSessions(upsert(st.sessions, s)), pip: withBrowserUse(st, [s]) ?? st.pip }))
         if (isBusy(s)) this.liveTask(s)
         else this.liveTasks.delete(s.id)
         this.pushLive()
@@ -277,6 +310,8 @@ export class Store {
         }
         break
       case 'browser':
+        // A turn used the browser: open its picture-in-picture, even one the owner closed in an earlier turn.
+        if (p.id) this.set((st) => ({ pip: { ...st.pip, [sid]: p.id }, pipHidden: st.pipHidden.filter((k) => !k.startsWith(`${sid}:`)) }))
         if (t) {
           let host = p.url ?? ''
           try { host = new URL(p.url).host.replace(/^www\./, '') } catch { /* not a URL */ }
@@ -390,10 +425,53 @@ export class Store {
   // sending
 
   /** Stored here first, then sent; it stays (and is retried) until the server has it. */
-  send(sessionId: string, text: string, attachments: Upload[], chats: ChatRef[], delivery: string | null) {
-    const msg: OutboxMsg = { clientId: crypto.randomUUID(), sessionId, text, attachments, chats, delivery, state: 'sending', created: Date.now() }
+  send(sessionId: string, text: string, attachments: Upload[], chats: ChatRef[], delivery: string | null, notes: Note[] = []) {
+    const msg: OutboxMsg = { clientId: crypto.randomUUID(), sessionId, text, attachments, chats, notes, delivery, state: 'sending', created: Date.now() }
     this.set((st) => ({ outbox: [...st.outbox, msg] }))
     this.flush()
+  }
+
+  // margin notes: replies to parts of an agent's message, sent together with the next message
+
+  /** Adds a note on [quote] (where it is: [ref]); the same part twice is one note. Returns its number, from 1. */
+  addNote(sessionId: string, quote: string, ref: string | null): number | null {
+    const now = this.state.notes[sessionId] ?? []
+    const text = quote.trim().slice(0, MAX_QUOTE)
+    if (!text) return null
+    const known = now.findIndex((n) => n.quote === text && (n.ref ?? null) === ref)
+    if (known >= 0) return known + 1
+    if (now.length >= MAX_NOTES) {
+      this.toast(`Up to ${MAX_NOTES} notes per message`)
+      return null
+    }
+    this.setNotes(sessionId, [...now, { quote: text, note: '', ref }])
+    return now.length + 1
+  }
+
+  setNoteText(sessionId: string, index: number, note: string) {
+    this.setNotes(sessionId, (this.state.notes[sessionId] ?? []).map((n, i) => (i === index ? { ...n, note } : n)))
+  }
+
+  /** Closes a chat's picture-in-picture. The task keeps running. */
+  hidePip(sessionId: string, tabId: string) {
+    this.set((st) => {
+      const pip = { ...st.pip }
+      delete pip[sessionId]
+      return { pip, pipHidden: [...st.pipHidden, `${sessionId}:${tabId}`] }
+    })
+  }
+
+  removeNote(sessionId: string, index: number) {
+    this.setNotes(sessionId, (this.state.notes[sessionId] ?? []).filter((_, i) => i !== index))
+  }
+
+  setNotes(sessionId: string, notes: Note[]) {
+    this.set((st) => {
+      const all = { ...st.notes }
+      if (notes.length) all[sessionId] = notes
+      else delete all[sessionId]
+      return { notes: all }
+    })
   }
 
   resend(clientId: string) {
@@ -417,6 +495,7 @@ export class Store {
             body: {
               text: next.text, attachments: next.attachments.map((a) => a.id), chats: next.chats.map((c) => ({ id: c.id })),
               client_id: next.clientId, ...(next.delivery ? { delivery: next.delivery } : {}),
+              ...(next.notes?.length ? { notes: next.notes.map((n) => ({ quote: n.quote, note: (n.note ?? '').trim(), ref: n.ref ?? null })) } : {}),
             },
             retry: false, timeoutMs: 30_000,
           })
@@ -553,6 +632,26 @@ export class Store {
     return r
   }
 
+  /**
+   * Fills a sign-in request: this browser's Touch ID confirms this exact body, then Krewd types the values into the
+   * page and submits it. The values go only into this one request. Null when it worked, else what went wrong.
+   */
+  async fillSecret(ask: SecretAsk, values: Record<string, string>): Promise<string | null> {
+    const path = `/api/secrets/${ask.id}/fill`
+    const body = JSON.stringify({ values })
+    try {
+      const presence = await this.api.presence('POST', path, body, `Sign in on ${ask.site ?? 'the site'}`)
+      const result = await this.api.call<SecretAsk>('POST', path, {
+        raw: body, headers: { 'Content-Type': 'application/json', 'X-Krewd-Presence': presence }, retry: false, timeoutMs: 45_000,
+      })
+      this.set((st) => ({ secrets: st.secrets.filter((x) => x.id !== ask.id) }))
+      return result.status === 'filled' ? null : result.error || `Not filled: ${result.status}`
+    } catch (e: any) {
+      if (e?.name === 'NotAllowedError') return 'Touch ID was cancelled'
+      return e?.message ?? 'Could not send it'
+    }
+  }
+
   cancelSecret(ask: SecretAsk) {
     return this.act('Cancelling', () => this.api.call('POST', `/api/secrets/${ask.id}/cancel`))
   }
@@ -565,6 +664,23 @@ export class Store {
       return { prefs }
     })
     await this.act('Saving the setting', () => this.api.call('PUT', `/api/prefs/${key}`, { body: { value: value ?? null } }))
+  }
+
+  /** One change on the server; a failure is shown as a message (what: the action, "Closing the tab"), then undefined. */
+  request(what: string, method: string, path: string, body?: unknown): Promise<any> {
+    return this.act(what, () => this.api.call(method, path, { body: body ?? {}, retry: false, timeoutMs: 30_000 }))
+  }
+
+  /**
+   * A change to a routine (create, edit, notes, skip, pause, delete): the server's answer replaces the routine in the
+   * list. A refusal (a bad schedule) is shown as a message; undefined then.
+   */
+  async routineCall(what: string, method: string, path: string, body?: unknown): Promise<any> {
+    const r = await this.request(what, method, path, body)
+    if (r && typeof r === 'object' && typeof (r as any).id === 'string' && typeof (r as any).title === 'string' && 'triggers' in (r as any)) {
+      this.set((st) => ({ routines: upsert(st.routines, r as Routine) }))
+    }
+    return r
   }
 
   runRoutine(id: string) {

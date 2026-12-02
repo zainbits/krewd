@@ -91,7 +91,7 @@ export function App() {
       <main className="main-pane">
         {route.page === 'home' && (route.chat ? <Chat id={route.chat} /> : <NewTask />)}
         {route.page === 'routines' && (route.routine ? <RoutinePage id={route.routine} /> : <div className="center-empty muted">Pick a routine to see its schedule, instructions and runs.</div>)}
-        {route.page === 'browser' && <BrowserPage />}
+        {route.page === 'browser' && <BrowserPage tab={route.tab} />}
         {route.page === 'settings' && <Settings />}
       </main>
       {palette && <Palette onClose={() => setPalette(false)} />}

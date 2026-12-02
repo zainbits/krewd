@@ -1,13 +1,17 @@
 /**
- * The agents' browser, first version: every open tab with a still of it, refreshed while you look, and which chat is
- * using it. Live view with mouse and keyboard comes in the next version (use the phone's Browser tab meanwhile).
+ * The agents' browser (the app's BrowserScreen.kt): every open tab with a still of it and which chat is using it, and
+ * a tab live (`/browser/<tab id>`): the server's screencast drawn on a canvas, with this computer's mouse, wheel and
+ * keyboard going straight into the page (typed text is never kept anywhere), back, forward, reload, an address
+ * field, new and closed tabs. While an agent's turn uses the tab it is view only, with Stop for that turn.
  */
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
+import { ArrowLeft, ArrowRight, ArrowClockwise, Plus, X, SquaresFour, DeviceMobile, Sparkle } from '@phosphor-icons/react'
+import { ApiError } from '../lib/api'
 import { store, useStore } from '../lib/store'
 import { navigate } from './nav'
-import { Button } from './kit'
+import { Button, IconButton, Pill } from './kit'
 
-interface Tab { id: string; title: string; url: string; browser?: string; session_id?: string | null; agent_active?: boolean }
+interface Tab { id: string; title: string; url: string; browser?: string; session_id?: string | null; agent_active?: boolean; view?: string }
 
 function Still({ id }: { id: string }) {
   const [src, setSrc] = useState<string | null>(null)
@@ -31,39 +35,342 @@ function Still({ id }: { id: string }) {
   return src ? <img src={src} alt="" /> : <div className="muted small">No picture yet</div>
 }
 
-export function BrowserPage() {
-  const sessions = useStore((s) => s.sessions)
+/** The tabs of every running browser, every 3 s while the page is open. */
+function useTabs() {
   const [tabs, setTabs] = useState<Tab[] | null>(null)
   const [reason, setReason] = useState<string | null>(null)
+  const load = useCallback(() => store.api.call<{ available: boolean; reason?: string; tabs: Tab[] }>('GET', '/api/browser/tabs')
+    .then((r) => { setTabs(r.tabs); setReason(r.available ? null : r.reason ?? 'The browser is not running') })
+    .catch((e) => setReason(e.message)), [])
   useEffect(() => {
-    let live = true
-    const load = () => store.api.call<{ available: boolean; reason?: string; tabs: Tab[] }>('GET', '/api/browser/tabs')
-      .then((r) => { if (live) { setTabs(r.tabs); setReason(r.available ? null : r.reason ?? 'The browser is not running') } })
-      .catch((e) => live && setReason(e.message))
     load()
-    const t = setInterval(load, 5000)
-    return () => { live = false; clearInterval(t) }
-  }, [])
+    const t = setInterval(() => document.visibilityState === 'visible' && load(), 3000)
+    return () => clearInterval(t)
+  }, [load])
+  return { tabs, reason, reload: load }
+}
+
+const newTab = async () => {
+  const t = await store.request('Opening a tab', 'POST', '/api/browser/tabs', {})
+  if (t?.id) navigate(`/browser/${t.id}`)
+}
+
+export function BrowserPage({ tab }: { tab: string | null }) {
+  const { tabs, reason, reload } = useTabs()
+  if (tab) return <LiveTab id={tab} tabs={tabs ?? []} reason={reason} reload={reload} />
+  return <TabGrid tabs={tabs} reason={reason} reload={reload} />
+}
+
+function TabGrid({ tabs, reason, reload }: { tabs: Tab[] | null; reason: string | null; reload: () => void }) {
+  const sessions = useStore((s) => s.sessions)
+  const [closing, setClosing] = useState<string[]>([])
+  const close = async (t: Tab) => {
+    setClosing((c) => [...c, t.id])
+    await store.request('Closing the tab', 'DELETE', `/api/browser/tabs/${encodeURIComponent(t.id)}`)
+    reload()
+    setClosing((c) => c.filter((x) => x !== t.id))
+  }
   return (
     <div className="page">
       <div className="page-inner wide">
-        <h1>Browser</h1>
-        <p className="muted">The agents' Brave on the server. Watching and steering it live with the mouse and keyboard comes in the next version; for now, use the phone's Browser tab for that.</p>
+        <div className="routine-head">
+          <h1 className="grow">Browser</h1>
+          <Button icon={<Plus />} onClick={newTab}>New tab</Button>
+        </div>
+        <p className="muted">The agents' Brave on the server. Open a tab to watch it live and use it with your mouse and keyboard (logins, codes, a CAPTCHA).</p>
         {reason && <div className="notice error">{reason}</div>}
         <div className="tab-grid">
-          {(tabs ?? []).map((t) => {
+          {(tabs ?? []).filter((t) => !closing.includes(t.id)).map((t) => {
             const chat = sessions.find((s) => s.id === t.session_id)
             return (
-              <div key={t.id} className="tab-card">
-                <div className="tab-pic"><Still id={t.id} />{t.agent_active && <span className="live-tag"><span className="dot" />AGENT</span>}</div>
+              <div key={t.id} className="tab-card" onClick={() => navigate(`/browser/${t.id}`)} role="link" tabIndex={0}>
+                <div className="tab-pic">
+                  <Still id={t.id} />
+                  {t.agent_active && <span className="live-tag"><span className="dot" />AGENT</span>}
+                  <IconButton size="s" className="tab-close" label={t.agent_active ? 'An agent is using this tab' : 'Close the tab'} disabled={t.agent_active}
+                    onClick={(e) => { e.stopPropagation(); void close(t) }}><X /></IconButton>
+                </div>
                 <div className="title-s ellipsis">{t.title || t.url}</div>
                 <div className="small muted ellipsis">{t.url}{t.browser && t.browser !== 'main' ? ` · ${t.browser}'s browser` : ''}</div>
-                {chat && <Button variant="text" size="s" onClick={() => navigate(`/chat/${chat.id}`)}>Used by: {chat.title}</Button>}
+                {chat && <Button variant="text" size="s" className="tab-used" title={chat.title} onClick={(e) => { e.stopPropagation(); navigate(`/chat/${chat.id}`) }}><span className="ellipsis">Used by: {chat.title}</span></Button>}
               </div>
             )
           })}
         </div>
         {tabs && tabs.length === 0 && !reason && <p className="muted">No tabs open.</p>}
+      </div>
+    </div>
+  )
+}
+
+// ---- the live view
+
+const MAC = /Mac|iPhone|iPad/.test(navigator.platform)
+const NAMED = new Set(['Enter', 'Backspace', 'Delete', 'Tab', 'Escape', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'])
+
+/** A key press as the server's input: typed text, or a named key / shortcut with modifiers (Mac's ⌘ is Ctrl there). */
+function keyEvent(e: KeyboardEvent): Record<string, unknown> | null {
+  const ctrl = e.ctrlKey || (MAC && e.metaKey)
+  // On a Mac, ⌥ with an arrow or Backspace moves or deletes a word, which is Ctrl on the server's Linux.
+  const wordAlt = MAC && e.altKey && /^(Arrow|Backspace|Delete)/.test(e.key)
+  const mods = [ctrl || wordAlt ? 'ctrl' : null, e.altKey && !MAC ? 'alt' : null, e.shiftKey ? 'shift' : null].filter(Boolean)
+  if (NAMED.has(e.key)) return { type: 'key', key: e.key, modifiers: mods }
+  if (e.key.length === 1) {
+    if (ctrl && /^[a-z0-9]$/i.test(e.key)) return { type: 'key', key: e.key.toLowerCase(), modifiers: mods }
+    if (ctrl || (!MAC && e.altKey)) return null
+    return e.key === ' ' ? { type: 'key', key: 'Space', modifiers: [] } : { type: 'text', text: e.key }
+  }
+  return null
+}
+
+/** Reads the server's multipart JPEG stream (`--frame`, headers, Content-Length bytes) and hands on each picture. */
+async function readFrames(body: ReadableStream<Uint8Array>, onFrame: (jpeg: Uint8Array<ArrayBuffer>, viewport: string) => void) {
+  const reader = body.getReader()
+  const latin = new TextDecoder('latin1')
+  let buf = new Uint8Array(0)
+  const append = (chunk: Uint8Array) => {
+    const next = new Uint8Array(buf.length + chunk.length)
+    next.set(buf)
+    next.set(chunk, buf.length)
+    buf = next
+  }
+  const headEnd = () => {
+    for (let i = 0; i + 3 < buf.length; i++) if (buf[i] === 13 && buf[i + 1] === 10 && buf[i + 2] === 13 && buf[i + 3] === 10) return i
+    return -1
+  }
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done) return
+    append(value)
+    for (;;) {
+      const end = headEnd()
+      if (end < 0) break
+      const head = latin.decode(buf.subarray(0, end))
+      const length = Number(/content-length:\s*(\d+)/i.exec(head)?.[1] ?? -1)
+      const viewport = /x-viewport:\s*(\S+)/i.exec(head)?.[1] ?? ''
+      if (length < 0) { buf = buf.slice(end + 4); continue }
+      if (buf.length < end + 4 + length) break
+      onFrame(buf.slice(end + 4, end + 4 + length), viewport)
+      buf = buf.slice(end + 4 + length)
+    }
+  }
+}
+
+/**
+ * Streams a tab live onto [canvas]: reconnects after a drop, pauses while this browser tab is hidden, draws only the
+ * newest frame when decoding falls behind. Returns what to say over it (null while frames arrive).
+ */
+export function useTabStream(id: string, canvas: RefObject<HTMLCanvasElement | null>, high: boolean, onGone: () => void): string | null {
+  const [status, setStatus] = useState<string | null>('Connecting to the tab…')
+  const gone = useRef(onGone)
+  gone.current = onGone
+  useEffect(() => {
+    setStatus('Connecting to the tab…')
+    let stopped = false
+    let abort: AbortController | null = null
+    let drawing = false
+    let waiting: { jpeg: Uint8Array<ArrayBuffer> } | null = null
+    const draw = async (jpeg: Uint8Array<ArrayBuffer>) => {
+      if (drawing) { waiting = { jpeg }; return }  // only the newest frame is drawn when decoding falls behind
+      drawing = true
+      try {
+        const pic = await createImageBitmap(new Blob([jpeg], { type: 'image/jpeg' }))
+        const c = canvas.current
+        if (c && !stopped) {
+          if (c.width !== pic.width || c.height !== pic.height) { c.width = pic.width; c.height = pic.height }
+          c.getContext('2d')?.drawImage(pic, 0, 0)
+        }
+        pic.close()
+        setStatus(null)
+      } catch { /* a broken frame: the next one comes */ }
+      drawing = false
+      const next = waiting
+      waiting = null
+      if (next) void draw(next.jpeg)
+    }
+    const run = async () => {
+      for (let attempt = 0; !stopped; attempt++) {
+        if (document.visibilityState !== 'visible') { await new Promise((r) => setTimeout(r, 500)); continue }
+        abort = new AbortController()
+        try {
+          const res = await store.api.fetch('GET', `/api/browser/tabs/${encodeURIComponent(id)}/stream?quality=${high ? 'high' : 'standard'}`,
+            { signal: abort.signal, timeoutMs: 24 * 3600_000, retry: false })
+          attempt = 0
+          await readFrames(res.body!, (jpeg) => void draw(jpeg))
+        } catch (e) {
+          if (stopped) return
+          if (e instanceof ApiError && e.status === 404) { gone.current(); return }
+          if (!(abort.signal.aborted)) setStatus(e instanceof Error ? e.message : 'The live view stopped')
+        }
+        if (!stopped) await new Promise((r) => setTimeout(r, Math.min(8000, 600 * 2 ** attempt)))
+      }
+    }
+    const visible = () => { if (document.visibilityState !== 'visible') abort?.abort() }
+    document.addEventListener('visibilitychange', visible)
+    void run()
+    return () => { stopped = true; abort?.abort(); document.removeEventListener('visibilitychange', visible) }
+  }, [id, high])
+  return status
+}
+
+function LiveTab({ id, tabs, reason, reload }: { id: string; tabs: Tab[]; reason: string | null; reload: () => void }) {
+  const tab = tabs.find((t) => t.id === id)
+  const sessions = useStore((s) => s.sessions)
+  const high = useStore((s) => !!s.prefs.browser_high_quality)
+  const canvas = useRef<HTMLCanvasElement>(null)
+  const [gone, setGone] = useState(false)
+  const [address, setAddress] = useState('')
+  const [editing, setEditing] = useState(false)
+  const [blocked, setBlocked] = useState<string | null>(null)
+  const viewOnly = !!tab?.agent_active
+  const chat = sessions.find((s) => s.id === tab?.session_id)
+
+  useEffect(() => { if (!editing) setAddress(tab?.url ?? '') }, [tab?.url, editing])
+  useEffect(() => { setGone(false); setBlocked(null); canvas.current?.focus() }, [id])
+  useEffect(() => { if (!viewOnly) setBlocked(null) }, [viewOnly])
+  useEffect(() => { if (tabs.length && !tab && !reason) setGone(true) }, [tabs, tab, reason])
+
+  const status = useTabStream(id, canvas, high, () => setGone(true))
+
+  // Input goes out one request at a time, in order; pointer moves in a row collapse into the newest.
+  const queue = useRef<Record<string, unknown>[]>([])
+  const sending = useRef(false)
+  const pump = useCallback(async () => {
+    if (sending.current) return
+    sending.current = true
+    try {
+      for (let e = queue.current.shift(); e; e = queue.current.shift()) {
+        try {
+          await store.api.call('POST', `/api/browser/tabs/${encodeURIComponent(id)}/input`, { body: e, retry: false, timeoutMs: 15_000 })
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 409) { setBlocked(err.message); queue.current = []; reload() }
+          else if (err instanceof ApiError && err.status === 404) { setGone(true); queue.current = [] }
+          // a dropped pointer move is harmless: the next one carries the position
+        }
+      }
+    } finally {
+      sending.current = false
+    }
+  }, [id, reload])
+  const send = useCallback((e: Record<string, unknown>) => {
+    if (viewOnly) return
+    const q = queue.current
+    const last = q[q.length - 1]
+    if (e.type === 'mouse' && e.action === 'move' && last?.type === 'mouse' && last.action === 'move') q[q.length - 1] = e
+    else q.push(e)
+    void pump()
+  }, [pump, viewOnly])
+
+  const at = (e: { clientX: number; clientY: number }) => {
+    const r = canvas.current!.getBoundingClientRect()
+    return { x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), y: Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)) }
+  }
+  const button = (b: number) => (b === 2 ? 'right' : b === 1 ? 'middle' : 'left')
+
+  // Wheel and keys need non-passive listeners (to keep the page around from scrolling, and Tab from leaving).
+  useEffect(() => {
+    const c = canvas.current
+    if (!c) return
+    const wheel = (e: WheelEvent) => {
+      e.preventDefault()
+      const r = c.getBoundingClientRect()
+      const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? r.height : 1
+      send({ type: 'scroll', ...at(e), dx: (e.deltaX * unit) / r.width, dy: (e.deltaY * unit) / r.height })
+    }
+    const key = (e: KeyboardEvent) => {
+      if (e.isComposing) return
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'v') return  // the paste event brings the text
+      const ev = keyEvent(e)
+      if (!ev) return
+      e.preventDefault()
+      send(ev)
+    }
+    const paste = (e: ClipboardEvent) => {
+      const text = e.clipboardData?.getData('text/plain')
+      if (text) { e.preventDefault(); send({ type: 'text', text }) }
+    }
+    c.addEventListener('wheel', wheel, { passive: false })
+    c.addEventListener('keydown', key)
+    c.addEventListener('paste', paste)
+    return () => { c.removeEventListener('wheel', wheel); c.removeEventListener('keydown', key); c.removeEventListener('paste', paste) }
+  }, [send])
+
+  const go = (e: Record<string, unknown>) => { send({ type: 'navigate', ...e }); canvas.current?.focus() }
+  const openAddress = () => {
+    const v = address.trim()
+    if (!v) return
+    // A typed address without a scheme: http for this machine and bare IPs (home devices), else https; words search.
+    const local = /^(localhost|\d{1,3}(\.\d{1,3}){3})(:\d+)?(\/|$)/i.test(v)
+    const url = /^[a-z][a-z0-9+.-]*:\/\//i.test(v) ? v
+      : local ? `http://${v}`
+      : /\s/.test(v) || !/\./.test(v) ? `https://search.brave.com/search?q=${encodeURIComponent(v)}` : `https://${v}`
+    setEditing(false)
+    go({ url })
+  }
+  const close = async () => {
+    const ok = await store.request('Closing the tab', 'DELETE', `/api/browser/tabs/${encodeURIComponent(id)}`)
+    if (ok) { const next = tabs.find((t) => t.id !== id); navigate(next ? `/browser/${next.id}` : '/browser', true) }
+  }
+
+  return (
+    <div className="live">
+      <div className="live-tabs">
+        <IconButton label="All tabs" onClick={() => navigate('/browser')}><SquaresFour /></IconButton>
+        {tabs.map((t) => (
+          <button key={t.id} className={`live-tab${t.id === id ? ' on' : ''}`} onClick={() => navigate(`/browser/${t.id}`, true)} title={t.url}>
+            {t.agent_active && <Sparkle weight="fill" className="agent-mark" />}
+            <span className="ellipsis">{t.title || t.url || 'New tab'}</span>
+          </button>
+        ))}
+        <IconButton label="New tab" onClick={newTab}><Plus /></IconButton>
+      </div>
+      <div className="live-bar">
+        <IconButton label="Back" disabled={viewOnly} onClick={() => go({ action: 'back' })}><ArrowLeft /></IconButton>
+        <IconButton label="Forward" disabled={viewOnly} onClick={() => go({ action: 'forward' })}><ArrowRight /></IconButton>
+        <IconButton label="Reload" disabled={viewOnly} onClick={() => go({ action: 'reload' })}><ArrowClockwise /></IconButton>
+        <form className="live-address grow" onSubmit={(e) => { e.preventDefault(); openAddress() }}>
+          <input value={address} disabled={viewOnly} spellCheck={false} aria-label="Address"
+            onFocus={(e) => { setEditing(true); e.target.select() }} onBlur={() => setEditing(false)}
+            onKeyDown={(e) => { if (e.key === 'Escape') { setEditing(false); setAddress(tab?.url ?? ''); canvas.current?.focus() } }}
+            onChange={(e) => setAddress(e.target.value)} />
+        </form>
+        {tab?.view === 'vertical' && (
+          <Pill title="The tab is laid out for the phone" onClick={() => store.request('Switching the layout', 'POST', `/api/browser/tabs/${encodeURIComponent(id)}/view`, { mode: 'horizontal' }).then(reload)}>
+            <DeviceMobile /> Phone layout · use desktop
+          </Pill>
+        )}
+        <Pill title="Picture quality (high: 60 fps, sharper; more data)" onClick={() => store.setPref('browser_high_quality', !high)}>{high ? 'High quality' : 'Standard'}</Pill>
+        <IconButton label="Close the tab" disabled={viewOnly} onClick={close}><X /></IconButton>
+      </div>
+      {(viewOnly || blocked) && (
+        <div className="notice live-note">
+          <span className="grow">{chat ? `${chat.title}: the agent is using this tab, so you can only watch until its turn ends.` : blocked ?? 'An agent is using this tab: view only until its turn ends.'}</span>
+          {chat && <Button size="s" variant="text" onClick={() => navigate(`/chat/${chat.id}`)}>Open the chat</Button>}
+          {chat && <Button size="s" onClick={() => store.stop(chat.id)}>Stop the turn</Button>}
+        </div>
+      )}
+      <div className="live-stage">
+        {gone ? (
+          <div className="center-empty"><p className="muted">This tab is closed.</p><Button onClick={() => navigate('/browser', true)}>All tabs</Button></div>
+        ) : (
+          <>
+            <canvas
+              ref={canvas} className={`live-canvas${viewOnly ? ' view-only' : ''}`} tabIndex={0} width={1280} height={720}
+              aria-label={`Live view of ${tab?.title ?? 'the tab'}; click to use it, then type`}
+              onContextMenu={(e) => e.preventDefault()}
+              onPointerDown={(e) => {
+                canvas.current?.focus()
+                if (e.pointerType === 'mouse' || e.isPrimary) {
+                  canvas.current?.setPointerCapture(e.pointerId)
+                  send({ type: 'mouse', action: 'down', ...at(e), button: button(e.button), clicks: e.detail >= 2 ? 2 : 1 })
+                }
+              }}
+              onPointerUp={(e) => send({ type: 'mouse', action: 'up', ...at(e), button: button(e.button), clicks: e.detail >= 2 ? 2 : 1 })}
+              onPointerMove={(e) => send({ type: 'mouse', action: 'move', ...at(e), ...(e.buttons ? { held: true } : {}) })}
+            />
+            {status && <div className="live-status">{status}</div>}
+          </>
+        )}
       </div>
     </div>
   )

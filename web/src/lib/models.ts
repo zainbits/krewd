@@ -110,13 +110,19 @@ export interface SecretAsk {
   id: string
   session_id: string
   site?: string
+  origin?: string
   title?: string
   reason?: string
+  fields?: { name: string; label: string; kind: string }[]
   status: string
   expires_at?: string
+  error?: string | null
 }
 
-export interface RoutineTrigger { id?: string; name: string; kind?: string; schedule?: string; schedule_text?: string; enabled?: boolean; next_run_at?: string | null }
+export interface RoutineTrigger {
+  id?: string; name: string; kind?: string; schedule?: string; schedule_text?: string; enabled?: boolean; next_run_at?: string | null
+  max_attempts?: number; skip_runs?: number; attempt?: number | null; reason?: string | null; parent?: string | null
+}
 export interface Routine {
   id: string
   title: string
@@ -126,6 +132,12 @@ export interface Routine {
   schedule_text?: string
   session_id?: string | null
   engine?: string | null
+  timezone?: string | null
+  mode?: string | null
+  config?: Record<string, string>
+  auto_approve?: boolean
+  alarm_on_fail?: boolean
+  version?: number
   enabled: boolean
   next_run_at?: string | null
   next_live_at?: string | null
