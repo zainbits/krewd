@@ -1494,7 +1494,10 @@ class Hub:
                 "select * from messages where session_id = $1 and client_id = $2", session_id, client_id
             )
             return db.message_json(row)
-        payload: dict[str, Any] = {"text": text, "message_id": str(message_id), "delivery": wanted}
+        # waits: queued behind a running turn, so the apps show it above the composer until it is sent (a steer,
+        # an interrupt or a message to an idle chat goes straight into the chat).
+        payload: dict[str, Any] = {"text": text, "message_id": str(message_id), "delivery": wanted,
+                                   "waits": wanted == "queue" and rt.running}
         if files:
             payload["attachments"] = files
         if tabs:
@@ -1592,7 +1595,12 @@ class Hub:
             if await self._delivered(message_id, "steered", "steering"):
                 rt.turn_messages.append(message_id)
         else:  # promptRequired (the turn just ended) or an error: run it as the next prompt
-            await self.pool.execute("update messages set state = 'queued' where id = $1 and state = 'steering'", message_id)
+            row = await self.pool.fetchrow(
+                "update messages set state = 'queued', delivery = 'queue' where id = $1 and state = 'steering' returning *",
+                message_id,
+            )
+            if row:  # the apps move it from the chat to the messages waiting above the composer
+                await self.emit(row["session_id"], "message", db.message_json(row))
             if carried_rules:  # the voice rules this attempt carried did not arrive: the next prompt brings them
                 await self.pool.execute("update sessions set voice_rules_for = null where id = $1 and voice_rules_for = $2",
                                         rt.id, rt.agent_session)

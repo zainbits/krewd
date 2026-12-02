@@ -305,6 +305,8 @@ async def test_steer_goes_into_the_running_turn(hub):
     events = await hub.events(0, sid)
     assert [e["kind"] for e in events].count("turn_end") == 1
     assert "steered=go faster" in assistant_text(events)
+    user = next(e for e in events if e["kind"] == "user" and e["payload"]["text"] == "go faster")
+    assert user["payload"]["waits"] is False  # steered: straight into the chat, never above the composer
 
 
 async def test_queue_waits_for_the_turn_and_resends_are_idempotent(hub):
@@ -320,6 +322,7 @@ async def test_queue_waits_for_the_turn_and_resends_are_idempotent(hub):
     events = await hub.events(0, sid)
     users = [e for e in events if e["kind"] == "user" and e["payload"].get("client_id") == "c-1"]
     assert len(users) == 1
+    assert users[0]["payload"]["waits"] is True  # queued behind the running turn: the apps show it above the composer
     for _ in range(100):
         events = await hub.events(0, sid)
         if [e["kind"] for e in events].count("turn_end") == 2:
@@ -560,6 +563,8 @@ async def test_a_message_to_an_idle_task_is_queued_not_steered(hub):
     await wait_for(hub, sid, "turn_end")
     message = await hub.send(sid, "and again")
     assert message["delivery"] == "queue"
+    user = next(e for e in await hub.events(0, sid) if e["kind"] == "user" and e["payload"]["text"] == "and again")
+    assert user["payload"]["waits"] is False  # nothing to wait for: it goes into the chat at once
 
 
 async def test_repeated_session_states_are_sent_once(hub):

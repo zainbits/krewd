@@ -64,6 +64,8 @@ export function Composer(props: {
   context?: { used: number; size: number } | null
   steps?: number | null
   left?: ReactNode
+  /** Shown inside the composer's glass above the text (the chat's waiting messages): one surface, no seam. */
+  head?: ReactNode
   sendLabel?: string
   canSendEmpty?: boolean
   onSend: (text: string, uploads: Upload[], chats: ChatRef[], delivery: string | null) => boolean | void | Promise<boolean | void>
@@ -211,6 +213,7 @@ export function Composer(props: {
       onDragLeave={() => setDragging(false)}
       onDrop={(e) => { e.preventDefault(); setDragging(false); if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files) }}
     >
+      {props.head}
       {(draft.uploads.length > 0 || pending.length > 0 || draft.chats.length > 0) && (
         <div className="tray">
           {draft.chats.map((c) => (

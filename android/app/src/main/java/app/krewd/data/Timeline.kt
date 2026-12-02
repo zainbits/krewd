@@ -19,6 +19,8 @@ data class UserItem(
     val clientId: String? = null,
     val delivery: String? = null,
     val state: String? = null,
+    /** It waits above the composer for the running turn (queued while one ran), not in the chat. */
+    val waits: Boolean = false,
     val how: String? = null,
     /** Set when Krewd sent it, not the owner: "routine" (a run of a routine) or "compact". */
     val purpose: String? = null,
@@ -120,6 +122,8 @@ class Timeline {
                     delivery = p.optStringOrNull("delivery"),
                     // Messages from before delivery tracking: treat as delivered.
                     state = if (messageId == null) "delivered" else "queued",
+                    // Older servers do not say: anything not steered waited.
+                    waits = messageId != null && (if (p.has("waits")) p.optBoolean("waits") else p.optStringOrNull("delivery") != "steer"),
                     purpose = p.optStringOrNull("purpose"),
                     routineTitle = p.optJSONObject("meta")?.optStringOrNull("title"),
                     trigger = p.optJSONObject("meta")?.optStringOrNull("trigger"),
@@ -147,7 +151,12 @@ class Timeline {
                 val at = index[key] ?: return false
                 val item = items[at] as? UserItem ?: return false
                 val state = p.optString("state")
-                val updated = item.copy(state = state, how = p.optStringOrNull("delivered_how"))
+                val updated = item.copy(
+                    state = state, how = p.optStringOrNull("delivered_how"),
+                    delivery = p.optStringOrNull("delivery") ?: item.delivery,
+                    // Queued again (a steer that came too late): it now waits for the next turn.
+                    waits = state == "queued" || item.waits,
+                )
                 val waited = item.state == "queued" || item.state == "steering"
                 when {
                     state == "withdrawn" -> remove(at)  // taken back before it ran: gone from the chat

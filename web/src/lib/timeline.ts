@@ -10,7 +10,9 @@ export interface Note { quote: string; note?: string; ref?: string | null }
 export type ChatItem =
   | {
       type: 'user'; key: string; seq: number; text: string; attachments: FileRef[]; tabs: BrowserTabRef[]; messageId?: string
-      clientId?: string; delivery?: string; state?: string; how?: string; purpose?: string; meta: any; chats: ChatRef[]
+      clientId?: string; delivery?: string; state?: string
+      /** It waits above the composer for the running turn (queued while one ran), not in the chat. */
+      waits?: boolean; how?: string; purpose?: string; meta: any; chats: ChatRef[]
       notes: Note[]; voice: boolean
     }
   | { type: 'link'; key: string; kind: string; chatId: string; title: string; returns: boolean }
@@ -41,6 +43,8 @@ export class Timeline {
         const item: ChatItem = {
           type: 'user', key: `user-${e.seq}`, seq: e.seq, text: p.text ?? '', attachments: p.attachments ?? [], tabs: p.tabs ?? [],
           messageId: p.message_id ?? undefined, clientId: p.client_id ?? undefined, delivery: p.delivery ?? undefined,
+          // Older servers do not say: anything not steered waited.
+          waits: !!p.message_id && (p.waits ?? p.delivery !== 'steer'),
           state: p.message_id ? 'queued' : 'delivered', purpose: p.purpose ?? undefined, meta, chats: p.chats ?? [],
           notes: p.notes ?? [], voice: !!meta.voice,
         }
@@ -56,7 +60,9 @@ export class Timeline {
         const item = this.items[at]
         if (item.type !== 'user') return false
         const waiting = item.state === 'queued' || item.state === 'steering'
-        const updated = { ...item, state: p.state, how: p.delivered_how ?? undefined }
+        const updated = { ...item, state: p.state, how: p.delivered_how ?? undefined, delivery: p.delivery ?? item.delivery,
+          // Queued again (a steer that came too late): it now waits for the next turn.
+          waits: p.state === 'queued' ? true : item.waits }
         if (p.state === 'withdrawn') this.remove(at)  // taken back before it ran: gone from the chat
         else if (waiting && p.state !== 'queued' && p.state !== 'steering') {
           // A message that waited joins the chat where it was sent to the agent (or stopped), not where it was written.

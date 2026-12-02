@@ -144,8 +144,14 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
     // opens on its last message with no scrolling, and new output stays in view while you are at the bottom.
     val listState = remember(state.openSessionId) { LazyListState() }
     val all = state.timeline + (session?.let { viewModel.localRows(it.id) } ?: emptyList())
-    // The owner's messages waiting for the turn to end are not in the chat yet: they wait above the composer.
-    val waiting = all.filter { it is UserItem && it.purpose == null && it.messageId != null && (it.state == "queued" || it.state == "steering") }
+    // The owner's messages queued for the running turn are not in the chat yet: they wait above the composer, from
+    // the moment they are sent (a queued message still in the outbox too). Steered ones go straight into the chat.
+    val waiting = all.filter {
+        it is UserItem && it.purpose == null && (
+            if (it.messageId != null) it.waits && (it.state == "queued" || it.state == "steering")
+            else it.delivery == "queue" && it.state != "failed"
+        )
+    }
         .map { it as UserItem }
     val items = if (waiting.isEmpty()) all else all.filter { it !in waiting }
     val rows = items.asReversed()

@@ -56,13 +56,21 @@ export function Chat({ id }: { id: string }) {
   }, [])
 
   const all: ChatItem[] = chat?.id === id ? chat.items : []
-  // The owner's messages waiting for the turn to end are not in the chat yet: they wait above the composer.
+  // The owner's messages queued for the running turn are not in the chat yet: they wait inside the composer, from
+  // the moment they are sent (a queued message still in the outbox too). Steered ones go straight into the chat.
   const waiting = useMemo(() => all.filter((it): it is Extract<ChatItem, { type: 'user' }> =>
-    it.type === 'user' && !it.purpose && !!it.messageId && (it.state === 'queued' || it.state === 'steering')), [all])
+    it.type === 'user' && !it.purpose && !!it.waits && (it.state === 'queued' || it.state === 'steering')), [all])
   const items = useMemo(() => (waiting.length ? all.filter((it) => !waiting.includes(it as any)) : all), [all, waiting])
   const [inject, setInject] = useState<{ text: string; n: number } | null>(null)
   const busy = session ? isBusy(session) : false
-  const mine = useMemo(() => outbox.filter((m) => m.sessionId === id), [outbox, id])
+  const mine = useMemo(() => outbox.filter((m) => m.sessionId === id &&
+    (m.state !== 'stored' || !all.some((it) => it.type === 'user' && it.clientId === m.clientId))), [outbox, id, all])
+  const mineWaiting = mine.filter((m) => m.delivery === 'queue' && m.state !== 'failed')
+  const mineInChat = mine.filter((m) => !mineWaiting.includes(m))
+  const queued = [
+    ...waiting.map((m) => ({ key: m.key, text: m.text, files: m.attachments.length, item: m as typeof m | null })),
+    ...mineWaiting.map((m) => ({ key: `local-${m.clientId}`, text: m.text, files: m.attachments.length, item: null })),
+  ]
   const lastText = useMemo(() => {
     for (let i = items.length - 1; i >= 0; i--) {
       const it = items[i]
@@ -166,7 +174,7 @@ export function Chat({ id }: { id: string }) {
           {items.map((it) => (
             <ChatRow key={it.key} item={it} busy={busy} engines={engines} live={busy && it.key === lastText} />
           ))}
-          {mine.filter((m) => m.state !== 'stored' || !all.some((it) => it.type === 'user' && it.clientId === m.clientId)).map((m) => (
+          {mineInChat.map((m) => (
             <ChatRow
               key={`local-${m.clientId}`}
               item={{ type: 'user', key: `local-${m.clientId}`, seq: 0, text: m.text, attachments: m.attachments.map((a) => ({ name: a.name, path: '', size: a.size })), tabs: [], clientId: m.clientId, state: m.state, meta: {}, chats: m.chats, notes: [], voice: false }}
@@ -178,25 +186,25 @@ export function Chat({ id }: { id: string }) {
       </div>
       {showDown && <button className="down-btn" onClick={toBottom} title="Latest" style={{ bottom: dockHeight + 12 }}><ArrowDown weight="bold" /></button>}
       <div className="composer-dock" ref={dock}>
-        {waiting.length > 0 && (
-          <div className="queue">
-            <div className="queue-head"><Hourglass /> {waiting.length === 1 ? '1 message waits' : `${waiting.length} messages wait`} · {busy ? 'sent together when this turn ends' : 'sending'}</div>
-            {waiting.map((m) => (
-              <div key={m.key} className="queue-item">
-                <span className="grow two-lines">{m.text || (m.attachments.length ? '(files)' : '')}</span>
-                {m.attachments.length > 0 && <span className="small muted nowrap"><Paperclip /> {m.attachments.length}</span>}
-                {m.state === 'queued' && (
-                  <>
-                    <IconButton size="s" disabled={m.attachments.length > 0} label={m.attachments.length ? 'Has files: remove it and send again instead' : 'Edit (back into the composer)'}
-                      onClick={async () => { await store.withdraw(id, m.messageId!); setInject({ text: m.text, n: Date.now() }) }}><PencilSimple /></IconButton>
-                    <IconButton size="s" label="Remove" onClick={() => store.withdraw(id, m.messageId!)}><X /></IconButton>
-                  </>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
         <Composer
+          head={queued.length > 0 && (
+            <div className="queue">
+              <div className="queue-head"><Hourglass /> {queued.length === 1 ? '1 message waits' : `${queued.length} messages wait`} · {busy ? 'sent together when this turn ends' : 'sending'}</div>
+              {queued.map(({ key, text, files, item: m }) => (
+                <div key={key} className="queue-item">
+                  <span className="grow two-lines">{text || (files ? '(files)' : '')}</span>
+                  {files > 0 && <span className="small muted nowrap"><Paperclip /> {files}</span>}
+                  {m?.state === 'queued' && (
+                    <>
+                      <IconButton size="s" disabled={files > 0} label={files ? 'Has files: remove it and send again instead' : 'Edit (back into the composer)'}
+                        onClick={async () => { await store.withdraw(id, m.messageId!); setInject({ text: m.text, n: Date.now() }) }}><PencilSimple /></IconButton>
+                      <IconButton size="s" label="Remove" onClick={() => store.withdraw(id, m.messageId!)}><X /></IconButton>
+                    </>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
           inject={inject}
           draftId={id}
           placeholder={busy ? 'Steer the agent…' : 'Reply · @ adds a chat · / for commands'}
