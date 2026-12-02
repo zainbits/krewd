@@ -66,7 +66,7 @@ private fun chats(n: Int) = if (n == 1) "1 chat" else "$n chats"
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun DeleteOldChatsSection(viewModel: KrewdViewModel) {
+fun DeleteOldChatsSection(viewModel: KrewdViewModel, onDeleted: () -> Unit = {}) {
     val scope = "older"
     var days by rememberSaveable { mutableIntStateOf(30) }
     var custom by rememberSaveable { mutableStateOf(false) }
@@ -123,6 +123,7 @@ fun DeleteOldChatsSection(viewModel: KrewdViewModel) {
                         deleting = false
                         if (deleted != null) {
                             viewModel.chatsDeleted(deleted)
+                            onDeleted()
                             val left = ids.size - deleted.size
                             note = "Deleted ${chats(deleted.size)}" +
                                 if (left > 0) ". ${chats(left)} changed meanwhile and stayed." else "."

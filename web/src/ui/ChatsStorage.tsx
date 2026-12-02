@@ -13,8 +13,28 @@ import { navigate } from './nav'
 import { SectionTitle } from './Home'
 import { Button, IconButton, Segments, TextField } from './kit'
 
+/** The page's storage report, shared by its sections (sizes in Archived too) and measured again after a change. */
+interface Measured { report: StorageReport | null; measuring: boolean; load: () => Promise<void> }
+
+function useStorageReport(): Measured {
+  const [report, setReport] = useState<StorageReport | null>(null)
+  const [measuring, setMeasuring] = useState(false)
+  const load = async () => {
+    setMeasuring(true)
+    try {
+      setReport(await store.api.call<StorageReport>('GET', '/api/storage', { timeoutMs: 120_000 }))
+    } catch (e) {
+      store.toast(`Measuring: ${(e as Error).message}`, { error: true })
+    }
+    setMeasuring(false)
+  }
+  useEffect(() => { void load() }, [])
+  return { report, measuring, load }
+}
+
 export function ChatsStorage() {
   useEffect(() => { void store.loadArchived() }, [])
+  const storage = useStorageReport()
   return (
     <div className="page">
       <div className="page-inner">
@@ -22,9 +42,9 @@ export function ChatsStorage() {
           <IconButton label="Back to Settings" onClick={() => navigate('/settings')}><ArrowLeft /></IconButton>
           <h1 className="grow">Chats & storage</h1>
         </div>
-        <Storage />
-        <Archived />
-        <OldChats />
+        <Storage storage={storage} />
+        <Archived storage={storage} />
+        <OldChats onDeleted={() => void storage.load()} />
       </div>
     </div>
   )
@@ -55,21 +75,12 @@ interface StorageReport {
 
 const SHOWN = 15
 
-function Storage() {
-  const [report, setReport] = useState<StorageReport | null>(null)
-  const [busy, setBusy] = useState(false)
+function Storage({ storage }: { storage: Measured }) {
+  const [acting, setBusy] = useState(false)
+  const busy = acting || storage.measuring
   const [note, setNote] = useState<string | null>(null)
   const [all, setAll] = useState(false)
-  const load = async () => {
-    setBusy(true)
-    try {
-      setReport(await store.api.call<StorageReport>('GET', '/api/storage', { timeoutMs: 60_000 }))
-    } catch (e) {
-      store.toast(`Measuring: ${(e as Error).message}`, { error: true })
-    }
-    setBusy(false)
-  }
-  useEffect(() => { void load() }, [])
+  const load = async () => { setBusy(false); await storage.load() }
   const freed = async (what: string, method: string, path: string) => {
     setBusy(true)
     setNote(null)
@@ -85,7 +96,7 @@ function Storage() {
     await load()
   }
 
-  const r = report
+  const r = storage.report
   const reclaim = r ? r.reclaimable.repeats_bytes + r.reclaimable.loose_files.bytes + r.reclaimable.loose_transcripts.bytes : 0
   return (
     <>
@@ -141,8 +152,11 @@ function Storage() {
 
 // ---- archived
 
-function Archived() {
+function Archived({ storage }: { storage: Measured }) {
   const list = useStore((s) => s.archived)
+  // What each archived chat takes, from the page's storage report (null until measured).
+  const sizes = storage.report ? new Map(storage.report.chats.map((c) => [c.id, c.bytes])) : null
+  const bytesOf = (chats: { id: string }[]) => (sizes ? chats.reduce((n, c) => n + (sizes.get(c.id) ?? 0), 0) : null)
   const engines = useStore((s) => s.engines)
   const [busy, setBusy] = useState<string | null>(null)
   const [note, setNote] = useState<string | null>(null)
@@ -152,27 +166,33 @@ function Archived() {
     setNote(null)
     if (await store.unarchive(s.id)) setNote(`“${s.title}” is back in your chats`)
     setBusy(null)
+    void storage.load()
   }
   const remove = async (chats: Session[]) => {
     const one = chats.length === 1 ? chats[0] : null
+    const total = bytesOf(chats)
+    const frees = total !== null ? ` It frees ${formatBytes(total)}.` : ''
     const ask = one
-      ? `Delete “${one.title}” for good? Its history, attachments, images and the agent's record of it go. This cannot be undone.`
-      : `Delete all ${chatCount(chats.length)} archived for good? Their history, attachments, images and the agent's record of them go. Working chats stay. This cannot be undone.`
+      ? `Delete “${one.title}” for good?${frees} Its history, attachments, images and the agent's record of it go. This cannot be undone.`
+      : `Delete all ${chatCount(chats.length)} archived for good?${frees.replace('It frees', 'They free')} Their history, attachments, images and the agent's record of them go. Working chats stay. This cannot be undone.`
     if (!confirm(ask)) return
     setBusy(one?.id ?? 'all')
     setNote(null)
     const deleted = await store.deleteArchived(chats.map((c) => c.id))
     if (deleted) {
       const left = chats.length - deleted.length
-      setNote(`Deleted ${chatCount(deleted.length)}${left > 0 ? `. ${chatCount(left)} working or unarchived meanwhile stayed.` : '.'}`)
+      const freed = sizes ? deleted.reduce((n, id) => n + (sizes.get(id) ?? 0), 0) : null
+      setNote(`Deleted ${chatCount(deleted.length)}${freed !== null ? `, ${formatBytes(freed)} freed` : ''}${left > 0 ? `. ${chatCount(left)} working or unarchived meanwhile stayed.` : '.'}`)
     }
     setBusy(null)
     void store.loadArchived()
+    void storage.load()
   }
+  const total = list && list.length ? bytesOf(list) : null
 
   return (
     <>
-      <SectionTitle text="Archived" count={list?.length || undefined} />
+      <SectionTitle text={total !== null ? `Archived · ${formatBytes(total)}` : 'Archived'} count={list?.length || undefined} />
       <p className="small muted storage-hint">Archived chats are out of your lists but keep everything: history, files and the agent's session. Unarchive brings one back; Delete removes it for good.</p>
       {note && <p className="small accent">{note}</p>}
       <div className="card list">
@@ -184,13 +204,14 @@ function Archived() {
               <span className="title-s ellipsis" title={s.title}>{s.title}</span>
               <span className="small muted ellipsis">{[engines.find((e) => e.id === s.engine)?.name ?? s.engine, shortAge(s.updated_at)].join(' · ')}</span>
             </div>
+            {sizes && <span className="title-s nowrap">{formatBytes(sizes.get(s.id) ?? 0)}</span>}
             <Button size="s" icon={<ArrowCounterClockwise />} disabled={busy !== null} onClick={() => unarchive(s)}>Unarchive</Button>
             <IconButton size="s" label="Delete the chat" disabled={busy !== null} onClick={() => remove([s])}><Trash /></IconButton>
           </div>
         ))}
         {list && list.length > 1 && (
           <Button variant="danger" icon={<Trash />} disabled={busy !== null} onClick={() => remove(list)}>
-            {busy === 'all' ? 'Deleting…' : `Delete all ${list.length} archived`}
+            {busy === 'all' ? 'Deleting…' : `Delete all ${list.length} archived${total !== null ? ` · frees ${formatBytes(total)}` : storage.measuring ? ' · measuring…' : ''}`}
           </Button>
         )}
       </div>
@@ -207,7 +228,7 @@ const MAX_DAYS = 3650
 const LISTED = 5
 const dayWord = (n: number) => (n === 1 ? '1 day' : n === 365 ? '1 year' : `${n} days`)
 
-function OldChats() {
+function OldChats({ onDeleted }: { onDeleted: () => void }) {
   const [pick, setPick] = useState<string>('30')
   const [custom, setCustom] = useState('')
   const [preview, setPreview] = useState<OldPreview | null>(null)
@@ -242,6 +263,7 @@ function OldChats() {
     }
     setBusy(false)
     setTick((x) => x + 1)
+    onDeleted()
   }
 
   return (

@@ -16,6 +16,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,10 +40,38 @@ private const val SHOWN = 15
  * Settings > Chats & storage, Storage: what each chat takes on the server, largest first. "Free up space" removes only what no
  * chat needs; Trim shrinks one chat in Krewd while its agent session stays; Delete removes the chat for good.
  */
+/** The page's storage report, shared by its sections (sizes in Archived too) and measured again after a change. */
+@Stable
+class StorageState(private val viewModel: KrewdViewModel) {
+    var report by mutableStateOf<StorageReport?>(null)
+        private set
+    var measuring by mutableStateOf(false)
+        private set
+    var error by mutableStateOf<String?>(null)
+        private set
+
+    fun load() {
+        measuring = true
+        viewModel.request({ it.storage() }) { result, problem ->
+            measuring = false
+            if (result != null) { report = result; error = null } else error = problem
+        }
+    }
+
+    /** What each chat takes, by chat id (empty until measured). */
+    val bytesById: Map<String, Long> get() = report?.chats?.associate { it.id to it.bytes }.orEmpty()
+}
+
+@Composable
+fun rememberStorageState(viewModel: KrewdViewModel): StorageState {
+    val state = remember { StorageState(viewModel) }
+    LaunchedEffect(Unit) { state.load() }
+    return state
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun StorageSection(viewModel: KrewdViewModel) {
-    var report by remember { mutableStateOf<StorageReport?>(null) }
+fun StorageSection(viewModel: KrewdViewModel, storage: StorageState) {
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var note by remember { mutableStateOf<String?>(null) }
@@ -50,16 +79,13 @@ fun StorageSection(viewModel: KrewdViewModel) {
     var showAll by remember { mutableStateOf(false) }
 
     fun load() {
-        busy = true
-        viewModel.request({ it.storage() }) { result, problem ->
-            busy = false
-            if (result != null) { report = result; error = null } else error = problem
-        }
+        busy = false
+        storage.load()
     }
+    val working = busy || storage.measuring
     fun freed(what: String): (Long?, String?) -> Unit = { bytes, problem ->
         if (bytes != null) { note = "$what: ${formatBytes(bytes)} freed"; load() } else { busy = false; error = problem }
     }
-    LaunchedEffect(Unit) { load() }
 
     confirmDelete?.let { chat ->
         AlertDialog(
@@ -89,13 +115,13 @@ fun StorageSection(viewModel: KrewdViewModel) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Storage", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-                if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                if (working) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
             }
-            error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+            (error ?: storage.error)?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
             note?.let { Text(it, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium) }
-            val r = report
+            val r = storage.report
             if (r == null) {
-                Text(if (busy) "Measuring…" else "Not loaded", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(if (working) "Measuring…" else "Not loaded", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 return@Column
             }
             SectionCard {
@@ -123,7 +149,7 @@ fun StorageSection(viewModel: KrewdViewModel) {
                 )
                 Button(
                     onClick = { busy = true; note = null; viewModel.request({ it.cleanStorage() }, freed("Cleaned up")) },
-                    enabled = !busy && r.reclaimableBytes > 0,
+                    enabled = !working && r.reclaimableBytes > 0,
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text(if (r.reclaimableBytes > 0) "Free ${formatBytes(r.reclaimableBytes)}" else "Nothing to free") }
             }
@@ -157,12 +183,12 @@ fun StorageSection(viewModel: KrewdViewModel) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             onClick = { busy = true; note = null; viewModel.request({ it.trimSession(chat.id) }, freed("Trimmed “${chat.title}”")) },
-                            enabled = !busy && !chat.isBusy && chat.trimmable,
+                            enabled = !working && !chat.isBusy && chat.trimmable,
                             modifier = Modifier.weight(1f),
                         ) { Text("Trim") }
                         OutlinedButton(
                             onClick = { note = null; confirmDelete = chat },
-                            enabled = !busy,
+                            enabled = !working,
                             modifier = Modifier.weight(1f),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                         ) { Text("Delete") }

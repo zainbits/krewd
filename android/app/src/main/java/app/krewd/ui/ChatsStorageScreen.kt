@@ -37,6 +37,7 @@ import app.krewd.KrewdViewModel
 import app.krewd.R
 import app.krewd.UiState
 import app.krewd.data.SessionInfo
+import app.krewd.data.formatBytes
 
 /**
  * Settings > Chats & storage: one page for keeping chats tidy. Storage (what each chat takes, free what no chat needs,
@@ -47,6 +48,7 @@ import app.krewd.data.SessionInfo
 fun ChatsStorageScreen(state: UiState, viewModel: KrewdViewModel, padding: PaddingValues) {
     BackHandler { viewModel.closeSettingsPage() }
     LaunchedEffect(Unit) { viewModel.refreshArchived() }
+    val storage = rememberStorageState(viewModel)
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(padding),
         verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -57,11 +59,11 @@ fun ChatsStorageScreen(state: UiState, viewModel: KrewdViewModel, padding: Paddi
             }
             Text("Chats & storage", style = MaterialTheme.typography.headlineSmall)
         }
-        StorageSection(viewModel)
+        StorageSection(viewModel, storage)
         HorizontalDivider()
-        ArchivedSection(state, viewModel)
+        ArchivedSection(state, viewModel, storage)
         HorizontalDivider()
-        DeleteOldChatsSection(viewModel)
+        DeleteOldChatsSection(viewModel, onDeleted = { storage.load() })
     }
 }
 
@@ -69,8 +71,11 @@ private fun chatCount(n: Int) = if (n == 1) "1 chat" else "$n chats"
 
 /** Archived chats: out of the lists, everything kept. Unarchive brings one back; Delete removes it for good. */
 @Composable
-private fun ArchivedSection(state: UiState, viewModel: KrewdViewModel) {
+private fun ArchivedSection(state: UiState, viewModel: KrewdViewModel, storage: StorageState) {
     val list = state.archived
+    // What each archived chat takes (from the page's storage report; null until it is measured).
+    val sizes = storage.bytesById.takeIf { storage.report != null }
+    fun bytesOf(chats: List<SessionInfo>): Long? = sizes?.let { m -> chats.sumOf { m[it.id] ?: 0L } }
     var busy by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     var note by remember { mutableStateOf<String?>(null) }
@@ -82,8 +87,9 @@ private fun ArchivedSection(state: UiState, viewModel: KrewdViewModel) {
             onDismissRequest = { confirm = null },
             title = { Text(if (one != null) "Delete “${one.title}”?" else "Delete all ${chatCount(chats.size)} archived?") },
             text = {
+                val frees = bytesOf(chats)?.let { "Frees ${formatBytes(it)}. " }.orEmpty()
                 Text(
-                    if (one != null) "Its history, attachments, images and the agent's record of it go for good. This cannot be undone."
+                    frees + if (one != null) "Its history, attachments, images and the agent's record of it go for good. This cannot be undone."
                     else "Their history, attachments, images and the agent's record of them go for good. Working chats stay. This cannot be undone.",
                 )
             },
@@ -96,10 +102,12 @@ private fun ArchivedSection(state: UiState, viewModel: KrewdViewModel) {
                         busy = null
                         if (deleted != null) {
                             val left = chats.size - deleted.size
-                            note = "Deleted ${chatCount(deleted.size)}" + if (left > 0) ". ${chatCount(left)} working or unarchived meanwhile stayed." else "."
+                            val freed = sizes?.let { m -> deleted.sumOf { m[it] ?: 0L } }?.let { ", ${formatBytes(it)} freed" }.orEmpty()
+                            note = "Deleted ${chatCount(deleted.size)}$freed" + if (left > 0) ". ${chatCount(left)} working or unarchived meanwhile stayed." else "."
                             error = null
                         } else error = problem
                         viewModel.refreshArchived()
+                        storage.load()
                     }
                 }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
             },
@@ -111,6 +119,7 @@ private fun ArchivedSection(state: UiState, viewModel: KrewdViewModel) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(if (list.isNullOrEmpty()) "Archived" else "Archived (${list.size})", style = MaterialTheme.typography.titleLarge,
                 modifier = Modifier.weight(1f))
+            if (!list.isNullOrEmpty()) bytesOf(list)?.let { Text(formatBytes(it), style = MaterialTheme.typography.titleMedium) }
             if (busy != null) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
         }
         Text(
@@ -130,7 +139,7 @@ private fun ArchivedSection(state: UiState, viewModel: KrewdViewModel) {
                             Text(chat.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f))
                             Text(
-                                listOfNotNull(state.engine(chat.engine)?.name, shortAge(chat.updatedAt)).joinToString(" · "),
+                                listOfNotNull(state.engine(chat.engine)?.name, shortAge(chat.updatedAt), sizes?.get(chat.id)?.let(::formatBytes)).joinToString(" · "),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(start = 8.dp),
@@ -144,6 +153,7 @@ private fun ArchivedSection(state: UiState, viewModel: KrewdViewModel) {
                                     viewModel.unarchive(chat.id) { problem ->
                                         busy = null
                                         if (problem == null) note = "“${chat.title}” is back in your chats" else error = problem
+                                        storage.load()
                                     }
                                 },
                                 enabled = busy == null,
@@ -167,7 +177,12 @@ private fun ArchivedSection(state: UiState, viewModel: KrewdViewModel) {
                             containerColor = MaterialTheme.colorScheme.error,
                             contentColor = MaterialTheme.colorScheme.onError,
                         ),
-                    ) { Text(if (busy == "all") "Deleting…" else "Delete all ${list.size} archived") }
+                    ) {
+                        Text(
+                            if (busy == "all") "Deleting…"
+                            else "Delete all ${list.size} archived" + (bytesOf(list)?.let { " · frees ${formatBytes(it)}" } ?: if (storage.measuring) " · measuring…" else ""),
+                        )
+                    }
                 }
             }
         }

@@ -1244,13 +1244,16 @@ class Hub:
         )
         return {r["agent_session"] for r in rows}
 
+    # Repeated rows, counted in one pass (window functions; a correlated subquery per row took minutes on a big
+    # history): every `session` row but a chat's newest, and every copy of a tool call but its newest.
     _REPEATS = """
-        select e.session_id, count(*) as n, coalesce(sum(pg_column_size(e.payload)), 0) as bytes from events e
-        where (e.kind = 'session' and e.seq < (select max(seq) from events x where x.session_id = e.session_id and x.kind = 'session'))
-           or (e.kind = 'tool' and e.payload ? 'tool_call_id' and e.seq < (
-                select max(seq) from events x where x.session_id = e.session_id and x.kind = 'tool'
-                and x.payload->>'tool_call_id' = e.payload->>'tool_call_id'))
-        group by e.session_id"""
+        select session_id, count(*) as n, coalesce(sum(size), 0) as bytes from (
+            select session_id, pg_column_size(payload) as size, seq < max(seq) over (partition by session_id) as stale
+            from events where kind = 'session'
+            union all
+            select session_id, pg_column_size(payload), seq < max(seq) over (partition by session_id, payload->>'tool_call_id')
+            from events where kind = 'tool' and payload ? 'tool_call_id'
+        ) e where stale group by session_id"""
 
     async def storage_report(self) -> dict[str, Any]:
         """What each chat takes, and what can go without touching any chat an agent can still resume."""
@@ -1322,15 +1325,19 @@ class Hub:
         async with self.emit_lock:
             async with self.pool.acquire() as conn, conn.transaction():
                 freed = await conn.fetchval(
-                    """select coalesce(sum(pg_column_size(payload)), 0) from events e where session_id = any($1::uuid[]) and (
-                         (kind = 'session' and seq < (select max(seq) from events x where x.session_id = e.session_id and x.kind = 'session'))
-                         or (kind = 'tool' and payload ? 'tool_call_id' and seq > (select min(seq) from events x
-                             where x.session_id = e.session_id and x.kind = 'tool' and x.payload->>'tool_call_id' = e.payload->>'tool_call_id')))""",
+                    """select coalesce(sum(size), 0) from (
+                         select pg_column_size(payload) as size, seq < max(seq) over (partition by session_id) as gone
+                         from events where session_id = any($1::uuid[]) and kind = 'session'
+                         union all
+                         select pg_column_size(payload), seq > min(seq) over (partition by session_id, payload->>'tool_call_id')
+                         from events where session_id = any($1::uuid[]) and kind = 'tool' and payload ? 'tool_call_id'
+                       ) e where gone""",
                     session_ids,
                 )
                 await conn.execute(
-                    """delete from events e where e.session_id = any($1::uuid[]) and e.kind = 'session'
-                       and e.seq < (select max(seq) from events x where x.session_id = e.session_id and x.kind = 'session')""",
+                    """delete from events e using (select session_id, max(seq) as last from events
+                                                    where session_id = any($1::uuid[]) and kind = 'session' group by 1) g
+                       where e.session_id = g.session_id and e.kind = 'session' and e.seq < g.last""",
                     session_ids,
                 )
                 await conn.execute(

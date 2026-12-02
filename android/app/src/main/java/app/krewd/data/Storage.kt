@@ -78,7 +78,8 @@ data class StorageReport(
     }
 }
 
-fun KrewdApi.storage(): StorageReport = StorageReport.from(JSONObject(rawCall("GET", "/api/storage")))
+/** What chats take; measuring reads every chat's files, so it may take a while on a big machine. */
+fun KrewdApi.storage(): StorageReport = StorageReport.from(JSONObject(rawCall("GET", "/api/storage", readTimeoutMs = 120_000)))
 
 /** Frees what no chat needs; the number of bytes freed. */
 fun KrewdApi.cleanStorage(): Long = JSONObject(rawCall("POST", "/api/storage/clean", JSONObject())).optLong("bytes")
