@@ -1302,6 +1302,26 @@ async def test_delete_chats_by_age_keeps_pinned_and_working_ones(hub):
     await hub.cancel(ids["old working"])
 
 
+async def test_delete_archived_takes_only_chats_still_archived(hub):
+    ids = {}
+    for name in ("archived", "unarchived since", "open"):
+        session = await hub.create_session("Say hello")
+        ids[name] = uuid.UUID(session["id"])
+        await wait_for(hub, ids[name], "turn_end")
+    await hub.update_session(ids["archived"], {"archived": True})
+    app = create_app(hub, TOKEN, lifespan_hub=False)
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test", headers=headers) as client:
+        listed = (await client.get("/api/sessions", params={"archived": True})).json()
+        assert [s["id"] for s in listed] == [str(ids["archived"])]
+        body = {"ids": [str(i) for i in ids.values()]}
+        done = (await client.post("/api/sessions/archived/delete", json=body)).json()
+        assert done == {"deleted": [str(ids["archived"])], "count": 1, "skipped": 2}
+    left = {s["id"] for s in await hub.list_sessions()}
+    assert {str(ids["unarchived since"]), str(ids["open"])} <= left
+    assert not await hub.list_sessions(True)
+
+
 # chats that work for each other: side sessions, sub-agents, prompts to another chat
 
 

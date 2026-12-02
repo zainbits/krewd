@@ -9,6 +9,7 @@ import android.net.Uri
 import android.provider.MediaStore
 import androidx.compose.ui.graphics.asImageBitmap
 import app.krewd.constants.Timing
+import app.krewd.data.deleteArchived
 import app.krewd.data.FileLoad
 import app.krewd.data.FilePreview
 import app.krewd.data.AlertInfo
@@ -153,8 +154,10 @@ data class UiState(
     val glassEnabled: Boolean = true,
     /** Side sessions, sub-agents and messages to other chats that agents drafted, waiting for the owner. */
     val proposals: List<Proposal> = emptyList(),
-    /** Archived chats, loaded when @ needs them (null: not loaded). */
+    /** Archived chats, loaded when @ or the Krewd tab's Archived link needs them (null: not loaded). */
     val archived: List<SessionInfo>? = null,
+    /** A page inside the Settings tab ([SETTINGS_CHATS]), or null for Settings itself. */
+    val settingsPage: String? = null,
     val outbox: List<OutgoingMessage> = emptyList(),
     /** Picture-in-picture picked by hand from the Browser screen, per session. */
     val pipTabs: Map<String, String> = emptyMap(),
@@ -227,6 +230,9 @@ private fun UiState.withBrowserUse(updated: List<SessionInfo>): UiState {
 }
 
 const val NEW_DRAFT = "new"
+
+/** Settings > Chats & storage (storage, archived chats, deleting old chats). */
+const val SETTINGS_CHATS = "chats"
 
 /** At most this many chats attached with @ to one message. */
 const val MAX_DRAFT_CHATS = 5
@@ -615,7 +621,11 @@ class KrewdViewModel(private val app: Application) {
         when (event.kind) {
             "session" -> {
                 val session = SessionInfo.from(event.payload)
-                _state.update { s -> s.copy(sessions = upsert(s.sessions, session)).withBrowserUse(listOf(session)) }
+                _state.update { s ->
+                    // Archived on another device: the archived list follows, so the Archived link and page stay right.
+                    val archived = s.archived?.filterNot { it.id == session.id }?.let { if (session.archived) listOf(session) + it else it }
+                    s.copy(sessions = upsert(s.sessions, session), archived = archived).withBrowserUse(listOf(session))
+                }
                 if (session.isBusy) liveTask(session).also { it.title = session.title } else live.remove(sid)
                 pushLive()
             }
@@ -970,7 +980,12 @@ class KrewdViewModel(private val app: Application) {
         }
     }
 
-    fun navigate(tab: Int) = _state.update { it.copy(navTab = tab) }
+    fun navigate(tab: Int) = _state.update { it.copy(navTab = tab, settingsPage = it.settingsPage.takeIf { _ -> tab == NavTab.SETTINGS }) }
+
+    /** Opens Settings > Chats & storage (also from the Krewd tab's Archived link). */
+    fun openChatsStorage() = _state.update { it.copy(navTab = NavTab.SETTINGS, settingsPage = SETTINGS_CHATS) }
+
+    fun closeSettingsPage() = _state.update { it.copy(settingsPage = null) }
 
     // routines
 
@@ -1244,6 +1259,30 @@ class KrewdViewModel(private val app: Application) {
         scope.launch(Dispatchers.IO) {
             val list = runCatching { client.archivedSessions() }.getOrDefault(emptyList())
             _state.update { it.copy(archived = list) }
+        }
+    }
+
+    /** Archived chats again from the server (Settings > Chats & storage). */
+    fun refreshArchived() {
+        val client = api ?: return
+        scope.launch(Dispatchers.IO) {
+            runCatching { client.archivedSessions() }.onSuccess { list -> _state.update { it.copy(archived = list) } }
+        }
+    }
+
+    /** Brings an archived chat back into the lists. */
+    fun unarchive(id: String, done: (String?) -> Unit) {
+        request({ it.updateSession(id, JSONObject().put("archived", false)) }) { session, problem ->
+            if (session != null) _state.update { s -> s.copy(sessions = upsert(s.sessions, session), archived = s.archived?.filterNot { it.id == id }) }
+            done(problem)
+        }
+    }
+
+    /** Deletes these archived chats for good (those still archived and not working); [done] gets the ids deleted. */
+    fun deleteArchived(ids: List<String>, done: (List<String>?, String?) -> Unit) {
+        request({ it.deleteArchived(ids) }) { deleted, problem ->
+            if (deleted != null) chatsDeleted(deleted)
+            done(deleted, problem)
         }
     }
 
@@ -1809,8 +1848,8 @@ class KrewdViewModel(private val app: Application) {
     }
 
     fun archive(id: String) = act { client ->
-        client.updateSession(id, JSONObject().put("archived", true))
-        _state.update { s -> s.copy(sessions = s.sessions.filterNot { it.id == id }) }
+        val archived = client.updateSession(id, JSONObject().put("archived", true))
+        _state.update { s -> s.copy(sessions = s.sessions.filterNot { it.id == id }, archived = s.archived?.let { listOf(archived) + it.filterNot { a -> a.id == id } }) }
         launchMain { if (_state.value.openSessionId == id) closeSession() }
     }
 
@@ -1881,7 +1920,7 @@ class KrewdViewModel(private val app: Application) {
     fun deleteSessionNow(id: String, done: (String?) -> Unit) {
         request({ it.deleteSession(id) }) { _, problem ->
             if (problem == null) {
-                _state.update { s -> s.copy(sessions = s.sessions.filterNot { it.id == id }) }
+                _state.update { s -> s.copy(sessions = s.sessions.filterNot { it.id == id }, archived = s.archived?.filterNot { it.id == id }) }
                 live.remove(id)
                 pushLive()
                 AlertCenter.clearChat(app, id)

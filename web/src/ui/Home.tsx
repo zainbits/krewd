@@ -35,6 +35,7 @@ export function Home({ openChat }: { openChat: string | null }) {
   const live = useStore((s) => s.live)
   const now = useNow(30_000)
   const [showEarlier, setShowEarlier] = useState(false)
+  const archivedCount = useStore((s) => s.archived?.length ?? 0)
   const [showSnoozed, setShowSnoozed] = useState(false)
 
   const v = useMemo(() => {
@@ -141,6 +142,7 @@ export function Home({ openChat }: { openChat: string | null }) {
       ) : (
         <Button variant="text" className="center" onClick={() => setShowEarlier(true)}>{v.earlier.length === 1 ? '1 earlier task' : `${v.earlier.length} earlier tasks`}</Button>
       ))}
+      {archivedCount > 0 && <Button variant="text" className="center" onClick={() => navigate('/settings/chats')}>Archived ({archivedCount})</Button>}
     </div>
   )
 }

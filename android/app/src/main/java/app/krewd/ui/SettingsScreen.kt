@@ -50,8 +50,6 @@ fun SettingsScreen(state: UiState, viewModel: KrewdViewModel, padding: PaddingVa
     var showToken by remember { mutableStateOf(false) }
     var confirmRestart by remember { mutableStateOf(false) }
     var locationSheet by remember { mutableStateOf(false) }
-    var storageSheet by remember { mutableStateOf(false) }
-    var deleteChatsSheet by remember { mutableStateOf(false) }
     val online = state.connection is Connection.Online
     val clipboard = LocalClipboardManager.current
     LaunchedEffect(online) { if (online) viewModel.loadProfiles() }
@@ -92,8 +90,11 @@ fun SettingsScreen(state: UiState, viewModel: KrewdViewModel, padding: PaddingVa
     }
 
     if (locationSheet) LocationSheet(viewModel) { locationSheet = false }
-    if (storageSheet) StorageSheet(viewModel) { storageSheet = false }
-    if (deleteChatsSheet) DeleteChatsSheet(viewModel) { deleteChatsSheet = false }
+
+    if (state.settingsPage == app.krewd.SETTINGS_CHATS) {
+        ChatsStorageScreen(state, viewModel, padding)
+        return
+    }
 
     val permissions = rememberAlertPermissions()
     val alerts: androidx.compose.foundation.lazy.LazyListScope.() -> Unit = {
@@ -234,29 +235,13 @@ fun SettingsScreen(state: UiState, viewModel: KrewdViewModel, padding: PaddingVa
         }
         item {
             SectionCard {
-                Text("Storage", style = MaterialTheme.typography.titleMedium)
+                Text("Chats & storage", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "See which chats take the most space on the server, free what no chat needs, and trim or delete big chats.",
+                    "What chats take on the server, archived chats (unarchive or delete them) and deleting chats not used for a while.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                OutlinedButton(onClick = { storageSheet = true }, enabled = online, modifier = Modifier.fillMaxWidth()) { Text("Storage") }
-            }
-        }
-        item {
-            SectionCard {
-                Text("Delete old chats", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    "Clear out every chat not used for a week, a month or longer. Pinned and working chats always stay.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                OutlinedButton(
-                    onClick = { deleteChatsSheet = true },
-                    enabled = online,
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                ) { Text("Delete old chats") }
+                OutlinedButton(onClick = { viewModel.openChatsStorage() }, enabled = online, modifier = Modifier.fillMaxWidth()) { Text("Chats & storage") }
             }
         }
         item {

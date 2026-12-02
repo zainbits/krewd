@@ -53,7 +53,16 @@ export interface State {
   pip: Record<string, string>
   /** "chat:tab" pairs whose picture-in-picture the owner closed; the next turn that browses opens it again. */
   pipHidden: string[]
+  /** Archived chats, newest first (Settings > Chats & storage, the list's Archived link); null until loaded. */
+  archived: Session[] | null
   toasts: Toast[]
+}
+
+/** The archived list after a chat changed: it joins when archived and leaves when not. */
+function followArchived(list: Session[] | null, s: Session): Session[] | null {
+  if (!list) return list
+  const rest = list.filter((x) => x.id !== s.id)
+  return s.archived ? [s, ...rest] : rest
 }
 
 /** Opens the picture-in-picture of chats whose running turn has used the browser, unless the owner closed it. */
@@ -106,7 +115,7 @@ const faceKind = (kind?: string): LiveInfo['kind'] =>
 export class Store {
   state: State = {
     phase: 'loading', device: null, connection: { kind: 'connecting' }, engines: [], sessions: [], approvals: [], needs: [],
-    proposals: [], secrets: [], routines: [], prefs: {}, workdir: '', version: '', live: {}, chat: null, outbox: readOutbox(), notes: readNotes(), pip: {}, pipHidden: [], toasts: [],
+    proposals: [], secrets: [], routines: [], prefs: {}, workdir: '', version: '', live: {}, chat: null, outbox: readOutbox(), notes: readNotes(), pip: {}, pipHidden: [], archived: null, toasts: [],
   }
   api = new Api(null)
   private listeners = new Set<() => void>()
@@ -252,6 +261,7 @@ export class Store {
     })
     const pip = withBrowserUse(this.state, sessions)
     if (pip) this.set({ pip })
+    void this.loadArchived()
     this.pushLive()
     if (this.state.chat) await this.loadChat(this.state.chat.id)
   }
@@ -286,7 +296,7 @@ export class Store {
     switch (e.kind) {
       case 'session': {
         const s = p as Session
-        this.set((st) => ({ sessions: sortSessions(upsert(st.sessions, s)), pip: withBrowserUse(st, [s]) ?? st.pip }))
+        this.set((st) => ({ sessions: sortSessions(upsert(st.sessions, s)), pip: withBrowserUse(st, [s]) ?? st.pip, archived: followArchived(st.archived, s) }))
         if (isBusy(s)) this.liveTask(s)
         else this.liveTasks.delete(s.id)
         this.pushLive()
@@ -549,8 +559,34 @@ export class Store {
   }
 
   private gotSession = (s: Session | undefined) => {
-    if (s) this.set((st) => ({ sessions: sortSessions(upsert(st.sessions, s)) }))
+    if (s) this.set((st) => ({ sessions: sortSessions(upsert(st.sessions, s)), archived: followArchived(st.archived, s) }))
     return s
+  }
+
+  /** The archived chats from the server. */
+  async loadArchived() {
+    try {
+      const list = await this.api.call<Session[]>('GET', '/api/sessions?archived=true')
+      this.set({ archived: list })
+    } catch { /* the list's link and the page try again next time */ }
+  }
+
+  unarchive(id: string) {
+    return this.patchSession(id, { archived: false })
+  }
+
+  /** Chats deleted on the server (old ones, archived ones): out of every list here. */
+  chatsDeleted(ids: string[]) {
+    const gone = new Set(ids)
+    this.set((st) => ({ sessions: st.sessions.filter((x) => !gone.has(x.id)), archived: st.archived?.filter((x) => !gone.has(x.id)) ?? null }))
+    if (this.state.chat && gone.has(this.state.chat.id)) this.openChat(null)
+  }
+
+  /** Deletes these chats if they are still archived and not working; the ids deleted, or undefined on an error. */
+  async deleteArchived(ids: string[]): Promise<string[] | undefined> {
+    const r = await this.act('Deleting archived chats', () => this.api.call<{ deleted: string[] }>('POST', '/api/sessions/archived/delete', { body: { ids }, retry: false, timeoutMs: 120_000 }))
+    if (r) this.chatsDeleted(r.deleted)
+    return r?.deleted
   }
 
   decide(approval: Approval, optionId: string) {

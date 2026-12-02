@@ -129,6 +129,8 @@ fun TasksScreen(
     var showEarlier by rememberSaveable { mutableStateOf(false) }
 
     val sessions = state.sessions.filter { !it.archived }
+    val online = state.connection is app.krewd.Connection.Online
+    LaunchedEffect(online) { if (online) viewModel.loadArchived() }
     val pending = state.approvals.filter { it.pending }
     val signIns = state.secrets.filter { it.pending }
     val proposals = state.proposals.filter { it.pending }
@@ -357,6 +359,15 @@ fun TasksScreen(
                                 Text(if (earlier.size == 1) "1 earlier task" else "${earlier.size} earlier tasks")
                             }
                         }
+                    }
+                }
+            }
+            // Archived chats live on Settings > Chats & storage; a quiet link to them ends the list.
+            val archivedCount = state.archived?.size ?: 0
+            if (archivedCount > 0) {
+                item(key = "archived-link") {
+                    Box(Modifier.fillMaxWidth().padding(top = 4.dp), contentAlignment = Alignment.Center) {
+                        TextButton(onClick = { viewModel.openChatsStorage() }) { Text("Archived ($archivedCount)") }
                     }
                 }
             }

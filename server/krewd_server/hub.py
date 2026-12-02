@@ -1169,6 +1169,15 @@ class Hub:
         """Deletes the chats the owner saw in the preview (`ids`) that still match it: a chat pinned, started
         working or moved out of the range since then stays. Files go in one pass at the end."""
         match = {uuid.UUID(c["id"]) for c in (await self.old_chats(days, scope))["chats"]}
+        return await self._delete_chats(ids, match)
+
+    async def delete_archived(self, ids: list[uuid.UUID]) -> dict[str, Any]:
+        """Deletes the archived chats the owner saw (`ids`) that are still archived and not working."""
+        rows = await self.pool.fetch("select id from sessions where archived and id = any($1::uuid[])", list(set(ids)))
+        return await self._delete_chats(ids, {r["id"] for r in rows})
+
+    async def _delete_chats(self, ids: list[uuid.UUID], match: set[uuid.UUID]) -> dict[str, Any]:
+        """Deletes the chats in `ids` that are in `match` and not working; files go in one pass at the end."""
         deleted: list[str] = []
         files: dict[uuid.UUID, set[str]] = {}
         for session_id in dict.fromkeys(ids):

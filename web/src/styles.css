@@ -291,7 +291,9 @@ kbd { font-family: var(--mono); font-size: 12px; background: var(--surface-conta
 .composer.dragging { box-shadow: 0 0 0 2px var(--primary); }
 .composer textarea { display: block; width: 100%; resize: none; border: 0; outline: none; background: none; padding: 10px 12px 6px; font-size: 15.5px; line-height: 1.5; max-height: 320px; }
 .composer textarea::placeholder { color: var(--on-surface-variant); }
-.composer-row { display: flex; align-items: center; gap: 2px; }
+/* The send button sits in the composer's corner concentric with it: 10px to the right and below (6px padding + 4px),
+   and the composer's 30px radius is the button's 20px plus that 10px. */
+.composer-row { display: flex; align-items: center; gap: 2px; padding-bottom: 4px; }
 .tray { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 6px 0; }
 .send { width: 40px; height: 40px; border-radius: 50%; display: flex; align-items: center; justify-content: center; background: var(--surface-container-highest); color: var(--on-surface-variant); font-size: 18px; margin-right: 4px; transition: background 0.15s, transform 0.1s; }
 .send.on { background: var(--primary); color: var(--on-primary); }
@@ -500,3 +502,8 @@ kbd { font-family: var(--mono); font-size: 12px; background: var(--surface-conta
 .pip-resize.rb { right: 0; bottom: 0; cursor: nwse-resize; }
 .pip-resize.lt { left: 0; top: 0; cursor: nwse-resize; }
 .pip-resize.rt { right: 0; top: 0; cursor: nesw-resize; }
+
+/* Settings > Chats & storage (ui/ChatsStorage.tsx) */
+.small.accent { color: var(--primary); }
+.storage-hint { margin: 0 4px 6px; }
+.old-chat { display: flex; align-items: center; gap: 8px; min-width: 0; }

@@ -125,6 +125,13 @@ fun KrewdApi.deleteOldChats(days: Int, scope: String, ids: List<String>): List<S
     return (0 until (deleted?.length() ?: 0)).map { deleted!!.getString(it) }
 }
 
+/** Deletes these chats if they are still archived and not working; the ids deleted. */
+fun KrewdApi.deleteArchived(ids: List<String>): List<String> {
+    val body = JSONObject().put("ids", org.json.JSONArray(ids))
+    val deleted = JSONObject(rawCall("POST", "/api/sessions/archived/delete", body, readTimeoutMs = 120_000)).optJSONArray("deleted")
+    return (0 until (deleted?.length() ?: 0)).map { deleted!!.getString(it) }
+}
+
 fun formatBytes(bytes: Long): String = when {
     bytes >= 1_000_000_000 -> String.format(Locale.US, "%.1f GB", bytes / 1e9)
     bytes >= 1_000_000 -> String.format(Locale.US, "%.1f MB", bytes / 1e6)

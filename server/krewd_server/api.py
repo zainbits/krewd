@@ -124,6 +124,10 @@ class DeleteOldChats(BaseModel):
     ids: list[uuid.UUID] = Field(max_length=10000)
 
 
+class DeleteChats(BaseModel):
+    ids: list[uuid.UUID] = Field(max_length=10000)
+
+
 class SessionChanges(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=200)
     auto_approve: bool | None = None
@@ -805,6 +809,11 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
     async def delete_old_chats(body: DeleteOldChats) -> dict[str, Any]:
         """Deletes the previewed chats (`ids`) that still match; pinned or working ones stay."""
         return await hub.delete_old_chats(body.days, body.scope, body.ids)
+
+    @app.post("/api/sessions/archived/delete", dependencies=auth)
+    async def delete_archived(body: DeleteChats) -> dict[str, Any]:
+        """Deletes the listed chats that are still archived; working ones stay."""
+        return await hub.delete_archived(body.ids)
 
     @app.get("/api/sessions/{session_id}", dependencies=auth)
     async def session(session_id: uuid.UUID) -> dict[str, Any]:

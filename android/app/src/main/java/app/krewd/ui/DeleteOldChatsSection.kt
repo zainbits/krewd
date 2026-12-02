@@ -10,10 +10,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -21,11 +19,9 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -63,14 +59,14 @@ private fun days(n: Int) = when {
 private fun chats(n: Int) = if (n == 1) "1 chat" else "$n chats"
 
 /**
- * Settings > Delete old chats: deletes every chat last active more than N days ago. Pinned chats and chats that
+ * Settings > Chats & storage, Delete old chats: deletes every chat last active more than N days ago. Pinned chats and chats that
  * are working always stay. The server previews what would go (the counts and the
  * first few titles update as the range changes), and the delete takes exactly the previewed chats, after a
  * confirmation, since it cannot be undone.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun DeleteChatsSheet(viewModel: KrewdViewModel, onDismiss: () -> Unit) {
+fun DeleteOldChatsSection(viewModel: KrewdViewModel) {
     val scope = "older"
     var days by rememberSaveable { mutableIntStateOf(30) }
     var custom by rememberSaveable { mutableStateOf(false) }
@@ -140,11 +136,8 @@ fun DeleteChatsSheet(viewModel: KrewdViewModel, onDismiss: () -> Unit) {
         )
     }
 
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        Column(
-            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
+    run {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Delete old chats", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
                 if (loading || deleting) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)

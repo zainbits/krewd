@@ -12,6 +12,7 @@ import { makeSecurityKey, signWithPasskey } from '../lib/webauthn'
 import { SEEDS, phoneScheme, readChoice, saveChoice, type ModeChoice, type ThemeChoice } from '../lib/theme'
 import { shortAge } from '../lib/format'
 import { SectionTitle } from './Home'
+import { navigate } from './nav'
 import { CrewFace, lookFor } from './CrewFace'
 import { Button, Segments, Slider, ToggleRow } from './kit'
 import { MAX_BLUR, readBlur, saveBlur } from '../lib/glass'
@@ -157,6 +158,12 @@ export function Settings() {
 
         <SectionTitle text="Chat" />
         <ToggleRow title="Wrap long code lines" hint="Shared with the phone" checked={prefs.code_wrap === true} onChange={(v) => store.setPref('code_wrap', v)} />
+
+        <SectionTitle text="Chats & storage" />
+        <div className="card">
+          <p className="small muted">What chats take on the server, archived chats (unarchive or delete them) and deleting chats not used for a while.</p>
+          <Button onClick={() => navigate('/settings/chats')}>Chats & storage</Button>
+        </div>
 
         <SectionTitle text="Devices" />
         <div className="card list">
