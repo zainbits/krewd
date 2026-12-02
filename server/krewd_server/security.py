@@ -1,18 +1,21 @@
-"""Who may use Krewd: the owner's security key, the owner's phones, and short sessions.
+"""Who may use Krewd: the owner's passkeys, the owner's phones and browsers, and short sessions.
 
-- The owner's keys: a FIDO security key (U2F, over USB-C or NFC on the phone) and/or phone passkeys (WebAuthn,
-  synced by the phone's password manager; see passkeys.py). Either kind sets Krewd up; once set up, adding or
+- The owner's keys are passkeys for the passkey domain (WebAuthn; see passkeys.py): on a security key such as a
+  YubiKey (PIN and touch) or kept by the phone's password manager. The first one sets Krewd up; after that, adding or
   removing an owner key needs a signature from one already registered, and the last one cannot be removed.
   Their public keys live in `owner.json` in the config folder, never in the database, so someone who can only
   change the database cannot swap them.
 - Each phone makes two keys in its own secure hardware: a device key (proves the phone; used without asking)
-  and a presence key (each use needs the owner's fingerprint or screen lock). A phone is added only with a tap
-  of an owner key, whose signature covers the phone's keys and is checked again on every session, so a
+  and a presence key (each use needs the owner's fingerprint or screen lock). A phone is added only with a
+  signature of an owner key, whose signature covers the phone's keys and is checked again on every session, so a
   phone row written straight into the database is refused.
 - A phone gets a session (12 hours, held in memory only) by signing a fresh nonce with its device key.
 - The channel is part of every signature: the phone signs the pin of the certificate it saw. Over Krewd's own
   HTTPS that must be Krewd's pin, so a man in the middle (another certificate) is refused even on a first
   pairing, when the phone does not know the pin yet.
+- A browser (the web app, at an origin in KREWD_WEB_ORIGINS) pairs like a phone, once Krewd is set up: its device key
+  is a non-extractable WebCrypto P-256 key, and its presence key is a WebAuthn credential made for it at pairing (Touch
+  ID on a Mac), checked against the exact request like the phone's fingerprint.
 - The token from `./master.sh token` only sets Krewd up: it pairs the first phone, then is replaced by a new one
   that stays on the server, for the `krewd` command and local tools (accepted from loopback only).
 """
@@ -39,12 +42,13 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from . import passkeys
 from .config import Settings, new_token
 
-APP_PARAM = hashlib.sha256(b"krewd").digest()  # the U2F "application" every Krewd credential belongs to
 SESSION_SECONDS = 12 * 3600
 NONCE_SECONDS = 180
 MAX_NONCES = 500
 PURPOSES = ("pair", "session", "presence", "revoke", "add-key", "remove-key")
-KINDS = ("u2f", "passkey")
+KINDS = ("passkey",)
+DEVICE_KINDS = ("phone", "browser")
+TRANSPORTS = {"usb", "nfc", "ble", "smart-card", "hybrid", "internal"}
 
 
 class SecurityError(Exception):
@@ -79,7 +83,8 @@ def digest(data: bytes) -> str:
 
 
 def challenge_param(purpose: str, nonce: str, payload: str) -> bytes:
-    """What the security key signs (the U2F challenge parameter): purpose, nonce and payload, hashed."""
+    """What an owner key signs (the WebAuthn challenge): purpose, nonce and payload, hashed. The "krewd-u2f-v1" label is
+    from the first version, when owner keys were U2F; every paired device's stored proof is over it, so it stays."""
     return hashlib.sha256(f"krewd-u2f-v1\n{purpose}\n{nonce}\n{payload}".encode()).digest()
 
 
@@ -89,17 +94,22 @@ def pair_payload(device_id: str, device_key: bytes, presence_key: bytes, pin_see
 
 def key_digest(registration: bytes) -> str:
     """How a new owner key is named in what an existing owner key signs to add it: its exact registration
-    (the U2F register response, or the passkey's attestation object), which holds its public key."""
+    (the passkey's attestation object), which holds its public key."""
     return digest(registration)
 
 
 def register_challenge(nonce: str) -> bytes:
-    """The challenge a new owner key is made with (U2F register, WebAuthn create)."""
+    """The challenge a new owner key is made with (WebAuthn create)."""
     return challenge_param("register", nonce, "")
 
 
 def device_message(purpose: str, nonce: str, pin_seen: str) -> bytes:
     return f"krewd-device-v1\n{purpose}\n{nonce}\n{pin_seen}".encode()
+
+
+def presence_register_challenge(nonce: str, device_id: str) -> bytes:
+    """The challenge a browser's presence credential is made with at pairing."""
+    return challenge_param("presence-key", nonce, device_id)
 
 
 def presence_message(nonce: str, method: str, path: str, body: bytes) -> bytes:
@@ -117,32 +127,6 @@ def verify_p256(spki: bytes, signature: bytes, message: bytes) -> bool:
         return False
 
 
-def parse_registration(data: bytes) -> tuple[bytes, bytes]:
-    """A U2F register response: 0x05, public key (65 bytes), key handle length and key handle, certificate, signature."""
-    if len(data) < 67 or data[0] != 0x05 or data[1] != 0x04:
-        raise SecurityError("not a security key registration", 422)
-    public, length = data[1:66], data[66]
-    handle = data[67:67 + length]
-    if len(handle) != length or length == 0:
-        raise SecurityError("not a security key registration", 422)
-    return public, handle
-
-
-def verify_assertion(public: bytes, assertion: bytes, challenge: bytes) -> tuple[int, int]:
-    """A U2F authenticate response: user presence flags, counter (4 bytes), signature. Returns (flags, counter)."""
-    if len(assertion) < 6:
-        raise SecurityError("not a security key signature", 422)
-    flags, counter, signature = assertion[0], int.from_bytes(assertion[1:5], "big"), assertion[5:]
-    if not flags & 0x01:
-        raise SecurityError("the security key was not touched")
-    try:
-        key = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), public)
-        key.verify(signature, APP_PARAM + assertion[:5] + challenge, ec.ECDSA(hashes.SHA256()))
-    except (InvalidSignature, ValueError):
-        raise SecurityError("the security key's signature does not match") from None
-    return flags, counter
-
-
 class Security:
     def __init__(self, settings: Settings, pool: asyncpg.Pool, token: str, tls_pin: str | None) -> None:
         self.settings = settings
@@ -154,19 +138,15 @@ class Security:
         self.nonces: dict[str, tuple[str, float]] = {}
         self.sessions: dict[str, tuple[uuid.UUID, float]] = {}  # sha256(session) -> (device, expiry)
 
-    # owner keys (security key, phone passkeys)
+    # owner keys (passkeys)
 
     def _read_owner(self) -> list[dict[str, Any]]:
         try:
             data = json.loads(self.owner_file.read_text())
         except (OSError, ValueError):
             return []
-        if isinstance(data.get("keys"), list):
-            return [k for k in data["keys"] if isinstance(k, dict) and k.get("kind") in KINDS and k.get("public_key")]
-        if data.get("public_key") and data.get("key_handle"):  # before passkeys: one security key
-            return [{"id": "key-1", "kind": "u2f", "name": "Security key", "public_key": data["public_key"],
-                     "key_handle": data["key_handle"], "counter": data.get("counter", 0), "created": data.get("created")}]
-        return []
+        keys = data.get("keys") if isinstance(data, dict) else None
+        return [k for k in keys if isinstance(k, dict) and k.get("kind") in KINDS and k.get("public_key")] if isinstance(keys, list) else []
 
     def _write_owner(self, keys: list[dict[str, Any]]) -> None:
         tmp = self.owner_file.with_name("owner.json.tmp")
@@ -181,28 +161,21 @@ class Security:
         return bool(self.keys)
 
     @property
-    def owner(self) -> dict[str, Any] | None:
-        """The security key, if one is registered."""
-        return next((k for k in self.keys if k["kind"] == "u2f"), None)
-
-    @property
     def passkeys_on(self) -> bool:
         return bool(self.settings.passkey_rp_id and self.settings.passkey_certs)
 
     def _origins(self) -> tuple[str, ...]:
-        return tuple(passkeys.apk_origin(c) for c in self.settings.passkey_certs)
+        """Where an owner passkey may be used: the app (its signing certificates) and the web app's origins."""
+        return tuple(passkeys.apk_origin(c) for c in self.settings.passkey_certs) + self.settings.web_origins
+
+    @property
+    def browsers_on(self) -> bool:
+        return bool(self.passkeys_on and self.settings.web_origins)
 
     def public_keys(self) -> list[dict[str, Any]]:
-        """The owner keys as the app sees them: what to ask the key or the passkey for, no secrets (there are none)."""
-        out = []
-        for k in self.keys:
-            item = {"id": k["id"], "kind": k["kind"], "name": k.get("name") or k["kind"], "created": k.get("created")}
-            if k["kind"] == "u2f":
-                item["key_handle"] = k["key_handle"]
-            else:
-                item["credential_id"] = k["credential_id"]
-            out.append(item)
-        return out
+        """The owner keys as the apps see them: what to ask the passkey for, no secrets (there are none)."""
+        return [{"id": k["id"], "kind": k["kind"], "name": k.get("name") or k["kind"], "created": k.get("created"),
+                 "credential_id": k["credential_id"], "transports": k.get("transports", [])} for k in self.keys]
 
     def _rotate_token(self) -> None:
         """A new token that only this machine has: the one the phone was set up with stops working."""
@@ -215,9 +188,7 @@ class Security:
         self.token = token
 
     def _verify(self, key: dict[str, Any], challenge: bytes, proof: dict[str, Any], fresh: bool) -> tuple[int, int]:
-        """One owner key's signature over challenge. fresh: just made, so the passkey's app origin is checked too."""
-        if key["kind"] == "u2f":
-            return verify_assertion(unb64(key["public_key"]), unb64(proof.get("assertion")), challenge)
+        """One owner key's signature over challenge. fresh: just made, so the passkey's origin is checked too."""
         p = proof.get("passkey")
         if not isinstance(p, dict) or not self.settings.passkey_rp_id:
             raise SecurityError("passkeys are not set up on this server")
@@ -230,18 +201,15 @@ class Security:
             raise SecurityError(str(e)) from None
 
     def _key_for(self, proof: dict[str, Any], keys: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-        """Which owner key made this signature: a passkey by its credential id, else the security key."""
+        """Which owner key made this signature: the passkey with its credential id."""
         keys = self.keys if keys is None else keys
         p = proof.get("passkey")
-        if isinstance(p, dict):
-            cred = str(p.get("credential_id") or "")
-            key = next((k for k in keys if k["kind"] == "passkey" and k["credential_id"] == cred), None)
-            if key is None:
-                raise SecurityError("that passkey is not one of Krewd's owner keys")
-            return key
-        key = next((k for k in keys if k["kind"] == "u2f" and (not proof.get("key") or k["id"] == proof["key"])), None)
+        if not isinstance(p, dict):
+            raise SecurityError("an owner passkey must sign this")
+        cred = str(p.get("credential_id") or "")
+        key = next((k for k in keys if k["credential_id"] == cred), None)
         if key is None:
-            raise SecurityError("no security key registered" if self.keys else "no owner key registered yet")
+            raise SecurityError("that passkey is not one of Krewd's owner keys" if keys else "no owner key registered yet")
         return key
 
     def _owner_check(self, purpose: str, nonce: str, payload: str, proof: dict[str, Any], advance: bool,
@@ -258,39 +226,37 @@ class Security:
 
     @staticmethod
     def _proof_fields(body: dict[str, Any]) -> dict[str, Any]:
-        """The owner key's signature from a request: a security key assertion or a passkey's answer."""
-        if isinstance(body.get("passkey"), dict):
-            p = body["passkey"]
-            return {"passkey": {f: str(p.get(f) or "") for f in ("credential_id", "client_data", "authenticator_data", "signature")}}
-        return {"assertion": str(body.get("assertion") or "")}
+        """The owner key's signature from a request: the passkey's answer."""
+        p = body.get("passkey")
+        if not isinstance(p, dict):
+            return {}
+        return {"passkey": {f: str(p.get(f) or "") for f in ("credential_id", "client_data", "authenticator_data", "signature")}}
 
     def _new_key(self, body: dict[str, Any], nonce: str, name: str) -> dict[str, Any]:
-        """A new owner key from its registration: U2F register response or a WebAuthn create answer."""
-        kind = str(body.get("kind") or ("passkey" if body.get("passkey_registration") else "u2f"))
-        key: dict[str, Any] = {"id": "key-" + secrets.token_hex(4), "kind": kind, "created": time.time()}
-        if kind == "u2f":
-            if self.owner is not None:
-                raise SecurityError("a security key is already registered: remove it first", 409)
-            public, handle = parse_registration(unb64(body.get("registration")))
-            key.update(name=name or "Security key", public_key=b64(public), key_handle=b64(handle), counter=0)
-        elif kind == "passkey":
-            if not self.passkeys_on:
-                raise SecurityError("passkeys are not set up on this server (KREWD_PASSKEY_RP_ID, KREWD_PASSKEY_CERTS)", 409)
-            reg = body.get("passkey_registration")
-            if not isinstance(reg, dict):
-                raise SecurityError("missing passkey", 422)
-            try:
-                r = passkeys.parse_registration(unb64(reg.get("client_data")), unb64(reg.get("attestation_object")),
-                                                register_challenge(nonce), self.settings.passkey_rp_id or "", self._origins())
-            except passkeys.PasskeyError as e:
-                raise SecurityError(str(e)) from None
-            cred = passkeys.b64url(r.credential_id)
-            if any(k.get("credential_id") == cred for k in self.keys):
-                raise SecurityError("that passkey is already registered", 409)
-            key.update(name=name or "Phone passkey", public_key=b64(r.public_key), credential_id=cred,
-                       rp_id=self.settings.passkey_rp_id, counter=r.counter)
-        else:
-            raise SecurityError("unknown key kind", 422)
+        """A new owner key from its registration (a WebAuthn create answer)."""
+        if str(body.get("kind") or "passkey") != "passkey":
+            raise SecurityError("owner keys are passkeys only", 422)
+        key: dict[str, Any] = {"id": "key-" + secrets.token_hex(4), "kind": "passkey", "created": time.time()}
+        if not self.passkeys_on:
+            raise SecurityError("passkeys are not set up on this server (KREWD_PASSKEY_RP_ID, KREWD_PASSKEY_CERTS)", 409)
+        reg = body.get("passkey_registration")
+        if not isinstance(reg, dict):
+            raise SecurityError("missing passkey", 422)
+        try:
+            r = passkeys.parse_registration(unb64(reg.get("client_data")), unb64(reg.get("attestation_object")),
+                                            register_challenge(nonce), self.settings.passkey_rp_id or "", self._origins())
+        except passkeys.PasskeyError as e:
+            raise SecurityError(str(e)) from None
+        cred = passkeys.b64url(r.credential_id)
+        if any(k.get("credential_id") == cred for k in self.keys):
+            raise SecurityError("that passkey is already registered", 409)
+        key.update(name=name or "Phone passkey", public_key=b64(r.public_key), credential_id=cred,
+                   rp_id=self.settings.passkey_rp_id, counter=r.counter)
+        # How the authenticator is reached (WebAuthn getTransports): usb/nfc means a security key such as a YubiKey,
+        # so the apps can ask for that key directly. Only a hint for the prompt; the signature is what counts.
+        transports = reg.get("transports")
+        if isinstance(transports, list):
+            key["transports"] = sorted({t for t in transports if t in TRANSPORTS})
         return key
 
     # nonces
@@ -305,12 +271,11 @@ class Security:
             del self.nonces[next(iter(self.nonces))]
         value = secrets.token_urlsafe(24)
         self.nonces[value] = (purpose, now + NONCE_SECONDS)
-        answer: dict[str, Any] = {"nonce": value, "expires_in": NONCE_SECONDS, "paired": self.paired, "app_param": b64(APP_PARAM),
-                                  "passkey_rp_id": self.settings.passkey_rp_id if self.passkeys_on else None}
+        answer: dict[str, Any] = {"nonce": value, "expires_in": NONCE_SECONDS, "paired": self.paired,
+                                  "passkey_rp_id": self.settings.passkey_rp_id if self.passkeys_on else None,
+                                  "browsers": self.browsers_on}
         if purpose in ("pair", "revoke", "add-key", "remove-key"):
             answer["keys"] = self.public_keys()
-            if self.owner:
-                answer["key_handle"] = self.owner["key_handle"]
         return answer
 
     def _use_nonce(self, value: str, purpose: str) -> None:
@@ -334,23 +299,30 @@ class Security:
             device_id = uuid.UUID(str(body.get("device_id")))
         except ValueError:
             raise SecurityError("bad device id", 422) from None
-        name = str(body.get("name") or "Phone")[:60]
+        kind = str(body.get("kind") or "phone")
+        if kind not in DEVICE_KINDS:
+            raise SecurityError("unknown device kind", 422)
+        name = str(body.get("name") or ("Browser" if kind == "browser" else "Phone"))[:60]
         device_key, presence_key = unb64(body.get("device_key")), unb64(body.get("presence_key"))
         if not verify_p256(device_key, unb64(body.get("device_sig")), device_message("pair", nonce, pin_seen)):
             raise SecurityError("the phone's key does not match its signature")
-        if serialization.load_der_public_key(presence_key) is None:
+        try:
+            presence_public = serialization.load_der_public_key(presence_key)
+        except (ValueError, TypeError):
+            raise SecurityError("bad presence key", 422) from None
+        if not isinstance(presence_public, ec.EllipticCurvePublicKey) or presence_public.curve.name != "secp256r1":
             raise SecurityError("bad presence key", 422)
+        credential = self._browser_presence(body, nonce, str(device_id), presence_key) if kind == "browser" else None
         payload = pair_payload(str(device_id), device_key, presence_key, pin_seen)
         proof_in = self._proof_fields(body)
         first = not self.paired
+        if first and kind == "browser":
+            raise SecurityError("set Krewd up from the phone first; then add this browser", 409)
         if first:
             if principal is None or principal.kind not in ("setup", "local"):
                 raise SecurityError("the first phone needs the setup token", 401)
-            if body.get("passkey_registration"):
-                key = self._new_key({**body, "kind": "passkey"}, nonce, str(body.get("key_name") or "")[:60])
-            else:
-                key = self._new_key({**body, "kind": "u2f"}, nonce, str(body.get("key_name") or "")[:60])
-            # Checked against the new key before anything is saved; then the key's counter starts from this tap.
+            key = self._new_key({**body, "kind": "passkey"}, nonce, str(body.get("key_name") or "")[:60])
+            # Checked against the new key before anything is saved; then the key's counter starts from this signature.
             proof = self._owner_check("pair", nonce, payload, proof_in, advance=False, keys=[key])
             key["counter"] = proof["counter"]
             self._write_owner([key])
@@ -358,14 +330,34 @@ class Security:
             proof = self._owner_check("pair", nonce, payload, proof_in, advance=True)
         proof.update({"nonce": nonce, "pin_seen": pin_seen, **proof_in})
         await self.pool.execute(
-            """insert into devices (id, name, device_key, presence_key, proof, last_seen) values ($1, $2, $3, $4, $5, now())
+            """insert into devices (id, name, device_key, presence_key, proof, last_seen, kind, presence_credential)
+               values ($1, $2, $3, $4, $5, now(), $6, $7)
                on conflict (id) do update set name = $2, device_key = $3, presence_key = $4, proof = $5,
-               last_seen = now(), revoked_at = null""",
-            device_id, name, device_key, presence_key, proof,
+               last_seen = now(), revoked_at = null, kind = $6, presence_credential = $7""",
+            device_id, name, device_key, presence_key, proof, kind, credential,
         )
         if first:
             self._rotate_token()
         return {"device_id": str(device_id), **self._new_session(device_id)}
+
+    def _browser_presence(self, body: dict[str, Any], nonce: str, device_id: str, presence_key: bytes) -> dict[str, Any]:
+        """A browser's presence credential, made at pairing at the web app's origin: it must be the presence key sent."""
+        if not self.browsers_on:
+            raise SecurityError("browsers are not set up on this server (KREWD_WEB_ORIGINS)", 409)
+        reg = body.get("presence_registration")
+        if not isinstance(reg, dict):
+            raise SecurityError("missing the browser's presence credential", 422)
+        rp_id = self.settings.passkey_rp_id or ""
+        try:
+            r = passkeys.parse_registration(unb64(reg.get("client_data")), unb64(reg.get("attestation_object")),
+                                            presence_register_challenge(nonce, device_id), rp_id, self.settings.web_origins)
+        except passkeys.PasskeyError as e:
+            raise SecurityError(str(e)) from None
+        spki = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), r.public_key).public_bytes(
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+        if not hmac.compare_digest(spki, presence_key):
+            raise SecurityError("the presence key is not the credential that was made", 422)
+        return {"credential_id": passkeys.b64url(r.credential_id), "rp_id": rp_id}
 
     def _device_key(self, row: asyncpg.Record, keys: list[dict[str, Any]] | None = None) -> str:
         """The owner key whose signature over this phone's keys still checks out (raises if none)."""
@@ -426,8 +418,29 @@ class Security:
         nonce, _, sig = (header or "").partition(".")
         self._use_nonce(nonce, "presence")
         row = await self._device(principal.device_id)
-        if not verify_p256(bytes(row["presence_key"]), unb64(sig), presence_message(nonce, method, path, body)):
+        message = presence_message(nonce, method, path, body)
+        if row["kind"] == "browser":
+            self._browser_presence_check(row, sig, message)
+        elif not verify_p256(bytes(row["presence_key"]), unb64(sig), message):
             raise SecurityError("the fingerprint check did not match this request")
+
+    def _browser_presence_check(self, row: asyncpg.Record, sig: str, message: bytes) -> None:
+        """A browser's presence: its WebAuthn credential (Touch ID) signed SHA-256 of the presence message, at the web app."""
+        cred = row["presence_credential"] or {}
+        try:
+            p = json.loads(unb64(sig))
+        except ValueError:
+            raise SecurityError("bad presence answer", 422) from None
+        if not isinstance(p, dict) or not hmac.compare_digest(str(p.get("credential_id") or ""), str(cred.get("credential_id") or "-")):
+            raise SecurityError("that is not this browser's presence credential")
+        point = serialization.load_der_public_key(bytes(row["presence_key"])).public_bytes(
+            serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+        try:
+            passkeys.verify_assertion(point, unb64(p.get("client_data")), unb64(p.get("authenticator_data")),
+                                      unb64(p.get("signature")), hashlib.sha256(message).digest(), str(cred.get("rp_id") or ""),
+                                      self.settings.web_origins)
+        except passkeys.PasskeyError as e:
+            raise SecurityError(f"the Touch ID check did not match this request: {e}") from None
 
     # managing phones
 
@@ -439,7 +452,7 @@ class Security:
                 key = self._device_key(r)
             except SecurityError:
                 key = None
-            out.append({"id": str(r["id"]), "name": r["name"], "created_at": r["created_at"].isoformat(),
+            out.append({"id": str(r["id"]), "name": r["name"], "kind": r["kind"], "created_at": r["created_at"].isoformat(),
                         "last_seen": r["last_seen"].isoformat() if r["last_seen"] else None, "current": r["id"] == current,
                         "key": key})
         return out
@@ -462,15 +475,14 @@ class Security:
     # managing owner keys
 
     async def add_key(self, body: dict[str, Any], principal: Principal) -> dict[str, Any]:
-        """A new owner key (a phone passkey, or a security key when there is none), signed for by one already registered."""
+        """A new owner passkey (on a security key or the phone), signed for by one already registered."""
         if not self.paired:
             raise SecurityError("set Krewd up first", 409)
         nonce = str(body.get("nonce") or "")
         self._use_nonce(nonce, "add-key")
         key = self._new_key(body, nonce, str(body.get("name") or "")[:60])
         if principal.kind != "local":
-            reg = body.get("passkey_registration") if key["kind"] == "passkey" else None
-            blob = unb64(reg.get("attestation_object")) if isinstance(reg, dict) else unb64(body.get("registration"))
+            blob = unb64(body["passkey_registration"]["attestation_object"])
             self._owner_check("add-key", nonce, key_digest(blob), self._proof_fields(body), advance=True)
         self._write_owner([*self.keys, key])
         return next(k for k in self.public_keys() if k["id"] == key["id"])

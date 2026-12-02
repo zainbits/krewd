@@ -9,6 +9,7 @@ import time
 import hmac
 import logging
 import uuid
+import urllib.parse
 from datetime import datetime
 from contextlib import asynccontextmanager, suppress
 from typing import Any, Literal
@@ -22,6 +23,7 @@ from .secrets_store import SecretRequest, Secrets, origin as url_origin, parse_f
 from .security import Principal, Security, SecurityError
 from . import files as shared_files
 from .attachments import TooLarge
+from .downloads import Downloads, TooMany, clean_name
 from .browser import BrowserUnavailable, TabGone
 from .browsers import MAIN, BrowserError, Fleet, valid_name
 from .hub import Conflict, Hub, NotFound, TabTaken
@@ -33,6 +35,12 @@ from .voice import ENROLL_MAX_BYTES, LIVE_MAX_BYTES, VoiceError
 
 LONG_POLL_MAX_SECONDS = 30
 log = logging.getLogger("krewd.api")
+
+
+class DownloadAsk(BaseModel):
+    """A file the app could GET (`/api/files?path=…`, `/api/attachments/…`, `/api/tool-images/…`), to save as `name`."""
+    path: str = Field(min_length=1, max_length=4400)
+    name: str | None = Field(default=None, max_length=255)
 
 
 class TabRef(BaseModel):
@@ -530,7 +538,7 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
         if body.key and security.paired:
             await require_presence(request, request.state.principal)
 
-    # security: the owner's security key, phones and sessions
+    # security: the owner's passkeys, phones and browsers, and sessions
 
     def krewd_tls(request: Request) -> bool:
         return bool(request.scope.get("krewd_tls"))
@@ -546,12 +554,12 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
 
     @app.post("/api/security/nonce")
     async def security_nonce(request: Request) -> dict[str, Any]:
-        """A one-time value to sign (no login: it is useless without the phone's or the security key's key)."""
+        """A one-time value to sign (no login: it is useless without the device's or an owner passkey's key)."""
         return security.nonce(str((await json_body(request)).get("purpose", "")))
 
     @app.post("/api/security/pair", status_code=201)
     async def security_pair(request: Request, authorization: str = Header(default="")) -> dict[str, Any]:
-        """Add a phone. The first comes with the setup token; later ones with a tap of the owner's security key."""
+        """Add a phone. The first comes with the setup token; later ones with an owner passkey."""
         principal = None
         if authorization:
             try:
@@ -577,7 +585,7 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
 
     @app.post("/api/security/keys", status_code=201, dependencies=auth)
     async def security_add_key(request: Request) -> dict[str, Any]:
-        """A new owner key (phone passkey or security key), signed for by an owner key already registered."""
+        """A new owner passkey (on a security key or the phone), signed for by an owner key already registered."""
         if not verified_channel(request):
             raise HTTPException(403, "Owner keys are only added over HTTPS")
         return await security.add_key(await json_body(request), request.state.principal)
@@ -701,7 +709,7 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
         if not verified_channel(request):
             raise HTTPException(403, "Secrets only go over HTTPS")
         if principal.kind != "device":
-            raise HTTPException(403, "Secrets need a phone set up with the security key (Settings > Security)")
+            raise HTTPException(403, "Secrets need a paired phone or browser (Settings > Security)")
         await security.check_presence(principal, request.headers.get("x-krewd-presence", ""), request.method,
                                       request.url.path, await request.body())
         req = secrets_.get(request_id)
@@ -838,6 +846,11 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
             notes=[n.model_dump() for n in body.notes], meta={"voice": True} if body.voice else None,
         )
         return {"ok": True, "message": message}
+
+    @app.post("/api/sessions/{session_id}/messages/{message_id}/withdraw", dependencies=auth)
+    async def withdraw_message(session_id: uuid.UUID, message_id: uuid.UUID) -> dict[str, Any]:
+        """Take back a queued message of the owner's before it runs (409 once it has been sent or stopped)."""
+        return await hub.withdraw(session_id, message_id)
 
     # voice input (voice.py): the phone sends 16 kHz mono 16-bit PCM about every 250 ms, numbered per voice session
 
@@ -1041,6 +1054,52 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
             raise HTTPException(404, "no such shared file")
         info = shared_files.describe(real)
         return FileResponse(real, media_type=info["mime"], filename=info["name"])
+
+    downloads = Downloads()
+
+    def download_target(api_path: str) -> tuple[Any, str, str]:
+        """The file behind one of the app's file URLs: (path, name, mime); 404 when it is not one or not there."""
+        url = urllib.parse.urlsplit(api_path)
+        if url.scheme or url.netloc:
+            raise HTTPException(404, "no such file")
+        if url.path == "/api/files":
+            wanted = urllib.parse.parse_qs(url.query).get("path", [""])[0]
+            real = shared_files.resolve(wanted, hub.settings.shared) if wanted else None
+            if real is not None:
+                info = shared_files.describe(real)
+                return real, info["name"], info["mime"]
+        elif url.path.startswith("/api/attachments/"):
+            found = hub.attachments.path(urllib.parse.unquote(url.path.removeprefix("/api/attachments/")))
+            if found is not None:
+                return found, found.name, mimetypes.guess_type(found.name)[0] or "application/octet-stream"
+        elif url.path.startswith("/api/tool-images/"):
+            name = urllib.parse.unquote(url.path.removeprefix("/api/tool-images/"))
+            found = hub.tool_images.path(name)
+            if found is not None:
+                return found, found.name, hub.tool_images.mime(name)
+        raise HTTPException(404, "no such file")
+
+    @app.post("/api/downloads", dependencies=auth)
+    async def download_ticket(body: DownloadAsk) -> dict[str, Any]:
+        """A one-time ticket for the browser's download manager (downloads.py): post it to /api/downloads/fetch."""
+        real, name, mime = download_target(body.path)
+        try:
+            return {"ticket": downloads.issue(real, clean_name(body.name) or name, mime)}
+        except TooMany as e:
+            raise HTTPException(429, str(e)) from None
+
+    @app.post("/api/downloads/fetch")
+    async def download_fetch(request: Request) -> Response:
+        """The file for a ticket, as a download (a form post from the web app; the ticket is the only credential).
+        A used, unknown or expired ticket answers 204, so the page the form was posted from stays as it is."""
+        if int(request.headers.get("content-length") or 0) > 1024:
+            return Response(status_code=204)
+        form = urllib.parse.parse_qs((await request.body())[:1024].decode("ascii", "ignore"))
+        ticket = downloads.redeem(form.get("ticket", [""])[0])
+        if ticket is None:
+            return Response(status_code=204)
+        return FileResponse(ticket.path, media_type=ticket.mime, filename=ticket.name, content_disposition_type="attachment",
+                            headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
     @app.get("/api/attachments/{name}", dependencies=auth)
     async def attachment(name: str) -> FileResponse:
@@ -1363,4 +1422,40 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
         except (LocationInvalid, LookupError) as exc:
             raise location_errors(exc) from None
 
+    # The web app (web/, built to web/dist): public files with no secrets in them; everything it shows comes from the
+    # API above with a browser session. Registered last, so every API route and /.well-known win.
+    web_root = hub.settings.web_dir.resolve()
+
+    @app.get("/{path:path}", include_in_schema=False)
+    async def web_app(path: str) -> FileResponse:
+        if path == "api" or path.startswith(("api/", ".well-known/")):
+            raise HTTPException(404, "Not Found")
+        index = web_root / "index.html"
+        if not index.is_file():
+            raise HTTPException(404, "The web app is not built here: ./master.sh web")
+        if path:
+            target = (web_root / path).resolve()
+            if target.is_file() and target.is_relative_to(web_root) and target != index:
+                cache = "public, max-age=31536000, immutable" if path.startswith("assets/") else "no-cache"
+                return FileResponse(target, headers={**WEB_HEADERS, "Cache-Control": cache})
+            if "." in path.rsplit("/", 1)[-1]:
+                raise HTTPException(404, "Not Found")  # a missing file, not one of the app's own pages
+        return FileResponse(index, media_type="text/html", headers={**WEB_HEADERS, "Cache-Control": "no-cache"})
+
     return app
+
+
+# The web app's pages: only its own scripts run (no inline or third-party script, no eval), nothing can frame it, and
+# it talks only to this server. Inline styles stay allowed for the code colours and the diagrams' own SVG styles.
+WEB_HEADERS = {
+    "Content-Security-Policy": (
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; "
+        "font-src 'self'; connect-src 'self'; media-src 'self' blob:; worker-src 'self' blob:; frame-src blob:; "
+        "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+    ),
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY",
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Permissions-Policy": "camera=(self), geolocation=(), microphone=(self), payment=(), usb=()",
+}

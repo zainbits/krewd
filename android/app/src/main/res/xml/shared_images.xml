@@ -5,4 +5,6 @@
     <cache-path name="previews" path="previews/" />
     <!-- The app's copies of files picked for unsent messages (OutboxStore), for their previews. -->
     <files-path name="outgoing" path="outgoing/" />
+    <!-- Photos just taken with the camera from the composer's + menu, before they are copied into the outbox. -->
+    <cache-path name="camera" path="camera/" />
 </paths>

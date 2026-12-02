@@ -259,6 +259,7 @@ async def test_voice_messages_carry_the_rules_once_per_agent_session(hub, voice,
     user = await wait_for(hub, sid, "user", lambda p: p["message_id"] == first["id"])
     assert user["meta"] == {"voice": True}
     await hub.send(sid, "Others: It was in March.", meta={"voice": True})
+    await until(lambda: _turns(hub, sid, 3))  # its own turn (sent together, queued messages would share one)
     await hub.send(sid, "typed, no voice")
     await until(lambda: _turns(hub, sid, 4))
     text = assistant_text(await hub.events(0, sid))

@@ -9,11 +9,9 @@
     <!-- Read once, when the owner taps "Use this phone's location" for the agents' browser; never in the background. -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
-    <!-- The owner's security key over USB-C or NFC, and the fingerprint (or screen lock) for sensitive requests. -->
-    <uses-permission android:name="android.permission.NFC" />
+    <!-- The fingerprint (or screen lock) for sensitive requests. Security keys are reached by Android's Credential
+         Manager itself, so the app needs no NFC or USB access. -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
-    <uses-feature android:name="android.hardware.nfc" android:required="false" />
-    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Asked the first time Calendar is tapped on a Needs you card: Krewd finds the events it opened the calendar
          for (their notes carry "From Krewd · card ...") to mark the card. It never writes to a calendar. -->

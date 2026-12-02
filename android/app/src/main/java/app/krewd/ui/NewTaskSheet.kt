@@ -145,6 +145,8 @@ fun NewTaskSheet(
     }
     val files = state.draft(draftKey)
     val pickFiles = rememberFilePicker { viewModel.attach(draftKey, it) }
+    val camera = rememberCamera { viewModel.attach(draftKey, listOf(it)) }
+    var addOpen by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
     val canSend = online && !sending && (text.isNotBlank() || files.any { it.uploadId != null }) && files.none { it.uploading } &&
         (proposal == null || proposal.pending)
@@ -380,8 +382,27 @@ fun NewTaskSheet(
             Row(Modifier.fillMaxWidth().padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 18.dp), verticalAlignment = Alignment.CenterVertically) {
                 // A proposal is sent as text; files go with an ordinary message instead.
                 if (proposal == null) {
-                    FilledTonalIconButton(onClick = pickFiles, enabled = online, modifier = Modifier.size(48.dp)) {
-                        Icon(painterResource(R.drawable.ic_attach_24), contentDescription = "Attach files")
+                    // The + menu, as in a chat's composer: Camera or Attach files.
+                    Box {
+                        FilledTonalIconButton(onClick = { addOpen = true }, enabled = online, modifier = Modifier.size(48.dp)) {
+                            Icon(painterResource(R.drawable.ic_ph_plus_24), contentDescription = "Add a photo or files")
+                        }
+                        androidx.compose.material3.DropdownMenu(
+                            expanded = addOpen,
+                            onDismissRequest = { addOpen = false },
+                            shape = RoundedCornerShape(18.dp),
+                        ) {
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { Text("Camera") },
+                                leadingIcon = { Icon(painterResource(R.drawable.ic_ph_camera_24), contentDescription = null, modifier = Modifier.size(22.dp)) },
+                                onClick = { addOpen = false; camera() },
+                            )
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { Text("Attach files") },
+                                leadingIcon = { Icon(painterResource(R.drawable.ic_attach_24), contentDescription = null, modifier = Modifier.size(22.dp)) },
+                                onClick = { addOpen = false; pickFiles() },
+                            )
+                        }
                     }
                 } else if (proposal.pending) {
                     TextButton(onClick = { viewModel.dismissProposal(proposal); close() }) { Text("Dismiss") }

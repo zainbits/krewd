@@ -104,6 +104,11 @@ class Settings:
     # the app) and the SHA-256 of the app's signing certificate(s). No rp id: passkeys are off.
     passkey_rp_id: str | None = None
     passkey_certs: tuple[str, ...] = ()
+    # The web app (web/, built to web/dist and served at /): the HTTPS origins it is opened at, such as
+    # https://krewd.home.example.com (each a name under passkey_rp_id). Their passkeys and browsers are accepted;
+    # none: browsers cannot pair.
+    web_origins: tuple[str, ...] = ()
+    web_dir: Path = Path(__file__).resolve().parents[2] / "web" / "dist"
     # Where the agents keep their session transcripts (storage report and cleanup). None: their defaults.
     claude_dir: Path | None = None
     codex_dir: Path | None = None
@@ -231,9 +236,25 @@ def load_settings() -> Settings:
         passkey_rp_id=os.environ.get("KREWD_PASSKEY_RP_ID", "").strip().lower() or None,
         passkey_certs=tuple(c.strip().replace(":", "").lower() for c in os.environ.get("KREWD_PASSKEY_CERTS", "").split(",")
                             if c.strip()),
+        web_origins=web_origins(os.environ.get("KREWD_WEB_ORIGINS", "")),
+        **({"web_dir": Path(os.path.expanduser(os.environ["KREWD_WEB_DIR"]))} if os.environ.get("KREWD_WEB_DIR") else {}),
         voice=load_voice_settings(Path(os.path.expanduser(os.environ.get("KREWD_DATA_DIR", "~/.krewd")))),
         claude_settings=claude_settings_path(),
     )
+
+
+def web_origins(text: str) -> tuple[str, ...]:
+    """KREWD_WEB_ORIGINS: comma-separated https://host[:port] origins, lowercased, without a path."""
+    out = []
+    for item in text.split(","):
+        item = item.strip().lower().rstrip("/")
+        if not item:
+            continue
+        # http only for localhost, which browsers treat as secure (development and tests).
+        if not re.fullmatch(r"https://[a-z0-9.-]+(:[0-9]{1,5})?|http://localhost(:[0-9]{1,5})?", item):
+            raise ValueError(f"KREWD_WEB_ORIGINS: {item!r} is not an https://host origin")
+        out.append(item)
+    return tuple(out)
 
 
 def claude_settings_path() -> Path | None:

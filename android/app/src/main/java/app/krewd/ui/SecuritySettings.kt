@@ -23,14 +23,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import app.krewd.Connection
 import app.krewd.KrewdViewModel
-import app.krewd.OwnerMethod
 import app.krewd.UiState
 import app.krewd.data.Device
 import app.krewd.data.OwnerKey
 
 /**
- * Settings > Security: set this phone up with an owner key (the FIDO security key or a phone passkey), see or
- * remove the owner's phones, and add or remove owner keys.
+ * Settings > Security: set this phone up with an owner passkey (on the security key or kept by the phone's password
+ * manager), see or remove the owner's phones and browsers, and add or remove owner keys.
  */
 @Composable
 fun SecurityCard(state: UiState, viewModel: KrewdViewModel) {
@@ -41,21 +40,10 @@ fun SecurityCard(state: UiState, viewModel: KrewdViewModel) {
     var error by remember { mutableStateOf<String?>(null) }
     var removing by remember { mutableStateOf<Device?>(null) }
     var removingKey by remember { mutableStateOf<OwnerKey?>(null) }
-    var choose by remember { mutableStateOf<((OwnerMethod) -> Unit)?>(null) }
     LaunchedEffect(online, settings.paired) { if (online && settings.paired) viewModel.loadSecurity() }
 
     val keys = state.ownerKeys.orEmpty()
-    val hasSecurityKey = keys.any { !it.passkey }
-    val hasPasskey = keys.any { it.passkey } && state.passkeyRpId != null
-    /** Runs [action] with the owner key to confirm with: asks only when both kinds are registered. */
-    fun confirmWith(action: (OwnerMethod) -> Unit) {
-        error = null
-        when {
-            hasSecurityKey && hasPasskey -> choose = action
-            hasPasskey -> action(OwnerMethod.PASSKEY)
-            else -> action(OwnerMethod.SECURITY_KEY)
-        }
-    }
+
 
     state.securityStep?.let { step ->
         AlertDialog(
@@ -66,15 +54,6 @@ fun SecurityCard(state: UiState, viewModel: KrewdViewModel) {
             dismissButton = { TextButton(onClick = { viewModel.cancelKeyStep() }) { Text("Cancel") } },
         )
     }
-    choose?.let { action ->
-        AlertDialog(
-            onDismissRequest = { choose = null },
-            title = { Text("Confirm with") },
-            text = { Text("Use your security key or your phone passkey.") },
-            confirmButton = { TextButton(onClick = { choose = null; action(OwnerMethod.PASSKEY) }) { Text("Passkey") } },
-            dismissButton = { TextButton(onClick = { choose = null; action(OwnerMethod.SECURITY_KEY) }) { Text("Security key") } },
-        )
-    }
     removing?.let { device ->
         AlertDialog(
             onDismissRequest = { removing = null },
@@ -83,7 +62,8 @@ fun SecurityCard(state: UiState, viewModel: KrewdViewModel) {
             confirmButton = {
                 TextButton(onClick = {
                     removing = null
-                    confirmWith { m -> viewModel.removeDevice(device, m) { error = it } }
+                    error = null
+                    viewModel.removeDevice(device) { error = it }
                 }) { Text("Remove") }
             },
             dismissButton = { TextButton(onClick = { removing = null }) { Text("Cancel") } },
@@ -96,8 +76,8 @@ fun SecurityCard(state: UiState, viewModel: KrewdViewModel) {
             title = { Text("Remove ${key.name}?") },
             text = {
                 Text(
-                    (if (key.passkey) "Krewd stops accepting this passkey. Delete it from your password manager too if you like. "
-                     else "Krewd stops accepting this security key. ") +
+                    (if (key.onSecurityKey) "Krewd stops accepting this passkey on your security key. "
+                     else "Krewd stops accepting this passkey. Delete it from your password manager too if you like. ") +
                         (if (phones.isEmpty()) "No phone was added with it."
                          else "Phones added with it are removed too: " + phones.joinToString { it.name + if (it.current) " (this phone)" else "" } + ".")
                 )
@@ -105,7 +85,8 @@ fun SecurityCard(state: UiState, viewModel: KrewdViewModel) {
             confirmButton = {
                 TextButton(onClick = {
                     removingKey = null
-                    confirmWith { m -> viewModel.removeOwnerKey(key, m) { error = it } }
+                    error = null
+                    viewModel.removeOwnerKey(key) { error = it }
                 }) { Text("Remove") }
             },
             dismissButton = { TextButton(onClick = { removingKey = null }) { Text("Cancel") } },
@@ -115,14 +96,15 @@ fun SecurityCard(state: UiState, viewModel: KrewdViewModel) {
     SectionCard {
         Text("Security", style = MaterialTheme.typography.titleMedium)
         if (!settings.paired) {
+            val firstSetup = settings.token.isNotBlank()
             Text(
-                if (settings.token.isNotBlank())
-                    "Set this phone up with an owner key: your FIDO security key, or a passkey kept by this phone's password manager. " +
-                        "Krewd then trusts only your phones: this phone proves itself with its own key, your fingerprint confirms sign-ins " +
-                        "and gateway keys, and adding a phone needs an owner key. The setup token stops working."
+                if (firstSetup)
+                    "Set Krewd up with an owner passkey: on your security key (YubiKey: its PIN and a touch; it never leaves the key), " +
+                        "or kept by this phone's password manager. Krewd then trusts only your phones and browsers: this phone proves itself " +
+                        "with its own key, your fingerprint confirms sign-ins and gateway keys, and adding a phone needs an owner key. The setup token stops working."
                 else
-                    "Set this phone up with an owner key: plug your security key into the USB-C port (or hold it to the back), or use your Krewd passkey " +
-                        "(synced to this phone through your password manager).",
+                    "Set this phone up with your Krewd passkey: plug your security key into the USB-C port or hold it to the back (then its PIN and a touch), " +
+                        "or use the passkey synced to this phone by your password manager.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -130,23 +112,31 @@ fun SecurityCard(state: UiState, viewModel: KrewdViewModel) {
                 value = name, onValueChange = { name = it }, label = { Text("This phone's name") }, singleLine = true,
                 modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
             )
-            Button(
-                onClick = { error = null; viewModel.pairPhone(name, OwnerMethod.SECURITY_KEY) { error = it } },
-                enabled = settings.addresses.isNotEmpty() && !busy,
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("Set up with security key") }
-            OutlinedButton(
-                onClick = { error = null; viewModel.pairPhone(name, OwnerMethod.PASSKEY) { error = it } },
-                enabled = settings.addresses.isNotEmpty() && !busy,
-                modifier = Modifier.fillMaxWidth(),
-            ) { Text("Set up with passkey") }
+            if (firstSetup) {
+                Button(
+                    onClick = { error = null; viewModel.pairPhone(name, onSecurityKey = true) { error = it } },
+                    enabled = settings.addresses.isNotEmpty() && !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Set up with security key") }
+                OutlinedButton(
+                    onClick = { error = null; viewModel.pairPhone(name) { error = it } },
+                    enabled = settings.addresses.isNotEmpty() && !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Set up with phone passkey") }
+            } else {
+                Button(
+                    onClick = { error = null; viewModel.pairPhone(name) { error = it } },
+                    enabled = settings.addresses.isNotEmpty() && !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Set up with passkey") }
+            }
         } else {
             Text(
-                "This phone signs in with its own key. Sign-ins and gateway keys need your fingerprint; adding or removing a phone or an owner key needs an owner key.",
+                "This phone signs in with its own key. Sign-ins and gateway keys need your fingerprint; adding or removing a phone, a browser or an owner key needs an owner passkey.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Text("Phones", style = MaterialTheme.typography.titleSmall)
+            Text("Phones and browsers", style = MaterialTheme.typography.titleSmall)
             state.devices?.forEach { device ->
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -164,24 +154,22 @@ fun SecurityCard(state: UiState, viewModel: KrewdViewModel) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(key.name, style = MaterialTheme.typography.bodyLarge)
-                        Text(if (key.passkey) "Phone passkey" else "FIDO security key",
+                        Text(key.label,
                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     TextButton(onClick = { removingKey = key }, enabled = online && !busy && keys.size > 1) { Text("Remove") }
                 }
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (state.passkeyRpId != null) {
+            if (state.passkeyRpId != null) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
-                        onClick = { confirmWith { m -> viewModel.addOwnerKey("passkey", m) { error = it } } },
+                        onClick = { error = null; viewModel.addOwnerKey("security-key") { error = it } },
                         enabled = online && !busy && keys.isNotEmpty(), modifier = Modifier.weight(1f),
-                    ) { Text("Add passkey") }
-                }
-                if (!hasSecurityKey && keys.isNotEmpty()) {
-                    OutlinedButton(
-                        onClick = { error = null; viewModel.addOwnerKey("u2f", OwnerMethod.PASSKEY) { error = it } },
-                        enabled = online && !busy, modifier = Modifier.weight(1f),
                     ) { Text("Add security key") }
+                    OutlinedButton(
+                        onClick = { error = null; viewModel.addOwnerKey("passkey") { error = it } },
+                        enabled = online && !busy && keys.isNotEmpty(), modifier = Modifier.weight(1f),
+                    ) { Text("Add phone passkey") }
                 }
             }
             if (state.ownerKeys != null && state.passkeyRpId == null) {
@@ -189,7 +177,7 @@ fun SecurityCard(state: UiState, viewModel: KrewdViewModel) {
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Text(
-                "New phone: install Krewd, open the code from ./master.sh token on it (or enter the address), then use your security key or passkey. " +
+                "New phone: install Krewd, open the code from ./master.sh token on it (or enter the address), then use your passkey (security key or phone). " +
                     "Lost every owner key: ./master.sh security reset on the server.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

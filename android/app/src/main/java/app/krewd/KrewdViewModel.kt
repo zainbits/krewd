@@ -37,7 +37,6 @@ import app.krewd.data.Presence
 import app.krewd.data.PresenceCancelled
 import app.krewd.data.SecretAsk
 import app.krewd.data.Tls
-import app.krewd.data.U2f
 import app.krewd.data.objects
 import app.krewd.data.optStringOrNull
 import app.krewd.data.ChatRef
@@ -90,6 +89,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import androidx.compose.ui.graphics.toArgb
 
 sealed interface Connection {
     data object NotSetUp : Connection
@@ -1084,6 +1084,15 @@ class KrewdViewModel(private val app: Application) {
         client.switchEngine(id, engine)
         val name = _state.value.engine(engine)?.name ?: engine
         _state.update { it.copy(message = "Moving to $name after the current turn") }
+    }
+
+    /** Takes back a queued message before it runs; with [edit] its text goes back into the composer. */
+    fun withdraw(sessionId: String, item: UserItem, edit: Boolean) = act { client ->
+        val id = item.messageId ?: return@act
+        client.withdraw(sessionId, id)
+        if (edit) scope.launch(Dispatchers.Main) {
+            addHeard(sessionId) { old -> if (old.isBlank()) item.text else item.text + "\n\n" + old }
+        }
     }
 
     fun compact(id: String) = act { client ->
@@ -2546,12 +2555,9 @@ class KrewdViewModel(private val app: Application) {
         return "$nonce.${b64(sig)}"
     }
 
-    /** What the security key screen says: plug in or hold the key, then touch it. */
-    private val keyStep = U2f.Step { text -> _state.update { it.copy(securityStep = text) } }
-
     private var keyJob: Job? = null
 
-    /** Stops waiting for the security key (the owner tapped Cancel). */
+    /** Stops waiting for the owner key (the owner tapped Cancel). */
     fun cancelKeyStep() {
         keyJob?.cancel()
         _state.update { it.copy(securityStep = null) }
@@ -2565,29 +2571,24 @@ class KrewdViewModel(private val app: Application) {
     }
 
     /**
-     * An owner key's signature over what the server expects for [purpose] (the same 32 bytes for both kinds of key):
-     * the request fields, `assertion` (security key) or `passkey`. [n] is the nonce answer, which lists the keys.
+     * What an owner passkey signs for [purpose] (the server's challenge_param). The "krewd-u2f-v1" label is from the
+     * first version, when owner keys were U2F; every paired device's proof is over it, so it stays.
      */
-    private suspend fun ownerSign(front: android.app.Activity, n: JSONObject, purpose: String, payload: String, method: OwnerMethod,
-                                  allowPasskeys: List<String>? = null): JSONObject {
-        val nonce = n.getString("nonce")
-        val challenge = sha256("krewd-u2f-v1\n$purpose\n$nonce\n$payload".toByteArray())
-        val keys = n.optJSONArray("keys").objects().map(OwnerKey::from)
-        return when (method) {
-            OwnerMethod.PASSKEY -> {
-                val rp = n.optStringOrNull("passkey_rp_id") ?: throw java.io.IOException("Passkeys are not set up on the Krewd server")
-                val allow = allowPasskeys ?: keys.filter { it.passkey }.mapNotNull { it.credentialId }
-                if (allow.isEmpty()) throw java.io.IOException("No phone passkey is registered with Krewd yet")
-                _state.update { it.copy(securityStep = "Confirm with your passkey") }
-                JSONObject().put("passkey", Passkeys.sign(front, rp, challenge, allow))
-            }
-            OwnerMethod.SECURITY_KEY -> {
-                val handle = keys.firstOrNull { !it.passkey }?.keyHandle ?: n.optStringOrNull("key_handle")
-                    ?: throw java.io.IOException("No security key is registered with Krewd")
-                val tap = U2f.tap(front, unb64(n.getString("app_param")), challenge, keyHandle = unb64(handle), step = keyStep)
-                JSONObject().put("assertion", b64(tap.assertion))
-            }
-        }
+    private fun ownerChallenge(purpose: String, nonce: String, payload: String): ByteArray =
+        sha256("krewd-u2f-v1\n$purpose\n$nonce\n$payload".toByteArray())
+
+    /**
+     * An owner passkey's signature over what the server expects for [purpose], as the request's `passkey` field.
+     * [n] is the nonce answer, which lists the keys; Android offers the phone's passkey and the security key.
+     */
+    private suspend fun ownerSign(front: android.app.Activity, n: JSONObject, purpose: String, payload: String,
+                                  allowPasskeys: List<Pair<String, List<String>>>? = null): JSONObject {
+        val rp = n.optStringOrNull("passkey_rp_id") ?: throw java.io.IOException("Passkeys are not set up on the Krewd server")
+        val allow = allowPasskeys ?: n.optJSONArray("keys").objects().map(OwnerKey::from)
+            .mapNotNull { k -> k.credentialId?.let { it to k.transports } }
+        if (allow.isEmpty()) throw java.io.IOException("No passkey is registered with Krewd yet")
+        _state.update { it.copy(securityStep = "Confirm with your passkey (security key: plug it in or hold it to the back, enter its PIN, touch it)") }
+        return JSONObject().put("passkey", Passkeys.sign(front, rp, ownerChallenge(purpose, n.getString("nonce"), payload), allow))
     }
 
     private fun JSONObject.merge(other: JSONObject): JSONObject = apply { other.keys().forEach { put(it, other.get(it)) } }
@@ -2617,10 +2618,11 @@ class KrewdViewModel(private val app: Application) {
     }
 
     /**
-     * Pairs this phone with a tap of the owner's security key. The first phone (setup token) registers the key in
-     * the same tap; later phones need only the key. Afterwards the token is gone from this phone.
+     * Pairs this phone with an owner key. The first phone (setup token) makes the owner's first passkey, on this
+     * phone or with [onSecurityKey] on the security key, and signs with it; later phones need only a registered
+     * key. Afterwards the token is gone from this phone.
      */
-    fun pairPhone(name: String, method: OwnerMethod, done: (String?) -> Unit) {
+    fun pairPhone(name: String, onSecurityKey: Boolean = false, done: (String?) -> Unit) {
         val front = activity?.get() ?: return done("Open Krewd first")
         keyJob = scope.launch {
             val error = try {
@@ -2639,25 +2641,21 @@ class KrewdViewModel(private val app: Application) {
                 val pinSeen = client.pinSeen()
                 val (deviceKey, presenceKey) = keys
                 val payload = "$deviceId|${b64(sha256(deviceKey))}|${b64(sha256(presenceKey))}|$pinSeen"
-                val challenge = sha256("krewd-u2f-v1\npair\n$nonce\n$payload".toByteArray())
-                val register = sha256("krewd-u2f-v1\nregister\n$nonce\n".toByteArray())
+                val register = ownerChallenge("register", nonce, "")
                 val body = JSONObject().put("nonce", nonce).put("device_id", deviceId).put("name", name.ifBlank { android.os.Build.MODEL })
                     .put("pin_seen", pinSeen).put("device_key", b64(deviceKey)).put("presence_key", b64(presenceKey))
                     .put("device_sig", b64(Keys.signWithDevice("krewd-device-v1\npair\n$nonce\n$pinSeen".toByteArray())))
                 when {
-                    first && method == OwnerMethod.PASSKEY -> {
+                    first -> {
                         // Set up with a passkey: make it, then sign this phone's keys with it (two fingerprint prompts).
                         val rp = n.optStringOrNull("passkey_rp_id") ?: throw java.io.IOException("Passkeys are not set up on the Krewd server")
-                        _state.update { it.copy(securityStep = "Save a passkey for Krewd") }
-                        val reg = Passkeys.create(front, rp, register, emptyList())
-                        body.put("passkey_registration", reg).put("key_name", "Passkey (${android.os.Build.MODEL})")
-                        body.merge(ownerSign(front, n, "pair", payload, method, allowPasskeys = listOf(reg.getString("credential_id"))))
+                        _state.update { it.copy(securityStep = if (onSecurityKey) "Register your security key: plug it in or hold it to the back, enter its PIN, touch it" else "Save a passkey for Krewd") }
+                        val reg = Passkeys.create(front, rp, register, emptyList(), securityKey = onSecurityKey)
+                        body.put("passkey_registration", reg).put("key_name", if (onSecurityKey) "Security key passkey" else "Passkey (${android.os.Build.MODEL})")
+                        val transports = reg.optJSONArray("transports").let { a -> (0 until (a?.length() ?: 0)).map { a!!.getString(it) } }
+                        body.merge(ownerSign(front, n, "pair", payload, allowPasskeys = listOf(reg.getString("credential_id") to transports)))
                     }
-                    first -> {
-                        val tap = U2f.tap(front, unb64(n.getString("app_param")), challenge, registerChallenge = register, step = keyStep)
-                        body.put("assertion", b64(tap.assertion)).put("registration", b64(tap.registration!!))
-                    }
-                    else -> body.merge(ownerSign(front, n, "pair", payload, method))
+                    else -> body.merge(ownerSign(front, n, "pair", payload))
                 }
                 _state.update { it.copy(securityStep = "Checking with Krewd…") }
                 val result = withContext(Dispatchers.IO) { client.pair(body, withToken = first) }
@@ -2666,7 +2664,7 @@ class KrewdViewModel(private val app: Application) {
                 val paired = settings.copy(token = "", deviceId = result.getString("device_id"), pin = pin)
                 prefs.save(paired)
                 creds = Credentials.of(paired).also { it.session = result.optStringOrNull("session") }
-                _state.update { it.copy(settings = prefs.load(), message = if (method == OwnerMethod.PASSKEY) "This phone is set up with your passkey" else "This phone is set up with your security key") }
+                _state.update { it.copy(settings = prefs.load(), message = "This phone is set up with your passkey") }
                 connect()
                 null
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -2680,14 +2678,14 @@ class KrewdViewModel(private val app: Application) {
         }
     }
 
-    /** Removes a phone from Krewd, with a tap of the owner's security key. */
-    fun removeDevice(device: Device, method: OwnerMethod, done: (String?) -> Unit) {
+    /** Removes a phone or browser from Krewd, confirmed with an owner passkey. */
+    fun removeDevice(device: Device, done: (String?) -> Unit) {
         val front = activity?.get() ?: return done("Open Krewd first")
         val client = api ?: return done("Not connected to Krewd")
         keyJob = scope.launch {
             val error = try {
                 val n = withContext(Dispatchers.IO) { client.nonce("revoke") }
-                val body = JSONObject().put("nonce", n.getString("nonce")).merge(ownerSign(front, n, "revoke", device.id, method))
+                val body = JSONObject().put("nonce", n.getString("nonce")).merge(ownerSign(front, n, "revoke", device.id))
                 withContext(Dispatchers.IO) { client.revokeDevice(device.id, body) }
                 if (device.current) forgetThisPhone() else loadSecurity()
                 null
@@ -2711,10 +2709,10 @@ class KrewdViewModel(private val app: Application) {
     }
 
     /**
-     * Adds an owner key: a passkey made on this phone ([kind] "passkey") or a security key ("u2f", when there is
-     * none), confirmed with a key already registered ([confirm]).
+     * Adds an owner key, a passkey: made on this phone ([kind] "passkey") or on the security key ("security-key"),
+     * confirmed with a key already registered.
      */
-    fun addOwnerKey(kind: String, confirm: OwnerMethod, done: (String?) -> Unit) {
+    fun addOwnerKey(kind: String, done: (String?) -> Unit) {
         val front = activity?.get() ?: return done("Open Krewd first")
         val client = api ?: return done("Not connected to Krewd")
         keyJob = scope.launch {
@@ -2722,27 +2720,20 @@ class KrewdViewModel(private val app: Application) {
                 _state.update { it.copy(securityStep = "Getting ready…") }
                 val n = withContext(Dispatchers.IO) { client.nonce("add-key") }
                 val nonce = n.getString("nonce")
-                val register = sha256("krewd-u2f-v1\nregister\n$nonce\n".toByteArray())
-                val body = JSONObject().put("nonce", nonce).put("kind", kind)
-                val blob: ByteArray
-                if (kind == "passkey") {
-                    val rp = n.optStringOrNull("passkey_rp_id") ?: throw java.io.IOException("Passkeys are not set up on the Krewd server")
-                    val existing = n.optJSONArray("keys").objects().map(OwnerKey::from).mapNotNull { it.credentialId }
-                    _state.update { it.copy(securityStep = "Save a passkey for Krewd") }
-                    val reg = Passkeys.create(front, rp, register, existing)
-                    body.put("passkey_registration", reg).put("name", "Passkey (${android.os.Build.MODEL})")
-                    blob = unb64(reg.getString("attestation_object"))
-                } else {
-                    _state.update { it.copy(securityStep = "Now the new security key") }
-                    val tap = U2f.tap(front, unb64(n.getString("app_param")), register, registerChallenge = register, step = keyStep)
-                    blob = tap.registration!!
-                    body.put("registration", b64(blob)).put("name", "Security key")
-                }
+                val register = ownerChallenge("register", nonce, "")
+                val body = JSONObject().put("nonce", nonce).put("kind", "passkey")
+                val onKey = kind == "security-key"
+                val rp = n.optStringOrNull("passkey_rp_id") ?: throw java.io.IOException("Passkeys are not set up on the Krewd server")
+                val existing = n.optJSONArray("keys").objects().map(OwnerKey::from).mapNotNull { it.credentialId }
+                _state.update { it.copy(securityStep = if (onKey) "Register your security key: plug it in or hold it to the back, enter its PIN, touch it" else "Save a passkey for Krewd") }
+                val reg = Passkeys.create(front, rp, register, existing, securityKey = onKey)
+                body.put("passkey_registration", reg).put("name", if (onKey) "Security key passkey" else "Passkey (${android.os.Build.MODEL})")
+                val blob = unb64(reg.getString("attestation_object"))
                 // An owner key already registered signs for the new one (its exact registration).
-                body.merge(ownerSign(front, n, "add-key", b64(sha256(blob)), confirm))
+                body.merge(ownerSign(front, n, "add-key", b64(sha256(blob))))
                 _state.update { it.copy(securityStep = "Checking with Krewd…") }
                 withContext(Dispatchers.IO) { client.addOwnerKey(body) }
-                _state.update { it.copy(message = if (kind == "passkey") "Passkey added: it can now set up and remove phones" else "Security key added") }
+                _state.update { it.copy(message = if (onKey) "Security key passkey added: it works in the app and in browsers" else "Passkey added: it can now set up and remove phones") }
                 loadSecurity()
                 null
             } catch (e: kotlinx.coroutines.CancellationException) {
@@ -2757,13 +2748,13 @@ class KrewdViewModel(private val app: Application) {
     }
 
     /** Removes an owner key, confirmed with an owner key (it may be the same one); phones added with it go too. */
-    fun removeOwnerKey(key: OwnerKey, confirm: OwnerMethod, done: (String?) -> Unit) {
+    fun removeOwnerKey(key: OwnerKey, done: (String?) -> Unit) {
         val front = activity?.get() ?: return done("Open Krewd first")
         val client = api ?: return done("Not connected to Krewd")
         keyJob = scope.launch {
             val error = try {
                 val n = withContext(Dispatchers.IO) { client.nonce("remove-key") }
-                val body = JSONObject().put("nonce", n.getString("nonce")).merge(ownerSign(front, n, "remove-key", key.id, confirm))
+                val body = JSONObject().put("nonce", n.getString("nonce")).merge(ownerSign(front, n, "remove-key", key.id))
                 val result = withContext(Dispatchers.IO) { client.removeOwnerKey(key.id, body) }
                 val gone = result.optJSONArray("phones_removed")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
                 _state.update { it.copy(message = "${key.name} removed" + if (gone.isNotEmpty()) ", with ${gone.size} phone(s) added with it" else "") }
@@ -2784,6 +2775,7 @@ class KrewdViewModel(private val app: Application) {
 
     private fun syncPrefs(client: KrewdApi) {
         val server = runCatching { client.serverPrefs() }.getOrNull() ?: return
+        shareColors(client, server)
         if (server.length() == 0) {
             prefs.syncedValues().forEach { (k, v) -> runCatching { client.setPref(k, v) } }  // first time: this phone's picks
         } else {
@@ -2794,6 +2786,37 @@ class KrewdViewModel(private val app: Application) {
                     swipeToNote = prefs.swipeToNote(), codeWrap = prefs.codeWrap(), glassClarity = prefs.glassClarity(), glassEnabled = prefs.glassEnabled(),
                 )
             }
+        }
+    }
+
+    /**
+     * This phone's Material You colours (from the wallpaper, light and dark) as the `theme_scheme` pref, so the web
+     * app's "Match phone" looks the same. Sent only when they changed; the web reads the roles it knows.
+     */
+    private fun shareColors(client: KrewdApi, server: JSONObject) {
+        fun hex(c: androidx.compose.ui.graphics.Color) = "#%06x".format(c.toArgb() and 0xFFFFFF)
+        fun roles(s: androidx.compose.material3.ColorScheme) = JSONObject(linkedMapOf(
+            "primary" to hex(s.primary), "on-primary" to hex(s.onPrimary), "primary-container" to hex(s.primaryContainer),
+            "on-primary-container" to hex(s.onPrimaryContainer), "secondary" to hex(s.secondary), "on-secondary" to hex(s.onSecondary),
+            "secondary-container" to hex(s.secondaryContainer), "on-secondary-container" to hex(s.onSecondaryContainer),
+            "tertiary" to hex(s.tertiary), "on-tertiary" to hex(s.onTertiary), "tertiary-container" to hex(s.tertiaryContainer),
+            "on-tertiary-container" to hex(s.onTertiaryContainer), "error" to hex(s.error), "on-error" to hex(s.onError),
+            "error-container" to hex(s.errorContainer), "on-error-container" to hex(s.onErrorContainer), "surface" to hex(s.surface),
+            "on-surface" to hex(s.onSurface), "on-surface-variant" to hex(s.onSurfaceVariant),
+            "surface-container-lowest" to hex(s.surfaceContainerLowest), "surface-container-low" to hex(s.surfaceContainerLow),
+            "surface-container" to hex(s.surfaceContainer), "surface-container-high" to hex(s.surfaceContainerHigh),
+            "surface-container-highest" to hex(s.surfaceContainerHighest), "outline" to hex(s.outline), "outline-variant" to hex(s.outlineVariant),
+            "inverse-surface" to hex(s.inverseSurface), "inverse-on-surface" to hex(s.inverseOnSurface), "inverse-primary" to hex(s.inversePrimary),
+            "scrim" to hex(s.scrim),
+        ) as Map<*, *>)
+        try {
+            val light = roles(androidx.compose.material3.dynamicLightColorScheme(app))
+            val dark = roles(androidx.compose.material3.dynamicDarkColorScheme(app))
+            val old = server.optJSONObject("theme_scheme")
+            if (old?.optJSONObject("light")?.toString() == light.toString() && old.optJSONObject("dark")?.toString() == dark.toString()) return
+            client.setPref("theme_scheme", JSONObject().put("light", light).put("dark", dark))
+        } catch (e: Exception) {
+            android.util.Log.w("Krewd", "sharing the phone's colours failed", e)
         }
     }
 
@@ -2879,7 +2902,6 @@ data class LiveTask(
 data class LiveInfo(val activity: String, val since: Long, val kind: String, val steps: Int)
 
 /** How the owner confirms: the FIDO security key or a phone passkey. */
-enum class OwnerMethod { SECURITY_KEY, PASSKEY }
 
 private fun sha256(data: ByteArray): ByteArray = java.security.MessageDigest.getInstance("SHA-256").digest(data)
 

@@ -180,7 +180,7 @@ def connect_link(settings: Settings, token: str) -> str:
     if settings.tls == "off":
         addresses += [f"http://{a}:{settings.port}" for a in listen_addresses(settings.host) if not tls.is_loopback(a)]
     addresses += list(settings.urls)
-    # Once the owner's security key is registered, the token stays on this machine: a new phone pairs with the key.
+    # Once the owner's first passkey is registered, the token stays on this machine: a new phone pairs with a passkey.
     paired = (settings.token_file.parent / "owner.json").is_file()
     query = [("a", a) for a in dict.fromkeys(addresses)] + ([] if paired else [("t", token)])
     if settings.tls != "off":
@@ -196,7 +196,7 @@ def print_connect(settings: Settings, token: str) -> None:
     if "&t=" in link:
         print("Scan this with the phone's camera, or open the link on the phone. It holds the setup token: keep it private.\n")
     else:
-        print("Scan this with a new phone's camera (or open the link there), then tap your security key on the phone.\n")
+        print("Scan this with a new phone's camera (or open the link there), then use your passkey (security key or phone) there.\n")
     segno.make(link, error="m").terminal(compact=True)
     print("\n" + link)
     print("\nOn this same phone (a terminal app, or a QR app that only copies): copy the link, then in Krewd tap Settings > Paste connect code.")

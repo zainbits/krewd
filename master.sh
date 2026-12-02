@@ -215,13 +215,33 @@ PY
     [[ "$(stat -c %a "$CONFIG_DIR/owner.json" 2>/dev/null)" == 600 ]] && ok "owner key registered (phones pair with it)" \
       || warn "owner.json is not mode 600" "chmod 600 $CONFIG_DIR/owner.json"
   else
-    warn "no owner key yet: anyone with the setup token can use Krewd" "in the app: Settings > Security > Set up with security key (or passkey)"
+    warn "no owner key yet: anyone with the setup token can use Krewd" "in the app: Settings > Security > Set up with security key (or phone passkey)"
   fi
   local rp; rp="$(conf KREWD_PASSKEY_RP_ID "")"
   if [[ -n "$rp" ]]; then
     if curl -fsS -m 5 "https://$rp/.well-known/assetlinks.json" 2>/dev/null | grep -q '"app.krewd"'; then ok "passkeys on ($rp serves assetlinks.json for app.krewd)"
     else warn "passkeys: https://$rp/.well-known/assetlinks.json does not name app.krewd, so Android refuses the passkey" "publish the statement from curl -s http://127.0.0.1:$(port)/.well-known/assetlinks.json there"; fi
     [[ -n "$(conf KREWD_PASSKEY_CERTS "")" ]] || bad "KREWD_PASSKEY_RP_ID is set but KREWD_PASSKEY_CERTS is not" "add the app's signing certificate SHA-256 to $ENV_FILE"
+  else
+    bad "passkeys are off: owner keys are passkeys, so no phone can be set up or added" "set KREWD_PASSKEY_RP_ID and KREWD_PASSKEY_CERTS in $ENV_FILE (see deploy/krewd.env.example)"
+  fi
+  # The desktop web app: built for this version, served at /, and an origin browsers may pair from.
+  if [[ ! -f "$REPO/web/dist/index.html" ]]; then
+    warn "the web app is not built (web/dist)" "./master.sh web (needs Node.js 20+)"
+  elif [[ "$(cat "$REPO/web/dist/version.txt" 2>/dev/null)" != "$(cat "$REPO/VERSION")" ]]; then
+    warn "the web app was built for another version" "./master.sh web"
+  elif curl -fsS -m 3 -D - -o /dev/null "http://127.0.0.1:$(port)/" 2>/dev/null | grep -qi "content-security-policy"; then
+    local origins; origins="$(conf KREWD_WEB_ORIGINS "")"
+    if [[ -z "$origins" ]]; then warn "web app built, but no browser can pair: KREWD_WEB_ORIGINS is not set" "add the address you open it at (https://krewd.example.com) to $ENV_FILE, then ./master.sh restart"
+    elif [[ -z "$rp" ]]; then warn "KREWD_WEB_ORIGINS is set but passkeys are off, so browsers cannot pair" "set KREWD_PASSKEY_RP_ID (the origins must be names under it)"
+    else
+      local o host bad_origin=""
+      for o in ${origins//,/ }; do host="${o#*://}"; host="${host%%:*}"; [[ "$host" == "$rp" || "$host" == *".$rp" || "$host" == localhost ]] || bad_origin="$o"; done
+      [[ -z "$bad_origin" ]] && ok "web app served at / for $origins" \
+        || bad "KREWD_WEB_ORIGINS: $bad_origin is not under the passkey domain $rp, so passkeys cannot be used there" "use an address under $rp"
+    fi
+  else
+    warn "the server does not serve the web app at /" "./master.sh restart"
   fi
   if [[ "$(conf KREWD_TLS auto)" == off ]]; then
     warn "KREWD_TLS=off: the home network gets plain HTTP, readable by anyone on it" "remove KREWD_TLS from krewd.env, then ./master.sh restart"
@@ -293,6 +313,16 @@ install_units() {
   say "Installed and enabled: ${UNITS[*]}; installed $PERSON_UNIT (started on demand)"
 }
 
+# The web app (web/): built into web/dist, which the server serves at /. Needs Node.js (npm); without it the
+# server still runs, and only the desktop web app is missing.
+build_web() {
+  if ! has npm; then say "${Y}No npm here: the web app (web/) is not built.${N} Install Node.js 20 or newer, then ./master.sh web."; return 0; fi
+  say "Building the web app..."
+  (cd "$REPO/web" && npm ci --no-fund --no-audit --loglevel=error && npm run build --silent >/dev/null) || { say "${R}The web app did not build.${N} cd web && npm run build"; return 1; }
+  cp "$REPO/VERSION" "$REPO/web/dist/version.txt"
+  say "Web app built (web/dist, version $(cat "$REPO/VERSION"))."
+}
+
 setup() {
   say "${B}Krewd setup${N} on $(hostname). Safe to run again; it keeps existing files."
   (umask 077; mkdir -p "$CONFIG_DIR"); chmod 700 "$CONFIG_DIR"
@@ -317,6 +347,7 @@ PY
   [[ -f "$CONFIG_DIR/engines.toml" ]] || { cp "$REPO/deploy/engines.example.toml" "$CONFIG_DIR/engines.toml"; say "Created engines.toml (Claude Code)."; }
   if [[ -n "$(find_uv)" ]]; then (cd "$REPO/server" && "$(find_uv)" sync --frozen --quiet) && say "Server environment ready."; else say "Install uv first, then run setup again."; fi
   mkdir -p "$(conf KREWD_BROWSER_PROFILE "$HOME/.local/share/krewd/agent-brave")"
+  build_web
   offer_xvfb
   tidy_old
   mkdir -p "$HOME/.local/bin" && ln -sfn "$REPO/deploy/krewd-cli.sh" "$HOME/.local/bin/krewd" && say "Linked the krewd command: ~/.local/bin/krewd."
@@ -383,7 +414,7 @@ logs() {
 attach() { local s=krewd; [[ "${1:-}" == browser || "${1:-}" == brave ]] && s=agent-brave; say "Detach with Ctrl+B, then D."; tmux attach -t "=$s"; }
 
 security() {
-  # The owner's phones and security key: status, revoke PHONE, reset (lost phone and key: back to setup).
+  # The owner's phones, browsers and passkeys: status, revoke PHONE, remove-key ID, reset (lost phones and keys: back to setup).
   "$REPO/deploy/krewd-cli.sh" security "${@:-status}"
 }
 
@@ -394,7 +425,8 @@ token() {
 
 run_tests() {
   [[ -n "$(conf KREWD_TEST_DATABASE_URL '')" ]] || { say "Set KREWD_TEST_DATABASE_URL in $ENV_FILE (a throwaway database) first."; return 1; }
-  (cd "$REPO/server" && "$(find_uv)" run --frozen pytest -q)
+  (cd "$REPO/server" && "$(find_uv)" run --frozen pytest -q) || return 1
+  if [[ -d "$REPO/web/node_modules" ]]; then (cd "$REPO/web" && npm run --silent typecheck) && say "Web app types check." || return 1; fi
 }
 
 update() {
@@ -405,6 +437,7 @@ update() {
 
 update_finish() {
   (cd "$REPO/server" && "$(find_uv)" sync --frozen --quiet) || return 1
+  build_web
   offer_xvfb
   tidy_old
   setup_push
@@ -496,9 +529,10 @@ ${B}Krewd master script${N} ($REPO)
   logs [server|browser]     recent output
   attach [server|browser]   watch live in tmux (detach: Ctrl+B, then D)
   token          show the code (QR and link) that connects the phone app
-  security       the owner's phones and security key: status | revoke PHONE | reset
+  security       the owner's phones, browsers and passkeys: status | revoke PHONE | remove-key ID | reset
   test           run the server tests
   update         pull the latest code, reinstall, restart
+  web            build the desktop web app (web/, served by the server at /; needs Node.js)
   app [plain]    build the Android app (google flavor: push through FCM; plain: without Google push) and install it over adb
   demo ACTION    the throwaway demo server for screenshots and videos:
                  setup | up | down | seed | reset | status | token | app
@@ -533,6 +567,7 @@ dispatch() {
     update) update ;;
     update-finish) update_finish ;;  # the second half of update, run by the freshly pulled script
     app) app "$@" ;;
+    web) build_web ;;
     demo) "$REPO/demo/demo.sh" "$@" ;;
     agent-prompt|agent|help-agent) agent_prompt ;;
     help|-h|--help) usage ;;

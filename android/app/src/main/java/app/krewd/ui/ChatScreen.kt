@@ -143,7 +143,11 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
     // One scroll state per chat. The list is laid out bottom-up (reverseLayout), newest row first, so a chat
     // opens on its last message with no scrolling, and new output stays in view while you are at the bottom.
     val listState = remember(state.openSessionId) { LazyListState() }
-    val items = state.timeline + (session?.let { viewModel.localRows(it.id) } ?: emptyList())
+    val all = state.timeline + (session?.let { viewModel.localRows(it.id) } ?: emptyList())
+    // The owner's messages waiting for the turn to end are not in the chat yet: they wait above the composer.
+    val waiting = all.filter { it is UserItem && it.purpose == null && it.messageId != null && (it.state == "queued" || it.state == "steering") }
+        .map { it as UserItem }
+    val items = if (waiting.isEmpty()) all else all.filter { it !in waiting }
     val rows = items.asReversed()
     val busy = session?.isBusy == true
     // The chat agent's own commands and skills: suggested in the composer, shown as pills in messages.
@@ -190,6 +194,10 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
     val steering = session?.let { state.engine(it.engine)?.steering } == true
     var delivery by rememberSaveable(steering) { mutableStateOf(if (steering) Delivery.Steer else Delivery.Queue) }
     var deliveryOpen by remember(state.openSessionId) { mutableStateOf(false) }
+    // The composer's + menu (Camera, Attach files).
+    var addOpen by remember(state.openSessionId) { mutableStateOf(false) }
+    // What the + menu's options open (the file picker, the camera), set by the composer below.
+    val addActions = remember { AddActions() }
     // A handed-back file whose full name shows in a card by its chip (long press).
     var peek by remember(state.openSessionId) { mutableStateOf<Pair<Attachment, androidx.compose.ui.geometry.Rect>?>(null) }
     val showPeek = remember { { f: Attachment, r: androidx.compose.ui.geometry.Rect -> peek = f to r } }
@@ -324,7 +332,7 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
         val pipTab = state.pipTab(session)
         if (session != null && pipTab != null) {
             val tab = state.browser?.tabs?.firstOrNull { it.id == pipTab } ?: session.browserTab?.takeIf { it.id == pipTab }
-            val pipOnTop = !titleOpen && !contextOpen && !deliveryOpen && peek == null
+            val pipOnTop = !titleOpen && !contextOpen && !deliveryOpen && !addOpen && peek == null
             Box(Modifier.fillMaxSize().zIndex(if (pipOnTop) 1f else 0f)) {
             BrowserPip(
                 tabId = pipTab,
@@ -439,6 +447,9 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
                         modifier = Modifier.padding(bottom = 6.dp),
                     )
                     val pick = rememberFilePicker { viewModel.attach(session.id, it) }
+                    val camera = rememberCamera { viewModel.attach(session.id, listOf(it)) }
+                    addActions.files = pick
+                    addActions.camera = camera
                     val live = state.live[session.id]
                     val voice by Voice.state.collectAsStateWithLifecycle()
                     val context = LocalContext.current
@@ -471,6 +482,14 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
                     if (listeningHere) {
                         ComposerShell(floatBackdrop, Modifier.fillMaxWidth().padding(bottom = 6.dp)) { VoiceBar(voice) }
                     }
+                    if (waiting.isNotEmpty()) {
+                        QueueStrip(
+                            floatBackdrop, waiting, busy,
+                            onEdit = { viewModel.withdraw(session.id, it, edit = true) },
+                            onRemove = { viewModel.withdraw(session.id, it, edit = false) },
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                        )
+                    }
                     Composer(
                         backdrop = floatBackdrop,
                         sessionId = session.id,
@@ -496,7 +515,8 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
                         onMention = { viewModel.addDraftChat(session.id, it) },
                         onSend = { text, how, voiced -> viewModel.send(text, how, voiced, session.id) },
                         onStop = viewModel::stop,
-                        onAttach = pick,
+                        onAdd = { addOpen = !addOpen },
+                        addOpen = addOpen,
                         onRemoveFile = { viewModel.removeAttachment(session.id, it) },
                         onMic = onMic,
                         voiceMode = listeningHere,
@@ -527,6 +547,22 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(end = ShellDimensions.COMPOSER_MARGIN + 8.dp, bottom = bottomStack + 8.dp),
+            )
+        }
+        if (addOpen && session != null) {
+            BackHandler { addOpen = false }
+            Box(
+                Modifier.fillMaxSize().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                    addOpen = false
+                },
+            )
+            AddCard(
+                backdrop = if (LocalKrewdGlass.current.on) composerBackdrop else null,
+                onCamera = { addOpen = false; addActions.camera() },
+                onFiles = { addOpen = false; addActions.files() },
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = ShellDimensions.COMPOSER_MARGIN + 8.dp, bottom = bottomStack + 8.dp),
             )
         }
         if (deliveryOpen && session?.isBusy == true) {
@@ -734,7 +770,9 @@ private fun Composer(
     /** The text, the delivery while a turn runs (else null) and whether it is sent from voice mode. */
     onSend: (String, String?, Boolean) -> Unit,
     onStop: () -> Unit,
-    onAttach: () -> Unit,
+    /** Opens (or closes) the + menu: Camera and Attach files. */
+    onAdd: () -> Unit,
+    addOpen: Boolean,
     onRemoveFile: (Long) -> Unit,
     onMic: () -> Unit,
     /** Voice mode: what is heard is added to the text; Send waits for the last words first. */
@@ -828,7 +866,8 @@ private fun Composer(
                 },
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
-                StretchIconButton(onClick = onAttach, icon = R.drawable.ic_attach_24, contentDescription = "Attach files")
+                StretchIconButton(onClick = onAdd, icon = R.drawable.ic_ph_plus_24, active = addOpen,
+                    contentDescription = if (addOpen) "Close the add menu" else "Add a photo or files")
                 // Voice mode: on here, or (tapped again) off.
                 StretchIconButton(onClick = onMic, icon = R.drawable.ic_mic_24, active = voiceMode,
                     contentDescription = if (voiceMode) "Leave voice mode" else "Voice mode")
@@ -923,6 +962,60 @@ private fun Composer(
  * the plain panel while glass is off. 30 dp corners, so the 40 dp send button 10 dp in from the corner
  * sits on a concentric curve.
  */
+/**
+ * The owner's messages waiting for the running turn (queued): above the composer, not in the chat yet. They go to the
+ * agent together when the turn ends; each can be taken back to edit (its text returns to the composer) or removed.
+ */
+@Composable
+private fun QueueStrip(
+    backdrop: GlassBackdrop,
+    waiting: List<UserItem>,
+    busy: Boolean,
+    onEdit: (UserItem) -> Unit,
+    onRemove: (UserItem) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    ComposerShell(backdrop, modifier) {
+        Column(Modifier.padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(painterResource(R.drawable.ic_schedule_24), contentDescription = null, modifier = Modifier.size(14.dp),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    (if (waiting.size == 1) "1 message waits" else "${waiting.size} messages wait") +
+                        if (busy) " · sent together when this turn ends" else " · sending",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 6.dp),
+                )
+            }
+            waiting.forEach { m ->
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        m.text.ifBlank { if (m.attachments.isNotEmpty()) "(files)" else "" },
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(vertical = 4.dp),
+                    )
+                    if (m.attachments.isNotEmpty()) {
+                        Icon(painterResource(R.drawable.ic_attach_24), contentDescription = "${m.attachments.size} files",
+                            modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (m.state == "queued") {
+                        // Files were already handed to the message; a message with files is removed and sent again.
+                        IconButton(onClick = { onEdit(m) }, enabled = m.attachments.isEmpty()) {
+                            Icon(painterResource(R.drawable.ic_edit_24), contentDescription = "Edit", modifier = Modifier.size(18.dp))
+                        }
+                        IconButton(onClick = { onRemove(m) }) {
+                            Icon(painterResource(R.drawable.ic_close_24), contentDescription = "Remove", modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun ComposerShell(backdrop: GlassBackdrop, modifier: Modifier, content: @Composable () -> Unit) {
     if (LocalKrewdGlass.current.on) {
@@ -1430,3 +1523,9 @@ private fun ToolImage(name: String, load: suspend (String) -> ImageBitmap?, onOp
 
 
 
+
+/** The + menu's two actions, set by the composer each time it is drawn (plain fields: read only on a tap). */
+private class AddActions {
+    var files: () -> Unit = {}
+    var camera: () -> Unit = {}
+}

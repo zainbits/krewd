@@ -1,0 +1,157 @@
+/**
+ * Folds a chat's durable events into rows (the app's Timeline.kt). Text events append to the row with the same
+ * message id; tool, plan, approval and proposal events replace their row, so replaying the log and applying live
+ * events give the same rows.
+ */
+import type { Approval, ChatRef, FileRef, KrewdEvent, Proposal, BrowserTabRef } from './models'
+
+export interface Note { quote: string; note?: string; ref?: string | null }
+
+export type ChatItem =
+  | {
+      type: 'user'; key: string; seq: number; text: string; attachments: FileRef[]; tabs: BrowserTabRef[]; messageId?: string
+      clientId?: string; delivery?: string; state?: string; how?: string; purpose?: string; meta: any; chats: ChatRef[]
+      notes: Note[]; voice: boolean
+    }
+  | { type: 'link'; key: string; kind: string; chatId: string; title: string; returns: boolean }
+  | { type: 'proposal'; key: string; proposal: Proposal }
+  | { type: 'switch'; key: string; fromName: string; toName: string; summary?: string | null }
+  | { type: 'text'; key: string; role: string; text: string }
+  | { type: 'tool'; key: string; title: string; kind?: string; status?: string; input?: string | null; output?: string | null; images: string[] }
+  | { type: 'plan'; key: string; entries: { content: string; status: string }[] }
+  | { type: 'approval'; key: string; approval: Approval }
+  | { type: 'chats'; key: string; chats: ChatRef[] }
+  | { type: 'files'; key: string; files: FileRef[] }
+  | { type: 'notice'; key: string; text: string; error: boolean }
+
+export class Timeline {
+  items: ChatItem[] = []
+  private index = new Map<string, number>()
+  private messages = new Map<string, string>()
+  clientIds = new Set<string>()
+  lastSeq = 0
+
+  apply(e: KrewdEvent): boolean {
+    if (e.seq <= this.lastSeq) return false
+    this.lastSeq = e.seq
+    const p = e.payload ?? {}
+    switch (e.kind) {
+      case 'user': {
+        const meta = p.meta ?? {}
+        const item: ChatItem = {
+          type: 'user', key: `user-${e.seq}`, seq: e.seq, text: p.text ?? '', attachments: p.attachments ?? [], tabs: p.tabs ?? [],
+          messageId: p.message_id ?? undefined, clientId: p.client_id ?? undefined, delivery: p.delivery ?? undefined,
+          state: p.message_id ? 'queued' : 'delivered', purpose: p.purpose ?? undefined, meta, chats: p.chats ?? [],
+          notes: p.notes ?? [], voice: !!meta.voice,
+        }
+        this.add(item)
+        if (item.messageId) this.messages.set(item.messageId, item.key)
+        if (item.clientId) this.clientIds.add(item.clientId)
+        return true
+      }
+      case 'message': {
+        const key = this.messages.get(p.id)
+        const at = key ? this.index.get(key) : undefined
+        if (at === undefined) return false
+        const item = this.items[at]
+        if (item.type !== 'user') return false
+        const waiting = item.state === 'queued' || item.state === 'steering'
+        const updated = { ...item, state: p.state, how: p.delivered_how ?? undefined }
+        if (p.state === 'withdrawn') this.remove(at)  // taken back before it ran: gone from the chat
+        else if (waiting && p.state !== 'queued' && p.state !== 'steering') {
+          // A message that waited joins the chat where it was sent to the agent (or stopped), not where it was written.
+          this.remove(at)
+          this.add(updated)
+        } else this.items[at] = updated
+        return true
+      }
+      case 'text': {
+        const key = `text-${p.message_id ?? e.seq}`
+        const at = this.index.get(key)
+        const old = at !== undefined ? this.items[at] : undefined
+        if (old?.type === 'text') this.items[at!] = { ...old, text: old.text + (p.text ?? '') }
+        else this.add({ type: 'text', key, role: p.role ?? 'assistant', text: p.text ?? '' })
+        return true
+      }
+      case 'tool': {
+        const key = `tool-${p.tool_call_id ?? e.seq}`
+        this.put({ type: 'tool', key, title: p.title ?? 'Tool', kind: p.kind ?? undefined, status: p.status ?? undefined,
+          input: p.input ?? null, output: p.output ?? null, images: p.images ?? [] })
+        return true
+      }
+      case 'plan': {
+        const key = [...this.index.keys()].find((k) => k.startsWith('plan-open')) ?? `plan-open-${e.seq}`
+        this.put({ type: 'plan', key, entries: (p.entries ?? []).map((x: any) => ({ content: x.content ?? '', status: x.status ?? 'pending' })) })
+        return true
+      }
+      case 'approval':
+        this.put({ type: 'approval', key: `approval-${p.id}`, approval: p as Approval })
+        return true
+      case 'error':
+        this.add({ type: 'notice', key: `error-${e.seq}`, text: p.message ?? 'Something went wrong', error: true })
+        return true
+      case 'link':
+        if (!p.chat_id) return false
+        this.add({ type: 'link', key: `link-${e.seq}`, kind: p.kind ?? 'side', chatId: p.chat_id, title: p.title || 'Chat', returns: !!p.returns })
+        return true
+      case 'proposal':
+        if (!p.id) return false
+        this.put({ type: 'proposal', key: `proposal-${p.id}`, proposal: p as Proposal })
+        return true
+      case 'switch':
+        this.add({ type: 'switch', key: `switch-${e.seq}`, fromName: p.from_name ?? p.from ?? '', toName: p.to_name ?? p.to ?? '', summary: p.summary })
+        return true
+      case 'compact':
+        this.add({
+          type: 'notice', key: `compact-${e.seq}`, error: !p.ok,
+          text: !p.ok ? 'Compacting did not finish; the context is unchanged'
+            : p.how === 'native' ? 'Context compacted by the agent'
+            : 'Context compacted: a fresh agent session continues from the handover above',
+        })
+        return true
+      case 'turn_end': {
+        this.closePlan()
+        if (p.chats?.length) this.add({ type: 'chats', key: `chats-${e.seq}`, chats: p.chats })
+        if (p.files?.length) this.add({ type: 'files', key: `files-${e.seq}`, files: p.files })
+        const reason = p.stop_reason
+        if (reason === 'cancelled') this.add({ type: 'notice', key: `end-${e.seq}`, text: 'Stopped', error: false })
+        else if (reason === 'max_tokens' || reason === 'max_turn_requests') this.add({ type: 'notice', key: `end-${e.seq}`, text: "Stopped at the agent's limit", error: true })
+        else if (reason === 'refusal') this.add({ type: 'notice', key: `end-${e.seq}`, text: 'The agent declined this request', error: true })
+        return true
+      }
+      default:
+        return false
+    }
+  }
+
+  snapshot(): ChatItem[] {
+    return this.items.slice()
+  }
+
+  private closePlan() {
+    const key = [...this.index.keys()].find((k) => k.startsWith('plan-open'))
+    if (!key) return
+    const at = this.index.get(key)!
+    this.index.delete(key)
+    const closed = key.replace('plan-open', 'plan')
+    this.items[at] = { ...this.items[at], key: closed } as ChatItem
+    this.index.set(closed, at)
+  }
+
+  private remove(at: number) {
+    this.items.splice(at, 1)
+    this.index.clear()
+    this.items.forEach((it, i) => this.index.set(it.key, i))
+  }
+
+  private add(item: ChatItem) {
+    this.index.set(item.key, this.items.length)
+    this.items.push(item)
+  }
+
+  private put(item: ChatItem) {
+    const at = this.index.get(item.key)
+    if (at === undefined) this.add(item)
+    else this.items[at] = item
+  }
+}

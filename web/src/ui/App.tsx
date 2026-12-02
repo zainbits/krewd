@@ -1,0 +1,103 @@
+/** The desktop layout: the rail, the Krewd list (or routines), and the open chat or new task in the middle. */
+import { useEffect, useState } from 'react'
+import { store, useStore } from '../lib/store'
+import { applyTheme } from '../lib/theme'
+import { BrowserPage } from './BrowserPage'
+import { Chat } from './Chat'
+import { Home } from './Home'
+import { Lightbox } from './Lightbox'
+import { NewTask, askWith } from './NewTask'
+import { Pairing } from './Pairing'
+import { Palette } from './Palette'
+import { PreviewHost } from './Preview'
+import { Rail } from './Rail'
+import { RoutineList, RoutinePage } from './Routines'
+import { Settings, useThemeChoice } from './Settings'
+import { useRoute } from './nav'
+import { CrewFace } from './CrewFace'
+import { Button } from './kit'
+
+function Toasts() {
+  const toasts = useStore((s) => s.toasts)
+  return (
+    <div className="toasts" aria-live="polite">
+      {toasts.map((t) => (
+        <div key={t.id} className={`toast${t.error ? ' error' : ''}`}>
+          <span className="grow">{t.text}</span>
+          {t.action && <Button variant="text" onClick={() => { t.action!.run(); store.dismissToast(t.id) }}>{t.action.label}</Button>}
+        </div>
+      ))}
+    </div>
+  )
+}
+
+export function App() {
+  const phase = useStore((s) => s.phase)
+  const route = useRoute()
+  const prefs = useStore((s) => s.prefs)
+  const choice = useThemeChoice()
+  const approvals = useStore((s) => s.approvals)
+  const needs = useStore((s) => s.needs)
+  const proposals = useStore((s) => s.proposals)
+  const secrets = useStore((s) => s.secrets)
+  const [palette, setPalette] = useState(false)
+
+  // Colours: the phone's when shared, else the picked seed; light or dark with the system unless picked.
+  useEffect(() => {
+    applyTheme(choice, prefs.theme_scheme)
+    const media = matchMedia('(prefers-color-scheme: dark)')
+    const on = () => applyTheme(choice, prefs.theme_scheme)
+    media.addEventListener('change', on)
+    return () => media.removeEventListener('change', on)
+  }, [choice, prefs.theme_scheme])
+
+  // No notifications: the tab's title counts what needs you.
+  const now = Date.now()
+  const count = approvals.length + proposals.length + secrets.length + needs.filter((n) => !n.snoozed_until || Date.parse(n.snoozed_until) <= now).length
+  useEffect(() => { document.title = count > 0 ? `(${count}) Krewd` : 'Krewd' }, [count])
+
+  useEffect(() => { store.openChat(route.page === 'home' ? route.chat : null) }, [route])
+
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey
+      if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); setPalette((p) => !p) }
+      if (mod && e.shiftKey && e.key.toLowerCase() === 'o') { e.preventDefault(); askWith(null) }
+    }
+    const back = () => { if (document.visibilityState === 'visible') { store.kick(); store.refreshPrefs() } }
+    const online = () => store.kick()
+    window.addEventListener('keydown', key)
+    document.addEventListener('visibilitychange', back)
+    window.addEventListener('online', online)
+    return () => { window.removeEventListener('keydown', key); document.removeEventListener('visibilitychange', back); window.removeEventListener('online', online) }
+  }, [])
+
+  if (phase === 'unpaired') return <><Pairing /><Toasts /></>
+  if (phase === 'loading') {
+    return (
+      <div className="splash">
+        <CrewFace look={{ body: 'square', color: '#8fd9c0' }} state="thinking" size={72} />
+        <p className="muted">{store.state.connection.kind === 'offline' ? `Cannot reach Krewd: ${store.state.connection.reason}. Trying again…` : 'Connecting to Krewd…'}</p>
+      </div>
+    )
+  }
+
+  const twoColumn = route.page === 'home' || route.page === 'routines'
+  return (
+    <div className={`app${twoColumn ? '' : ' one-column'}`}>
+      <Rail route={route} needs={count} />
+      {route.page === 'home' && <aside className="list-pane"><Home openChat={route.chat} /></aside>}
+      {route.page === 'routines' && <aside className="list-pane"><RoutineList open={route.routine} /></aside>}
+      <main className="main-pane">
+        {route.page === 'home' && (route.chat ? <Chat id={route.chat} /> : <NewTask />)}
+        {route.page === 'routines' && (route.routine ? <RoutinePage id={route.routine} /> : <div className="center-empty muted">Pick a routine to see its schedule, instructions and runs.</div>)}
+        {route.page === 'browser' && <BrowserPage />}
+        {route.page === 'settings' && <Settings />}
+      </main>
+      {palette && <Palette onClose={() => setPalette(false)} />}
+      <Lightbox />
+      <PreviewHost />
+      <Toasts />
+    </div>
+  )
+}

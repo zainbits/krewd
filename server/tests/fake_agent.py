@@ -162,6 +162,9 @@ async def run_prompt(request_id: int, sid: str, text: str, params: dict) -> None
     if "Handover from the earlier part" in text and "MK-42" in text:
         update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "m5",
                      "content": {"type": "text", "text": " carried=MK-42"}})
+    if "messages while you were working" in text:  # queued messages went together as one prompt
+        update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "q1",
+                     "content": {"type": "text", "text": " together=" + ",".join(w for w in text.split() if w.startswith("q:"))}})
     if "The owner left notes on parts of your earlier replies" in text:  # margin notes reached the prompt
         quotes = [line[2:] for line in text.splitlines() if line.startswith("> ")]
         update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "m8",

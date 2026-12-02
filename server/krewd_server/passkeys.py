@@ -1,9 +1,9 @@
-"""Phone passkeys (WebAuthn, made with Android's Credential Manager) as owner keys, next to the FIDO security key.
+"""Owner passkeys (WebAuthn): on a security key or kept by the phone's password manager, used from the Krewd app
+(Android's Credential Manager) or the web app.
 
 Only what Krewd needs: ES256 (P-256) credentials, attestation ignored ("none"), the app's origin
-(`android:apk-key-hash:<base64url SHA-256 of the signing certificate>`) and the relying party id from the config.
-The challenge is the same 32-byte value the security key signs (security.challenge_param), so both kinds of key
-sign exactly the same thing.
+(`android:apk-key-hash:<base64url SHA-256 of the signing certificate>`) or a web app origin, and the relying party id
+from the config. The challenge is security.challenge_param.
 """
 
 from __future__ import annotations

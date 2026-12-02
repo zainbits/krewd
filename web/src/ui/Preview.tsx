@@ -1,0 +1,85 @@
+/**
+ * Files the agents hand back, opened here (the app's FilePreview.kt): Markdown drawn like a reply, text as text,
+ * pictures in the viewer, PDF in the browser's own viewer (a new tab), HTML in a sandboxed frame with no scripts and
+ * no network (an opaque origin: nothing in it can reach this page or its keys). Anything else downloads.
+ */
+import { useEffect, useState, useSyncExternalStore } from 'react'
+import { DownloadSimple } from '@phosphor-icons/react'
+import type { FileRef } from '../lib/models'
+import { store } from '../lib/store'
+import { Markdown } from './Markdown'
+import { openLightbox } from './Lightbox'
+import { Button, Dialog } from './kit'
+
+type Kind = 'markdown' | 'text' | 'image' | 'pdf' | 'html'
+const MAX_TEXT = 2_000_000
+
+function kindOf(f: FileRef): Kind | null {
+  const n = f.name.toLowerCase()
+  if (/\.(md|markdown)$/.test(n)) return 'markdown'
+  if (/\.(png|jpe?g|gif|webp|avif|bmp|svg)$/.test(n)) return 'image'
+  if (n.endsWith('.pdf')) return 'pdf'
+  if (/\.html?$/.test(n)) return 'html'
+  if (/\.(txt|log|json|csv|tsv|ya?ml|toml|ini|xml|py|ts|js|kt|sh|sql|diff|patch)$/.test(n) || f.mime?.startsWith('text/')) return 'text'
+  return null
+}
+
+let open: { file: FileRef; path: string; kind: Kind } | null = null
+const listeners = new Set<() => void>()
+const emit = () => listeners.forEach((f) => f())
+
+export const openPreview = Object.assign(
+  async (file: FileRef, path: string) => {
+    const kind = kindOf(file)
+    if (!kind) return store.download(path, file.name)
+    if (kind === 'image') {
+      const src = await store.blobUrl(path)
+      return openLightbox([{ src, name: file.name }], 0)
+    }
+    if (kind === 'pdf') {
+      const tab = window.open('about:blank', '_blank')
+      const src = await store.blobUrl(path)
+      if (tab) tab.location.href = src
+      return
+    }
+    open = { file, path, kind }
+    emit()
+  },
+  { can: (f: FileRef) => kindOf(f) !== null },
+)
+
+export function PreviewHost() {
+  const state = useSyncExternalStore((f) => { listeners.add(f); return () => listeners.delete(f) }, () => open)
+  const [text, setText] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    setText(null)
+    setError(null)
+    if (!state) return
+    let live = true
+    store.api.fetch('GET', state.path).then(async (r) => {
+      const size = Number(r.headers.get('content-length') ?? 0)
+      if (size > MAX_TEXT) throw new Error('This file is too big to show here: download it instead.')
+      const t = await r.text()
+      if (live) setText(t)
+    }).catch((e) => live && setError((e as Error).message))
+    return () => { live = false }
+  }, [state])
+  if (!state) return null
+  const close = () => { open = null; emit() }
+  return (
+    <Dialog title={state.file.name} onClose={close} className="preview"
+      actions={<Button size="s" icon={<DownloadSimple />} onClick={() => store.download(state.path, state.file.name)}>Download</Button>}>
+      {error && <div className="notice error">{error}</div>}
+      {text === null && !error && <div className="muted">Loading…</div>}
+      {text !== null && state.kind === 'markdown' && <Markdown text={text} />}
+      {text !== null && state.kind === 'text' && <pre className="plain-file">{text}</pre>}
+      {text !== null && state.kind === 'html' && (
+        <>
+          <div className="small muted">Shown without its scripts or network loads.</div>
+          <iframe className="html-frame" sandbox="" srcDoc={text} title={state.file.name} referrerPolicy="no-referrer" />
+        </>
+      )}
+    </Dialog>
+  )
+}

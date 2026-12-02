@@ -1,0 +1,259 @@
+/**
+ * One chat (the app's ChatScreen.kt): its title (which opens the agent's settings), the timeline, and the composer.
+ * The view follows new output only while it is at the bottom; reading above, the reply grows without moving the
+ * text you are on, and a button goes back to the latest.
+ */
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { ArrowDown, CaretDown, DotsThree, PushPin, PushPinSlash, Trash, ArrowsClockwise, PencilSimple, EnvelopeSimple, Archive, X, Stop, Paperclip, Hourglass } from '@phosphor-icons/react'
+import type { ConfigOption, Session } from '../lib/models'
+import { isBusy, sideLabel, settingsSummary } from '../lib/models'
+import { store, useStore } from '../lib/store'
+import type { ChatItem } from '../lib/timeline'
+import { AgentOptions, CrewPicker } from './AgentOptions'
+import { Composer } from './Composer'
+import { CrewFace, faceOf, lookFor } from './CrewFace'
+import { ChatRow } from './Rows'
+import { Button, IconButton, Menu, MenuItem, Popover, Segments, inPopover } from './kit'
+import { navigate } from './nav'
+
+function subtitle(s: Session, engineName: string): string {
+  const opts = s.config_options ?? []
+  const mode = opts.find((o) => o.category === 'mode')
+  const modeName = mode?.options.find((c) => c.value === mode.current)?.name ?? s.modes?.availableModes?.find((m) => m.id === s.mode)?.name
+  const approvals = s.auto_approve ? 'Auto-approve' : !modeName || modeName.toLowerCase() === 'default' ? 'Ask first' : modeName
+  return [engineName, settingsSummary(opts), approvals].filter(Boolean).join(' · ')
+}
+
+export function Chat({ id }: { id: string }) {
+  const chat = useStore((s) => s.chat)
+  const session = useStore((s) => s.sessions.find((x) => x.id === id))
+  const engines = useStore((s) => s.engines)
+  const outbox = useStore((s) => s.outbox)
+  const live = useStore((s) => s.live[id])
+  const [panel, setPanel] = useState(false)
+  const [menu, setMenu] = useState(false)
+  const [renaming, setRenaming] = useState(false)
+  const scroller = useRef<HTMLDivElement>(null)
+  const dock = useRef<HTMLDivElement>(null)
+  const top = useRef<HTMLDivElement>(null)
+  const [dockHeight, setDockHeight] = useState(120)
+  const atBottom = useRef(true)
+  const [showDown, setShowDown] = useState(false)
+
+  useEffect(() => { store.openChat(id); setPanel(false); setMenu(false); atBottom.current = true }, [id])
+  // The quick panel grows out of the top bar; a click anywhere else folds it back.
+  useEffect(() => {
+    if (!panel) return
+    const down = (e: PointerEvent) => { if (!top.current?.contains(e.target as Node) && !inPopover(e.target)) setPanel(false) }
+    document.addEventListener('pointerdown', down)
+    return () => document.removeEventListener('pointerdown', down)
+  }, [panel])
+  useEffect(() => {
+    const seen = () => store.markSeen()
+    window.addEventListener('focus', seen)
+    document.addEventListener('visibilitychange', seen)
+    return () => { window.removeEventListener('focus', seen); document.removeEventListener('visibilitychange', seen) }
+  }, [])
+
+  const all: ChatItem[] = chat?.id === id ? chat.items : []
+  // The owner's messages waiting for the turn to end are not in the chat yet: they wait above the composer.
+  const waiting = useMemo(() => all.filter((it): it is Extract<ChatItem, { type: 'user' }> =>
+    it.type === 'user' && !it.purpose && !!it.messageId && (it.state === 'queued' || it.state === 'steering')), [all])
+  const items = useMemo(() => (waiting.length ? all.filter((it) => !waiting.includes(it as any)) : all), [all, waiting])
+  const [inject, setInject] = useState<{ text: string; n: number } | null>(null)
+  const busy = session ? isBusy(session) : false
+  const mine = useMemo(() => outbox.filter((m) => m.sessionId === id), [outbox, id])
+  const lastText = useMemo(() => {
+    for (let i = items.length - 1; i >= 0; i--) {
+      const it = items[i]
+      if (it.type === 'text' && it.role === 'assistant') return it.key
+      if (it.type === 'user' && !it.purpose) return null
+    }
+    return null
+  }, [items])
+
+  // Follow the bottom only while there.
+  useLayoutEffect(() => {
+    const el = scroller.current
+    if (el && atBottom.current) el.scrollTop = el.scrollHeight
+  })
+  useEffect(() => {
+    const el = scroller.current
+    if (!el) return
+    const watch = new ResizeObserver(() => { if (atBottom.current) el.scrollTop = el.scrollHeight })
+    if (el.firstElementChild) watch.observe(el.firstElementChild)
+    return () => watch.disconnect()
+  }, [chat?.loading])
+  // The composer floats over the thread: the thread's end stays clear of it however tall it grows, and a view at
+  // the bottom stays at the bottom while it grows.
+  useEffect(() => {
+    const el = dock.current
+    if (!el) return
+    const watch = new ResizeObserver(() => setDockHeight(el.offsetHeight))
+    watch.observe(el)
+    return () => watch.disconnect()
+  }, [])
+  useLayoutEffect(() => {
+    const el = scroller.current
+    if (el && atBottom.current) el.scrollTop = el.scrollHeight
+  }, [dockHeight])
+  const onScroll = () => {
+    const el = scroller.current!
+    atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40
+    setShowDown(!atBottom.current)
+  }
+  const toBottom = () => {
+    const el = scroller.current!
+    atBottom.current = true
+    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+  }
+
+  if (!session && chat && !chat.loading && store.state.phase === 'ready') {
+    return <div className="center-empty"><p className="muted">This chat is not here any more.</p><Button onClick={() => navigate('/')}>Back to Krewd</Button></div>
+  }
+  const engine = engines.find((e) => e.id === session?.engine)
+  const steering = !!engine?.steering
+  const options = session?.config_options ?? []
+  const usage = session?.usage?.used !== undefined && session?.usage?.size ? { used: session.usage.used!, size: session.usage.size! } : null
+
+  return (
+    <div className="chat" onKeyDown={(e) => { if (e.key === 'Escape') { setPanel(false); setMenu(false) } }}>
+      <div className={`chat-top${panel ? ' open' : ''}`} ref={top}>
+      <header className="chat-head">
+        <button className="chat-title" onClick={() => setPanel(!panel)} aria-expanded={panel} disabled={!session}>
+          {session && <CrewFace look={lookFor(session.engine, engines)} state={faceOf(session, live)} size={30} />}
+          <span className="grow col min0">
+            {renaming && session ? (
+              <input
+                className="rename" autoFocus defaultValue={session.title} maxLength={200}
+                onClick={(e) => e.stopPropagation()}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') { const v = e.currentTarget.value.trim(); if (v) store.patchSession(session.id, { title: v }); setRenaming(false) }
+                  if (e.key === 'Escape') setRenaming(false)
+                }}
+                onBlur={() => setRenaming(false)}
+              />
+            ) : <span className="title-m ellipsis">{session?.title ?? 'Chat'}{session && sideLabel(session) && <span className="tag">{sideLabel(session)}</span>}</span>}
+            {session && <span className="small muted ellipsis">{subtitle(session, engine?.name ?? session.engine)}</span>}
+          </span>
+          {session && <CaretDown className={`caret${panel ? ' open' : ''}`} />}
+        </button>
+        {busy && <Button size="s" icon={<Stop weight="fill" />} title="Stop the turn" onClick={() => store.stop(id)}>Stop</Button>}
+        <Popover open={menu && !!session} onClose={() => setMenu(false)} placement="down-end"
+          trigger={<IconButton label="Chat menu" active={menu} onClick={() => setMenu(!menu)}><DotsThree weight="bold" /></IconButton>}>
+          {session && (
+            <Menu>
+              <MenuItem icon={<PencilSimple />} onClick={() => { setMenu(false); setRenaming(true) }}>Rename</MenuItem>
+              <MenuItem icon={session.pinned ? <PushPinSlash /> : <PushPin />} onClick={() => { setMenu(false); store.setPinned(id, !session.pinned) }}>{session.pinned ? 'Unpin' : 'Pin'}</MenuItem>
+              <MenuItem icon={<EnvelopeSimple />} onClick={() => { setMenu(false); store.markUnread(id); navigate('/') }}>Mark unread</MenuItem>
+              <MenuItem icon={<ArrowsClockwise />} onClick={() => { setMenu(false); store.compact(id) }}>Compact the context</MenuItem>
+              <MenuItem icon={<Archive />} onClick={() => { setMenu(false); store.patchSession(id, { archived: !session.archived }) }}>{session.archived ? 'Unarchive' : 'Archive'}</MenuItem>
+              <MenuItem icon={<Trash />} danger onClick={() => { setMenu(false); if (confirm(`Delete “${session.title}” and its chat?`)) store.deleteSession(id) }}>Delete</MenuItem>
+            </Menu>
+          )}
+        </Popover>
+        <IconButton label="Close (back to the new task)" onClick={() => navigate('/')}><X /></IconButton>
+      </header>
+      {panel && session && <QuickPanel session={session} options={options} onClose={() => setPanel(false)} />}
+      </div>
+      <div className="timeline" ref={scroller} onScroll={onScroll} style={{ paddingBottom: dockHeight + 32 }}>
+        <div className="timeline-inner">
+          {session?.parent_id && (
+            <button className="link-row" onClick={() => navigate(`/chat/${session.parent_id}`)}>↳ Side session of <b>{store.state.sessions.find((s) => s.id === session.parent_id)?.title ?? session.parent_title ?? 'a chat'}</b></button>
+          )}
+          {chat?.loading && <div className="muted center-note">Loading the chat…</div>}
+          {chat?.error && <div className="notice error">Could not load the chat: {chat.error} <Button variant="text" onClick={() => { store.openChat(null).then(() => store.openChat(id)) }}>Try again</Button></div>}
+          {items.map((it) => (
+            <ChatRow key={it.key} item={it} busy={busy} engines={engines} live={busy && it.key === lastText} />
+          ))}
+          {mine.filter((m) => m.state !== 'stored' || !all.some((it) => it.type === 'user' && it.clientId === m.clientId)).map((m) => (
+            <ChatRow
+              key={`local-${m.clientId}`}
+              item={{ type: 'user', key: `local-${m.clientId}`, seq: 0, text: m.text, attachments: m.attachments.map((a) => ({ name: a.name, path: '', size: a.size })), tabs: [], clientId: m.clientId, state: m.state, meta: {}, chats: m.chats, notes: [], voice: false }}
+              busy={busy} engines={engines} live={false} local={m}
+            />
+          ))}
+          {busy && live && <div className="working-line" title={live.activity}><span className="spinner" /><span className="ellipsis">{live.activity}</span></div>}
+        </div>
+      </div>
+      {showDown && <button className="down-btn" onClick={toBottom} title="Latest" style={{ bottom: dockHeight + 12 }}><ArrowDown weight="bold" /></button>}
+      <div className="composer-dock" ref={dock}>
+        {waiting.length > 0 && (
+          <div className="queue">
+            <div className="queue-head"><Hourglass /> {waiting.length === 1 ? '1 message waits' : `${waiting.length} messages wait`} · {busy ? 'sent together when this turn ends' : 'sending'}</div>
+            {waiting.map((m) => (
+              <div key={m.key} className="queue-item">
+                <span className="grow two-lines">{m.text || (m.attachments.length ? '(files)' : '')}</span>
+                {m.attachments.length > 0 && <span className="small muted nowrap"><Paperclip /> {m.attachments.length}</span>}
+                {m.state === 'queued' && (
+                  <>
+                    <IconButton size="s" disabled={m.attachments.length > 0} label={m.attachments.length ? 'Has files: remove it and send again instead' : 'Edit (back into the composer)'}
+                      onClick={async () => { await store.withdraw(id, m.messageId!); setInject({ text: m.text, n: Date.now() }) }}><PencilSimple /></IconButton>
+                    <IconButton size="s" label="Remove" onClick={() => store.withdraw(id, m.messageId!)}><X /></IconButton>
+                  </>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+        <Composer
+          inject={inject}
+          draftId={id}
+          placeholder={busy ? 'Steer the agent…' : 'Reply · @ adds a chat · / for commands'}
+          autoFocus
+          busy={busy}
+          steering={steering}
+          commands={session?.commands}
+          context={usage}
+          steps={busy ? live?.steps ?? null : null}
+          excludeChat={id}
+          onCompact={() => store.compact(id)}
+          compactNative={session?.compact === 'native'}
+          onStop={() => store.stop(id)}
+          onSend={(text, uploads, chats, delivery) => { atBottom.current = true; store.send(id, text, uploads, chats, delivery) }}
+        />
+      </div>
+    </div>
+  )
+}
+
+/** The chat's agent and its settings (the app's ChatQuickPanel): changes apply from the agent's next step. */
+function QuickPanel({ session, options, onClose }: { session: Session; options: ConfigOption[]; onClose: () => void }) {
+  const engines = useStore((s) => s.engines)
+  const [moveTo, setMoveTo] = useState<string | null>(null)
+  const usage = session.usage
+  const legacy = !options.some((o) => o.category === 'mode') ? session.modes?.availableModes ?? [] : []
+  return (
+    <div className="quick-panel">
+      <div className="sheet-label">Agent</div>
+      <CrewPicker engines={engines} selected={moveTo ?? session.engine} onPick={(e) => setMoveTo(e === session.engine ? null : e)} />
+      {moveTo && (
+        <div className="notice">
+          Move this chat to {engines.find((e) => e.id === moveTo)?.name}? The current agent writes a handover first; the chat stays one chat.
+          <div className="actions"><Button variant="text" onClick={() => setMoveTo(null)}>Cancel</Button><Button variant="primary" onClick={() => { store.switchEngine(session.id, moveTo); setMoveTo(null); onClose() }}>Move it</Button></div>
+        </div>
+      )}
+      {options.length === 0 && legacy.length === 0 && <p className="muted small">The agent has not listed its settings for this chat yet.</p>}
+      <AgentOptions
+        options={options}
+        selected={(o) => o.current}
+        onPick={(o, v) => store.patchSession(session.id, { config: { [o.id]: v } })}
+        autoApprove={!!session.auto_approve}
+        onAutoApprove={(v) => store.patchSession(session.id, { auto_approve: v })}
+      />
+      {legacy.length > 0 && (
+        <div className="option">
+          <div className="sheet-label">Mode</div>
+          <Segments label="Mode" options={legacy.map((m) => ({ id: m.id, label: m.name }))} value={session.mode} onChange={(mode) => store.patchSession(session.id, { mode })} />
+        </div>
+      )}
+      {usage?.size ? (
+        <div className="context-line">
+          <span className="grow">Context: {Math.round(((usage.used ?? 0) * 100) / usage.size)}% used ({(usage.used ?? 0).toLocaleString()} of {usage.size.toLocaleString()} tokens)</span>
+          <Button size="s" onClick={() => { store.compact(session.id); onClose() }}>Compact now</Button>
+        </div>
+      ) : null}
+      {session.model_used && <div className="small muted">Last step ran on {session.model_used}</div>}
+    </div>
+  )
+}

@@ -25,9 +25,9 @@ agent you allowed to act does with that permission. Report those to their own pr
 
 ## How Krewd protects you
 
-- Phones pair only with an owner key: the owner's FIDO security key or their phone passkey (synced by the
-  phone's password manager, so whoever controls that account can use it; the security key alone is the
-  stronger choice). Each phone proves itself with a key kept in
+- Phones and browsers pair only with an owner passkey: one on the owner's security key (a YubiKey: PIN and touch,
+  it never leaves the key) or one kept by the phone's password manager (synced, so whoever controls that account can
+  use it; the security key alone is the stronger choice). Each phone proves itself with a key kept in
   its secure hardware, and sensitive requests also need the owner's fingerprint.
 - Every network address is HTTPS with Krewd's own certificate, which the app pins. Plain HTTP is
   served only on loopback.

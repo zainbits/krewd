@@ -1,4 +1,4 @@
-"""The owner's security key, phones, sessions, fingerprint checks, app settings and sign-in requests."""
+"""The owner's passkeys, phones and browsers, sessions, fingerprint checks, app settings and sign-in requests."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from krewd_server.__main__ import tls_marked
 from krewd_server.api import create_app
 from krewd_server.config import Engine, Settings, load_env_file
 from krewd_server.hub import Hub
-from krewd_server.security import (APP_PARAM, challenge_param, device_message, key_digest, pair_payload, presence_message,
+from krewd_server.security import (challenge_param, device_message, key_digest, pair_payload, presence_message,
                                    register_challenge)
 
 load_env_file()
@@ -36,22 +36,70 @@ def b64(data: bytes) -> str:
     return base64.b64encode(data).decode()
 
 
-class FakeKey:
-    """A U2F security key: what the phone relays to the server after a tap."""
+# owner passkeys
+
+RP_ID = "owner.example.com"
+CERT = "7d4f9ce39a3ba7d14e972ffd7483192f0182dfb5ec6782522d913ba9ee44ddac"
+
+
+def _cbor(v) -> bytes:
+    def head(major: int, n: int) -> bytes:
+        if n < 24:
+            return bytes([major << 5 | n])
+        for info, size in ((24, 1), (25, 2), (26, 4)):
+            if n < 1 << (8 * size):
+                return bytes([major << 5 | info]) + n.to_bytes(size, "big")
+        raise ValueError
+    if isinstance(v, int):
+        return head(0, v) if v >= 0 else head(1, -1 - v)
+    if isinstance(v, bytes):
+        return head(2, len(v)) + v
+    if isinstance(v, str):
+        return head(3, len(v.encode())) + v.encode()
+    if isinstance(v, dict):
+        return head(5, len(v)) + b"".join(_cbor(k) + _cbor(x) for k, x in v.items())
+    raise TypeError(v)
+
+
+class FakePasskey:
+    """A phone passkey as Android's Credential Manager answers for the Krewd app (origin = its signing certificate)."""
+
+    def __init__(self, rp_id: str = RP_ID, cert: str = CERT) -> None:
+        self.private = ec.generate_private_key(ec.SECP256R1())
+        self.id = os.urandom(16)
+        self.rp_hash = __import__("hashlib").sha256(rp_id.encode()).digest()
+        self.origin = passkeys.apk_origin(cert)
+
+    def client_data(self, kind: str, challenge: bytes) -> bytes:
+        return json.dumps({"type": kind, "challenge": passkeys.b64url(challenge), "origin": self.origin}).encode()
+
+    def registration(self, nonce: str) -> dict:
+        nums = self.private.public_key().public_numbers()
+        cose = _cbor({1: 2, 3: -7, -1: 1, -2: nums.x.to_bytes(32, "big"), -3: nums.y.to_bytes(32, "big")})
+        auth = self.rp_hash + bytes([0x45]) + (0).to_bytes(4, "big") + bytes(16) + len(self.id).to_bytes(2, "big") + self.id + cose
+        att = _cbor({"fmt": "none", "attStmt": {}, "authData": auth})
+        return {"client_data": b64(self.client_data("webauthn.create", register_challenge(nonce))), "attestation_object": b64(att)}
+
+    def sign(self, challenge: bytes) -> dict:
+        auth = self.rp_hash + bytes([0x05]) + (0).to_bytes(4, "big")  # Google Password Manager keeps the counter at 0
+        cd = self.client_data("webauthn.get", challenge)
+        sig = self.private.sign(auth + __import__("hashlib").sha256(cd).digest(), ec.ECDSA(hashes.SHA256()))
+        return {"credential_id": passkeys.b64url(self.id), "client_data": b64(cd), "authenticator_data": b64(auth), "signature": b64(sig)}
+
+
+class FakeKey(FakePasskey):
+    """A passkey on a security key (YubiKey): its counter goes up with every signature."""
 
     def __init__(self) -> None:
-        self.private = ec.generate_private_key(ec.SECP256R1())
-        self.public = self.private.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
-        self.handle = os.urandom(48)
+        super().__init__()
         self.counter = 0
 
-    def registration(self) -> bytes:
-        return b"\x05" + self.public + bytes([len(self.handle)]) + self.handle + b"<attestation cert and signature>"
-
-    def sign(self, challenge: bytes) -> bytes:
+    def sign(self, challenge: bytes) -> dict:
         self.counter += 1
-        head = b"\x01" + self.counter.to_bytes(4, "big")
-        return head + self.private.sign(APP_PARAM + head + challenge, ec.ECDSA(hashes.SHA256()))
+        auth = self.rp_hash + bytes([0x05]) + self.counter.to_bytes(4, "big")
+        cd = self.client_data("webauthn.get", challenge)
+        sig = self.private.sign(auth + __import__("hashlib").sha256(cd).digest(), ec.ECDSA(hashes.SHA256()))
+        return {"credential_id": passkeys.b64url(self.id), "client_data": b64(cd), "authenticator_data": b64(auth), "signature": b64(sig)}
 
 
 class FakePhone:
@@ -124,6 +172,7 @@ async def _no_sleep(seconds):
 
 @pytest.fixture
 def app(hub):
+    hub.settings = dataclasses.replace(hub.settings, passkey_rp_id=RP_ID, passkey_certs=(CERT,))
     return create_app(hub, SETUP, lifespan_hub=False)
 
 
@@ -152,10 +201,10 @@ async def pair(c, phone: FakePhone, key: FakeKey, pin: str, first: bool, name: s
         "nonce": n, "device_id": phone.id, "name": name, "pin_seen": pin,
         "device_key": b64(phone.spki(phone.device)), "presence_key": b64(phone.spki(phone.presence)),
         "device_sig": phone.sign(phone.device, device_message("pair", n, pin)),
-        "assertion": b64(key.sign(challenge_param("pair", n, payload))),
+        "passkey": key.sign(challenge_param("pair", n, payload)),
     }
     if first:
-        body["registration"] = b64(key.registration())
+        body["passkey_registration"] = key.registration(n)
     return await c.post("/api/security/pair", json=body)
 
 
@@ -206,7 +255,7 @@ async def test_first_phone_pairs_with_the_setup_token_which_then_stays_on_the_ma
     assert "&t=" not in connect_link(hub.settings, new_token)
 
 
-async def test_new_phones_need_the_security_key_and_forged_rows_are_refused(hub, app):
+async def test_new_phones_need_an_owner_key_and_forged_rows_are_refused(hub, app):
     pin = tls.pin(hub.settings.tls_cert)
     key, first, second = FakeKey(), FakePhone(), FakePhone()
     async with lan(app, SETUP) as c:
@@ -223,7 +272,8 @@ async def test_new_phones_need_the_security_key_and_forged_rows_are_refused(hub,
         await hub.pool.execute(
             "insert into devices (id, name, device_key, presence_key, proof) values ($1, 'x', $2, $3, $4)",
             uuid.UUID(forged.id), forged.spki(forged.device), forged.spki(forged.presence),
-            {"nonce": "n", "pin_seen": pin, "assertion": b64(b"\x01\x00\x00\x00\x09" + b"0" * 70)},
+            {"nonce": "n", "pin_seen": pin, "passkey": {"credential_id": passkeys.b64url(key.id), "client_data": b64(b"{}"),
+                                                         "authenticator_data": b64(b"0" * 37), "signature": b64(b"0" * 70)}},
         )
         assert (await session(c, forged, pin)).status_code == 403
 
@@ -245,9 +295,9 @@ async def test_keys_and_phone_removal_need_the_fingerprint_or_the_key(hub, app):
         # Past the fingerprint check (what follows is the profile's own answer: not managed here, or incomplete).
         assert (await c.post("/api/profiles", content=body, headers={**headers, "X-Krewd-Presence": good})).status_code not in (401, 403)
         n = (await nonce(c, "revoke"))["nonce"]
-        assert (await c.post(f"/api/security/devices/{other.id}/revoke", json={"nonce": n, "assertion": b64(FakeKey().sign(challenge_param("revoke", n, other.id)))})).status_code == 403
+        assert (await c.post(f"/api/security/devices/{other.id}/revoke", json={"nonce": n, "passkey": FakeKey().sign(challenge_param("revoke", n, other.id))})).status_code == 403
         n = (await nonce(c, "revoke"))["nonce"]
-        done = await c.post(f"/api/security/devices/{other.id}/revoke", json={"nonce": n, "assertion": b64(key.sign(challenge_param("revoke", n, other.id)))})
+        done = await c.post(f"/api/security/devices/{other.id}/revoke", json={"nonce": n, "passkey": key.sign(challenge_param("revoke", n, other.id))})
         assert done.status_code == 200
     async with lan(app) as c:
         assert (await session(c, other, pin)).status_code == 401
@@ -320,61 +370,9 @@ async def test_sign_in_requests_go_from_the_phone_into_the_page_and_nowhere_else
         assert done["status"] == "filled" and secret not in json.dumps(done)
 
 
-# phone passkeys
-
-RP_ID = "owner.example.com"
-CERT = "7d4f9ce39a3ba7d14e972ffd7483192f0182dfb5ec6782522d913ba9ee44ddac"
-
-
-def _cbor(v) -> bytes:
-    def head(major: int, n: int) -> bytes:
-        if n < 24:
-            return bytes([major << 5 | n])
-        for info, size in ((24, 1), (25, 2), (26, 4)):
-            if n < 1 << (8 * size):
-                return bytes([major << 5 | info]) + n.to_bytes(size, "big")
-        raise ValueError
-    if isinstance(v, int):
-        return head(0, v) if v >= 0 else head(1, -1 - v)
-    if isinstance(v, bytes):
-        return head(2, len(v)) + v
-    if isinstance(v, str):
-        return head(3, len(v.encode())) + v.encode()
-    if isinstance(v, dict):
-        return head(5, len(v)) + b"".join(_cbor(k) + _cbor(x) for k, x in v.items())
-    raise TypeError(v)
-
-
-class FakePasskey:
-    """A phone passkey as Android's Credential Manager answers for the Krewd app (origin = its signing certificate)."""
-
-    def __init__(self, rp_id: str = RP_ID, cert: str = CERT) -> None:
-        self.private = ec.generate_private_key(ec.SECP256R1())
-        self.id = os.urandom(16)
-        self.rp_hash = __import__("hashlib").sha256(rp_id.encode()).digest()
-        self.origin = passkeys.apk_origin(cert)
-
-    def client_data(self, kind: str, challenge: bytes) -> bytes:
-        return json.dumps({"type": kind, "challenge": passkeys.b64url(challenge), "origin": self.origin}).encode()
-
-    def registration(self, nonce: str) -> dict:
-        nums = self.private.public_key().public_numbers()
-        cose = _cbor({1: 2, 3: -7, -1: 1, -2: nums.x.to_bytes(32, "big"), -3: nums.y.to_bytes(32, "big")})
-        auth = self.rp_hash + bytes([0x45]) + (0).to_bytes(4, "big") + bytes(16) + len(self.id).to_bytes(2, "big") + self.id + cose
-        att = _cbor({"fmt": "none", "attStmt": {}, "authData": auth})
-        return {"client_data": b64(self.client_data("webauthn.create", register_challenge(nonce))), "attestation_object": b64(att)}
-
-    def sign(self, challenge: bytes) -> dict:
-        auth = self.rp_hash + bytes([0x05]) + (0).to_bytes(4, "big")  # Google Password Manager keeps the counter at 0
-        cd = self.client_data("webauthn.get", challenge)
-        sig = self.private.sign(auth + __import__("hashlib").sha256(cd).digest(), ec.ECDSA(hashes.SHA256()))
-        return {"credential_id": passkeys.b64url(self.id), "client_data": b64(cd), "authenticator_data": b64(auth), "signature": b64(sig)}
-
-
 @pytest.fixture
-def pk_app(hub):
-    hub.settings = dataclasses.replace(hub.settings, passkey_rp_id=RP_ID, passkey_certs=(CERT,))
-    return create_app(hub, SETUP, lifespan_hub=False)
+def pk_app(app):
+    return app
 
 
 async def pair_pk(c, phone: FakePhone, pk: FakePasskey, pin: str, first: bool) -> httpx.Response:
@@ -414,7 +412,7 @@ async def test_a_phone_passkey_sets_krewd_up_and_pairs_phones(hub, pk_app):
         assert links[0]["target"]["sha256_cert_fingerprints"][0].startswith("7D:4F:9C")
 
 
-async def test_passkey_next_to_the_security_key_added_and_removed_with_an_owner_key(hub, pk_app):
+async def test_a_second_passkey_added_and_removed_with_an_owner_key(hub, pk_app):
     pin = tls.pin(hub.settings.tls_cert)
     key, pk, phone, other = FakeKey(), FakePasskey(), FakePhone(), FakePhone()
     async with lan(pk_app, SETUP) as c:
@@ -425,16 +423,16 @@ async def test_passkey_next_to_the_security_key_added_and_removed_with_an_owner_
         reg = pk.registration(n)
         blob = base64.b64decode(reg["attestation_object"])
         wrong = {"nonce": n, "kind": "passkey", "name": "Pixel passkey", "passkey_registration": reg,
-                 "assertion": b64(FakeKey().sign(challenge_param("add-key", n, key_digest(blob))))}
+                 "passkey": FakeKey().sign(challenge_param("add-key", n, key_digest(blob)))}
         assert (await c.post("/api/security/keys", json=wrong)).status_code == 403
         n = (await nonce(c, "add-key"))["nonce"]
         reg = pk.registration(n)
         body = {"nonce": n, "kind": "passkey", "name": "Pixel passkey", "passkey_registration": reg,
-                "assertion": b64(key.sign(challenge_param("add-key", n, key_digest(base64.b64decode(reg["attestation_object"])))))}
+                "passkey": key.sign(challenge_param("add-key", n, key_digest(base64.b64decode(reg["attestation_object"]))))}
         added = await c.post("/api/security/keys", json=body)
         assert added.status_code == 201, added.text
         pk_id = added.json()["id"]
-        assert [k["kind"] for k in (await c.get("/api/security")).json()["keys"]] == ["u2f", "passkey"]
+        assert [k["kind"] for k in (await c.get("/api/security")).json()["keys"]] == ["passkey", "passkey"]
     async with lan(pk_app) as c:
         # Both keys pair phones now.
         assert (await pair_pk(c, other, pk, pin, first=False)).status_code == 201
@@ -449,34 +447,198 @@ async def test_passkey_next_to_the_security_key_added_and_removed_with_an_owner_
         assert r.status_code == 200
         # Removing the passkey (signed by the security key): the phone added with it goes too.
         n = (await nonce(c, "remove-key"))["nonce"]
-        r = await c.post(f"/api/security/keys/{pk_id}/remove", json={"nonce": n, "assertion": b64(key.sign(challenge_param("remove-key", n, pk_id)))})
+        r = await c.post(f"/api/security/keys/{pk_id}/remove", json={"nonce": n, "passkey": key.sign(challenge_param("remove-key", n, pk_id))})
         assert r.status_code == 200, r.text
         assert r.json()["phones_removed"] == [other.id]
         state = (await c.get("/api/security")).json()
-        assert [k["kind"] for k in state["keys"]] == ["u2f"]
+        assert [k["id"] for k in state["keys"]] != [pk_id] and len(state["keys"]) == 1
         # The last key stays.
-        u2f_id = state["keys"][0]["id"]
+        last_id = state["keys"][0]["id"]
         n = (await nonce(c, "remove-key"))["nonce"]
-        r = await c.post(f"/api/security/keys/{u2f_id}/remove", json={"nonce": n, "assertion": b64(key.sign(challenge_param("remove-key", n, u2f_id)))})
+        r = await c.post(f"/api/security/keys/{last_id}/remove", json={"nonce": n, "passkey": key.sign(challenge_param("remove-key", n, last_id))})
         assert r.status_code == 409
     async with lan(pk_app) as c:
         assert (await session(c, other, pin)).status_code == 401
         assert (await session(c, phone, pin)).status_code == 200
 
 
-async def test_owner_json_from_before_passkeys_still_works(hub, app):
+# browsers (the web app)
+
+WEB = "https://krewd.home.owner.example.com"
+
+
+class FakeWebPasskey(FakePasskey):
+    """A WebAuthn credential used from the web app in a browser: its origin is the page's, not the app's."""
+
+    def __init__(self, private=None, origin: str = WEB) -> None:
+        super().__init__()
+        if private is not None:
+            self.private = private
+        self.origin = origin
+
+    def registration_for(self, challenge: bytes) -> dict:
+        nums = self.private.public_key().public_numbers()
+        cose = _cbor({1: 2, 3: -7, -1: 1, -2: nums.x.to_bytes(32, "big"), -3: nums.y.to_bytes(32, "big")})
+        auth = self.rp_hash + bytes([0x45]) + (0).to_bytes(4, "big") + bytes(16) + len(self.id).to_bytes(2, "big") + self.id + cose
+        att = _cbor({"fmt": "none", "attStmt": {}, "authData": auth})
+        return {"client_data": b64(self.client_data("webauthn.create", challenge)), "attestation_object": b64(att)}
+
+    def spki(self) -> bytes:
+        return self.private.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+
+
+def proxied(app, auth: str | None = None) -> httpx.AsyncClient:
+    """The web app in a browser, through the HTTPS proxy in front of Krewd (Caddy), which connects from loopback."""
+    headers = {"Authorization": f"Bearer {auth}"} if auth else {}
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 5000)),
+                             base_url="https://krewd.home.owner.example.com", headers=headers)
+
+
+@pytest.fixture
+def web_app(hub, tmp_path):
+    dist = tmp_path / "web"
+    (dist / "assets").mkdir(parents=True)
+    (dist / "index.html").write_text("<!doctype html><title>Krewd</title>")
+    (dist / "assets" / "app-1234.js").write_text("console.log('krewd')")
+    hub.settings = dataclasses.replace(hub.settings, passkey_rp_id=RP_ID, passkey_certs=(CERT,), web_origins=(WEB,), web_dir=dist)
+    return create_app(hub, SETUP, lifespan_hub=False)
+
+
+async def pair_browser(c, browser: FakePhone, owner: FakePasskey, touch: FakeWebPasskey, name: str = "Chrome on Mac") -> httpx.Response:
+    from krewd_server.security import presence_register_challenge
+    n = (await nonce(c, "pair"))["nonce"]
+    payload = pair_payload(browser.id, browser.spki(browser.device), touch.spki(), "")
+    return await c.post("/api/security/pair", json={
+        "kind": "browser", "nonce": n, "device_id": browser.id, "name": name, "pin_seen": "",
+        "device_key": b64(browser.spki(browser.device)), "presence_key": b64(touch.spki()),
+        "device_sig": browser.sign(browser.device, device_message("pair", n, "")),
+        "presence_registration": touch.registration_for(presence_register_challenge(n, browser.id)),
+        "passkey": owner.sign(challenge_param("pair", n, payload)),
+    })
+
+
+async def touch_presence(c, touch: FakeWebPasskey, method: str, path: str, body: bytes) -> str:
+    n = (await nonce(c, "presence"))["nonce"]
+    answer = touch.sign(__import__("hashlib").sha256(presence_message(n, method, path, body)).digest())
+    return n + "." + b64(json.dumps(answer).encode())
+
+
+async def test_a_browser_pairs_with_an_owner_passkey_and_uses_touch_id_for_presence(hub, web_app):
     pin = tls.pin(hub.settings.tls_cert)
-    key, phone = FakeKey(), FakePhone()
-    async with lan(app, SETUP) as c:
-        assert (await pair(c, phone, key, pin, first=True)).status_code == 201
-    owner = hub.settings.token_file.parent / "owner.json"
-    k = json.loads(owner.read_text())["keys"][0]
-    owner.write_text(json.dumps({"public_key": k["public_key"], "key_handle": k["key_handle"], "counter": k["counter"]}))
-    # Phones paired before passkeys have no "key" in their proof.
-    row = await hub.pool.fetchrow("select proof from devices")
-    proof = {f: v for f, v in row["proof"].items() if f != "key"}
-    await hub.pool.execute("update devices set proof = $1", proof)
-    fresh = create_app(hub, hub.settings.token_file.read_text().strip(), lifespan_hub=False)
-    async with lan(fresh) as c:
+    phone_pk, phone = FakePasskey(), FakePhone()
+    async with lan(web_app, SETUP) as c:
+        assert (await pair_pk(c, phone, phone_pk, pin, first=True)).status_code == 201
+    owner_on_web = FakeWebPasskey(private=phone_pk.private)
+    owner_on_web.id = phone_pk.id
+    browser, touch = FakePhone(), FakeWebPasskey()
+    async with proxied(web_app) as c:
+        assert (await nonce(c, "pair"))["browsers"] is True
+        # The owner passkey used from another site, a presence credential made elsewhere, or by another page: refused.
+        evil = FakeWebPasskey(private=phone_pk.private, origin="https://evil.example")
+        evil.id = phone_pk.id
+        assert (await pair_browser(c, browser, evil, touch)).status_code == 403
+        assert (await pair_browser(c, browser, owner_on_web, FakeWebPasskey(origin="https://evil.example"))).status_code == 403
+        assert (await pair_browser(c, browser, FakeWebPasskey(), touch)).status_code == 403  # not an owner key
+        paired = await pair_browser(c, browser, owner_on_web, touch)
+        assert paired.status_code == 201, paired.text
+        sess = paired.json()["session"]
+        assert (await session(c, browser, "")).status_code == 200
+    async with proxied(web_app, sess) as c:
+        state = (await c.get("/api/security")).json()
+        assert {(d["name"], d["kind"], d["current"]) for d in state["devices"]} == {("Pixel", "phone", False), ("Chrome on Mac", "browser", True)}
+        body = json.dumps({"name": "GW", "key": "secret-key-123"}).encode()
+        headers = {"Content-Type": "application/json"}
+        assert (await c.post("/api/profiles", content=body, headers=headers)).status_code == 403
+        wrong_body = await touch_presence(c, touch, "POST", "/api/profiles", b"other")
+        assert (await c.post("/api/profiles", content=body, headers={**headers, "X-Krewd-Presence": wrong_body})).status_code == 403
+        other_cred = await touch_presence(c, FakeWebPasskey(), "POST", "/api/profiles", body)
+        assert (await c.post("/api/profiles", content=body, headers={**headers, "X-Krewd-Presence": other_cred})).status_code == 403
+        good = await touch_presence(c, touch, "POST", "/api/profiles", body)
+        assert (await c.post("/api/profiles", content=body, headers={**headers, "X-Krewd-Presence": good})).status_code not in (401, 403)
+        # A phone's kind of presence answer (a raw P-256 signature) does not count for a browser.
+        n = (await nonce(c, "presence"))["nonce"]
+        raw = n + "." + browser.sign(browser.presence, presence_message(n, "POST", "/api/profiles", body))
+        assert (await c.post("/api/profiles", content=body, headers={**headers, "X-Krewd-Presence": raw})).status_code in (403, 422)
+
+
+async def test_browsers_cannot_set_krewd_up_or_pair_without_web_origins(hub, web_app, app):
+    owner, browser, touch = FakeWebPasskey(), FakePhone(), FakeWebPasskey()
+    async with proxied(web_app, SETUP) as c:
+        assert (await pair_browser(c, browser, owner, touch)).status_code == 409  # set up from the phone first
+    pin = tls.pin(hub.settings.tls_cert)
+    phone_pk = FakePasskey()
+    async with lan(web_app, SETUP) as c:
+        assert (await pair_pk(c, FakePhone(), phone_pk, pin, first=True)).status_code == 201
+    hub.settings = dataclasses.replace(hub.settings, web_origins=())
+    plain = create_app(hub, SETUP, lifespan_hub=False)
+    owner_on_web = FakeWebPasskey(private=phone_pk.private)
+    owner_on_web.id = phone_pk.id
+    async with proxied(plain) as c:
+        assert (await nonce(c, "pair"))["browsers"] is False
+        assert (await pair_browser(c, browser, owner_on_web, touch)).status_code == 409
+
+
+async def test_the_web_app_is_served_with_strict_headers_and_the_api_stays_the_api(hub, web_app):
+    async with proxied(web_app) as c:
+        page = await c.get("/")
+        assert page.status_code == 200 and "Krewd" in page.text
+        assert "script-src 'self';" in page.headers["content-security-policy"]
+        assert page.headers["cache-control"] == "no-cache" and page.headers["x-frame-options"] == "DENY"
+        assert (await c.get("/chat/0b0e8c1e-0000-4000-8000-000000000000")).text == page.text  # the app's own pages
+        asset = await c.get("/assets/app-1234.js")
+        assert asset.status_code == 200 and "immutable" in asset.headers["cache-control"]
+        assert (await c.get("/assets/missing.js")).status_code == 404
+        # Paths that climb out of the app's folder never reach a file there: the app's page or 404.
+        for path in ("/../../etc/passwd", "/assets/%2e%2e/%2e%2e/%2e%2e/etc/passwd", "/%2e%2e/%2e%2e/etc/hosts"):
+            r = await c.get(path)
+            assert r.status_code == 404 or r.text == page.text, path
+        assert (await c.get("/api/nothing-here")).status_code == 404
+        assert (await c.get("/api/sessions")).status_code == 401
+        assert (await c.get("/api/health")).json()["ok"] is True
+        assert (await c.get("/.well-known/assetlinks.json")).status_code == 200
+
+
+async def test_a_paired_browser_adds_a_security_key_passkey_and_a_phone_moves_to_it(hub, web_app):
+    pin = tls.pin(hub.settings.tls_cert)
+    phone_pk, phone = FakePasskey(), FakePhone()
+    async with lan(web_app, SETUP) as c:
+        assert (await pair_pk(c, phone, phone_pk, pin, first=True)).status_code == 201
+    owner_on_web = FakeWebPasskey(private=phone_pk.private)
+    owner_on_web.id = phone_pk.id
+    browser, touch = FakePhone(), FakeWebPasskey()
+    async with proxied(web_app) as c:
+        sess = (await pair_browser(c, browser, owner_on_web, touch)).json()["session"]
+    yubi = FakeWebPasskey()
+
+    async def offer(c, signer, made: FakeWebPasskey):
+        n = (await nonce(c, "add-key"))["nonce"]
+        reg = {**made.registration_for(register_challenge(n)), "transports": ["usb", "nfc", "telepathy"]}
+        body = {"nonce": n, "kind": "passkey", "name": "Security key passkey", "passkey_registration": reg}
+        if signer:
+            body["passkey"] = signer.sign(challenge_param("add-key", n, key_digest(base64.b64decode(reg["attestation_object"]))))
+        return await c.post("/api/security/keys", json=body)
+
+    async with proxied(web_app, sess) as c:
+        assert (await offer(c, None, yubi)).status_code == 403  # no owner key signed it
+        assert (await offer(c, FakeWebPasskey(), yubi)).status_code == 403  # not an owner key
+        assert (await offer(c, owner_on_web, FakeWebPasskey(origin="https://evil.example"))).status_code == 403  # made elsewhere
+        added = await offer(c, owner_on_web, yubi)
+        assert added.status_code == 201, added.text
+        assert added.json()["transports"] == ["nfc", "usb"]
+        yubi_id = added.json()["id"]
+    # The phone moves to the security key passkey in place (same id and keys, used from the app); then the phone
+    # passkey goes, taking only the browser added with it.
+    in_app = FakeWebPasskey(private=yubi.private, origin=FakePasskey().origin)
+    in_app.id = yubi.id
+    async with lan(web_app) as c:
+        assert (await pair_pk(c, phone, in_app, pin, first=False)).status_code == 201
+        sess = (await session(c, phone, pin)).json()["session"]
+    async with lan(web_app, sess) as c:
+        state = (await c.get("/api/security")).json()
+        assert {d["id"]: d["key"] for d in state["devices"] if d["kind"] == "phone"} == {phone.id: yubi_id}
+        old = next(k["id"] for k in state["keys"] if k["id"] != yubi_id)
+        n = (await nonce(c, "remove-key"))["nonce"]
+        r = await c.post(f"/api/security/keys/{old}/remove", json={"nonce": n, "passkey": in_app.sign(challenge_param("remove-key", n, old))})
+        assert r.status_code == 200 and r.json()["phones_removed"] == [browser.id], r.text
+    async with lan(web_app) as c:
         assert (await session(c, phone, pin)).status_code == 200
-        assert (await pair(c, FakePhone(), key, pin, first=False)).status_code == 201

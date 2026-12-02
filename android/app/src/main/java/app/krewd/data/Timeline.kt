@@ -144,8 +144,18 @@ class Timeline {
             }
             "message" -> {
                 val key = messages[p.optString("id")] ?: return false
-                val item = items[index[key] ?: return false] as? UserItem ?: return false
-                put(key, item.copy(state = p.optString("state"), how = p.optStringOrNull("delivered_how")))
+                val at = index[key] ?: return false
+                val item = items[at] as? UserItem ?: return false
+                val state = p.optString("state")
+                val updated = item.copy(state = state, how = p.optStringOrNull("delivered_how"))
+                val waited = item.state == "queued" || item.state == "steering"
+                when {
+                    state == "withdrawn" -> remove(at)  // taken back before it ran: gone from the chat
+                    // A message that waited joins the chat where it was sent to the agent (or stopped), not where
+                    // it was written.
+                    waited && state != "queued" && state != "steering" -> { remove(at); add(updated) }
+                    else -> put(key, updated)
+                }
             }
             "text" -> {
                 val key = "text-" + p.optString("message_id", event.seq.toString())
@@ -230,6 +240,12 @@ class Timeline {
         val closedKey = key.replace("plan-open", "plan")
         items[at] = plan.copy(key = closedKey)
         index[closedKey] = at
+    }
+
+    private fun remove(at: Int) {
+        items.removeAt(at)
+        index.clear()
+        items.forEachIndexed { i, it -> index[it.key] = i }
     }
 
     private fun add(item: ChatItem) {

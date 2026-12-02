@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -83,6 +84,71 @@ fun rememberFilePicker(onPicked: (List<Uri>) -> Unit): () -> Unit {
         if (uris.isNotEmpty()) onPicked(uris)
     }
     return { launcher.launch(arrayOf("*/*")) }
+}
+
+/**
+ * Takes a photo with the phone's camera app; call the returned function to open it. The photo is written to the
+ * app's cache (camera/, shared only with the camera app through a granted link) and handed to [onTaken], which
+ * copies it into the outbox like a picked file. Earlier photos there are removed first.
+ */
+@Composable
+fun rememberCamera(onTaken: (Uri) -> Unit): () -> Unit {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var target by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
+        val uri = target?.let(Uri::parse)
+        target = null
+        if (saved && uri != null) onTaken(uri)
+    }
+    return {
+        val dir = java.io.File(context.cacheDir, "camera").apply { mkdirs() }
+        dir.listFiles()?.forEach { it.delete() }
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
+        val file = java.io.File(dir, "photo-$stamp.jpg")
+        val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.images", file)
+        target = uri.toString()
+        try {
+            launcher.launch(uri)
+        } catch (e: android.content.ActivityNotFoundException) {
+            target = null
+            android.widget.Toast.makeText(context, "No camera app on this phone", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+}
+
+/**
+ * The composer's + menu: take a photo or attach files. A glass card when glass is on, as the delivery menu.
+ */
+@Composable
+fun AddCard(backdrop: GlassBackdrop?, onCamera: () -> Unit, onFiles: () -> Unit, modifier: Modifier = Modifier) {
+    val body: @Composable () -> Unit = {
+        Column(Modifier.padding(vertical = 6.dp)) {
+            AddOption(R.drawable.ic_ph_camera_24, "Camera", onCamera)
+            AddOption(R.drawable.ic_attach_24, "Attach files", onFiles)
+        }
+    }
+    if (backdrop != null) {
+        GlassSurface(backdrop = backdrop, modifier = modifier.width(208.dp), shape = GlassShape.rounded(22.dp)) { body() }
+    } else {
+        Surface(
+            modifier = modifier.width(208.dp),
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+            shadowElevation = 3.dp,
+        ) { body() }
+    }
+}
+
+@Composable
+private fun AddOption(icon: Int, label: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(22.dp))
+        Text(label, style = MaterialTheme.typography.bodyLarge)
+    }
 }
 
 /**

@@ -19,7 +19,7 @@ import pytest
 from krewd_server import db
 from krewd_server.api import create_app
 from krewd_server.config import Engine, Settings, load_env_file
-from krewd_server.hub import Hub, NotFound
+from krewd_server.hub import Conflict, Hub, NotFound
 
 load_env_file()
 DATABASE_URL = os.environ.get("KREWD_TEST_DATABASE_URL")
@@ -328,6 +328,48 @@ async def test_queue_waits_for_the_turn_and_resends_are_idempotent(hub):
     assert [e["kind"] for e in events].count("turn_end") == 2
 
 
+async def test_messages_queued_during_a_turn_go_together_as_one_turn(hub):
+    session = await hub.create_session("slow")
+    sid = uuid.UUID(session["id"])
+    await wait_for(hub, sid, "turn_start")
+    one = await hub.send(sid, "q:one", delivery="queue")
+    two = await hub.send(sid, "q:two", delivery="queue")
+    three = await hub.send(sid, "q:three", delivery="queue")
+    assert {one["state"], two["state"], three["state"]} == {"queued"}
+    for _ in range(300):
+        events = await hub.events(0, sid)
+        if [e["kind"] for e in events].count("turn_end") == 2:
+            break
+        await asyncio.sleep(0.05)
+    assert [e["kind"] for e in events].count("turn_end") == 2  # the slow turn, then one turn for all three
+    assert "together=q:one,q:two,q:three" in assistant_text(events)
+    rows = await hub.pool.fetch("select state, delivered_how from messages where session_id = $1 and text like 'q:%'", sid)
+    assert {(r["state"], r["delivered_how"]) for r in rows} == {("delivered", "started")}
+    with pytest.raises(Conflict):  # sent: no longer taken back
+        await hub.withdraw(sid, uuid.UUID(one["id"]))
+
+
+async def test_a_queued_message_can_be_taken_back_before_it_runs(hub):
+    session = await hub.create_session("slow")
+    sid = uuid.UUID(session["id"])
+    await wait_for(hub, sid, "turn_start")
+    keep = await hub.send(sid, "q:keep", delivery="queue")
+    drop = await hub.send(sid, "q:drop", delivery="queue")
+    await hub.send(sid, "q:also", delivery="queue")
+    taken = await hub.withdraw(sid, uuid.UUID(drop["id"]))
+    assert taken["state"] == "withdrawn"
+    delivered = await wait_for(hub, sid, "message", lambda p: p["id"] == keep["id"] and p["state"] == "delivered", timeout=20)
+    assert delivered["delivered_how"] == "started"
+    for _ in range(300):
+        events = await hub.events(0, sid)
+        if [e["kind"] for e in events].count("turn_end") == 2:
+            break
+        await asyncio.sleep(0.05)
+    assert "together=q:keep,q:also" in assistant_text(events)
+    rows = await hub.pool.fetch("select text, state from messages where session_id = $1 and text like 'q:%'", sid)
+    assert {(r["text"], r["state"]) for r in rows} == {("q:keep", "delivered"), ("q:drop", "withdrawn"), ("q:also", "delivered")}
+
+
 async def test_interrupt_stops_the_turn_then_sends(hub):
     session = await hub.create_session("slow")
     sid = uuid.UUID(session["id"])
@@ -472,6 +514,21 @@ async def test_files_the_agent_names_are_handed_back(hub):
         assert rest.status_code == 206 and rest.content == b"-1.4 test"
         for outside in (f"{shared}/escape.txt", f"{hub.settings.workdir}/secret.txt", f"{shared}/../secret.txt", "secret.txt"):
             assert (await client.get("/api/files", params={"path": outside}, headers=headers)).status_code == 404
+
+        # The web app hands downloads to the browser: a one-time ticket, posted in a form (no token in a URL).
+        from urllib.parse import quote
+        api_path = f"/api/files?path={quote(f'{shared}/report.pdf')}"
+        assert (await client.post("/api/downloads", json={"path": api_path})).status_code == 401
+        ticket = (await client.post("/api/downloads", json={"path": api_path, "name": "../Q3 report.pdf"}, headers=headers)).json()["ticket"]
+        form = {"Content-Type": "application/x-www-form-urlencoded"}
+        got = await client.post("/api/downloads/fetch", content=f"ticket={ticket}", headers=form)
+        assert got.status_code == 200 and got.content == b"%PDF-1.4 test"
+        assert got.headers["content-disposition"].startswith("attachment;") and "Q3%20report.pdf" in got.headers["content-disposition"]
+        assert (await client.post("/api/downloads/fetch", content=f"ticket={ticket}", headers=form)).status_code == 204  # once
+        assert (await client.post("/api/downloads/fetch", content="ticket=made-up", headers=form)).status_code == 204
+        for outside in (f"/api/files?path={quote(f'{hub.settings.workdir}/secret.txt')}", "/api/attachments/..%2Fsecret.txt",
+                        "https://elsewhere.example/api/files?path=x", "/api/sessions"):
+            assert (await client.post("/api/downloads", json={"path": outside}, headers=headers)).status_code == 404
 
 
 async def test_images_in_tool_results_become_files_not_text(hub):

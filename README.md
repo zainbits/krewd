@@ -58,11 +58,14 @@ them from anywhere.
   secure sheet on the phone, where Bitwarden or any Android password manager offers the saved login for that
   very site and Krewd types it into
   the page. The agent never sees it, and nothing is stored or logged.
-- **Hardware-key security.** Phones pair with your FIDO security key (USB-C or NFC) or your phone passkey. Keys and
+- **Hardware-key security.** Phones and browsers pair with your passkey: on your security key (USB-C or NFC, PIN and touch) or your phone. Keys and
   sign-ins need your fingerprint. HTTPS everywhere with Krewd's own pinned certificate; one QR code
   connects a new phone.
 - **Files both ways.** Attach anything to a task; agents hand files back. Markdown, PDF and HTML open right in
   the app, like artifacts; anything else downloads.
+- **On the desktop too.** The same Krewd in Chrome on your computer, served by your own server: the tasks, chats,
+  approvals and Needs you cards side by side, with the phone's look and colours. A browser is added with your
+  passkey like a phone, and keeps its keys where even the page cannot copy them.
 - **Your agents' own commands and skills.** The composer suggests each agent's slash commands and
   skills as you type.
 - **Alerts that arrive.** Push through your own free Firebase project (optional): the push carries only an id,
@@ -104,6 +107,7 @@ flowchart LR
   log in PostgreSQL (the phone can drop off at any moment and catch up), approvals, routines, the
   browser bridge and security.
 - **App** (`android/`, Kotlin, Jetpack Compose): tasks, chats, routines, the live browser and settings.
+- **Web app** (`web/`, React and TypeScript): the desktop client, built into `web/dist` and served by the server at `/`.
 - **Agents**: whatever `~/.config/krewd/engines.toml` lists. Instructions come from `AGENTS.md`, skills
   from `~/.agents/skills`, the browser through [browser-harness](https://github.com/browser-use/browser-harness).
 
@@ -119,8 +123,8 @@ git clone https://github.com/zainbits/krewd.git && cd krewd
 ./master.sh token     # QR code to connect the phone
 ```
 
-Build and install the app with `./master.sh app`, scan the QR code, then pair the phone with your
-security key in Settings > Security. `./master.sh doctor` checks everything and says how to fix
+Build and install the app with `./master.sh app`, scan the QR code, then set the phone up with your
+passkey (security key or phone) in Settings > Security. `./master.sh doctor` checks everything and says how to fix
 what it finds. The full guide for people and coding agents is [AGENTS.md](AGENTS.md); the HTTP API
 is in [docs/api.md](docs/api.md).
 

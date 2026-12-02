@@ -38,6 +38,6 @@ Keep it stopped between recordings. After a new feature: `up`, `reset`, `seed`, 
 
 `app.krewd.demo` installs beside the real app and is the same app, with one difference: screen
 recording and screenshots are allowed on the sign-in sheet, so videos can show it. Connect it with
-`./master.sh demo token`, then pair it with your security key in Settings > Security as usual.
+`./master.sh demo token`, then set it up with your passkey in Settings > Security as usual.
 
 The sign-in scene uses a public practice site: username `student`, password `Password123`.

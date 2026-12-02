@@ -18,7 +18,7 @@
     krewd needs list | done KEY | dismiss KEY            the open cards; close one you added
     krewd alert test [--level action|urgent]             the owner's end-to-end test of a notification level
     krewd secret request [--field KIND[:LABEL[:SELECTOR]]]... [--submit enter|none|SELECTOR] --reason TEXT [--tab ID]
-    krewd security status | revoke PHONE | remove-key ID | reset   the owner's phones and keys (this machine only)
+    krewd security status | revoke PHONE | remove-key ID | reset   the owner's phones, browsers and keys (this machine only)
     krewd browser tabs                       the agents' Brave tabs with their view (vertical or horizontal)
     krewd browser view TAB vertical|horizontal   lay a tab out for the phone or the normal window
 
@@ -522,11 +522,12 @@ def _security(args: argparse.Namespace) -> int:
         print("Owner keys: " + (str(len(keys)) if keys else "none yet (setup: ./master.sh token)"))
         names = {k["id"]: k["name"] for k in keys}
         for k in keys:
-            kind = "phone passkey" if k["kind"] == "passkey" else "security key"
+            transports = set(k.get("transports") or [])
+            kind = "passkey on a security key" if transports & {"usb", "nfc"} and "internal" not in transports else "passkey"
             print(f"  {k['id']}  {k['name']} ({kind})")
         print("Passkeys: " + (f"on, for {state['passkey_rp_id']}" if state.get("passkey_rp_id") else
                               "off (KREWD_PASSKEY_RP_ID and KREWD_PASSKEY_CERTS in krewd.env)"))
-        print("Phones:")
+        print("Phones and browsers:")
         for d in state["devices"]:
             via = names.get(d.get("key") or "", "no valid key")
             print(f"  {d['id'][:8]}  {d['name']}  added with {via} {_when(d['created_at'])}, last seen {_when(d['last_seen'])}")
@@ -592,7 +593,7 @@ def main(argv: list[str] | None = None) -> int:
     ask.add_argument("--tab", help="the tab id (default: the tab your task is using)")
     ask.add_argument("--timeout", type=int, default=600, help="seconds to wait for the owner (default 600)")
 
-    sec = sub.add_parser("security", help="the owner's phones and security key (from this machine)")
+    sec = sub.add_parser("security", help="the owner's phones, browsers and passkeys (from this machine)")
     secsub = sec.add_subparsers(dest="security_action", required=True)
     secsub.add_parser("status")
     secsub.add_parser("revoke").add_argument("phone", help="the phone's id or its first characters")

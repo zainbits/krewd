@@ -22,7 +22,7 @@ data class ConnectionSettings(
     val addresses: List<String>,
     val token: String,
     val pin: String,
-    /** Set once this phone is paired with the owner's security key: it then signs in with its own keys. */
+    /** Set once this phone is paired with an owner passkey: it then signs in with its own keys. */
     val deviceId: String = "",
 ) {
     val paired: Boolean get() = deviceId.isNotBlank()
@@ -575,6 +575,11 @@ class KrewdApi(
     /** Move the chat to another agent after the running turn; the current agent writes a handover first. */
     fun switchEngine(id: String, engine: String) {
         obj("POST", "/api/sessions/$id/engine", JSONObject().put("engine", engine))
+    }
+
+    /** Take back one of the owner's queued messages before it runs (409 once sent or stopped). */
+    fun withdraw(sessionId: String, messageId: String) {
+        obj("POST", "/api/sessions/$sessionId/messages/$messageId/withdraw", JSONObject())
     }
 
     /** Compact the chat's agent context after the running turn (the agent's own /compact, or a handover). */

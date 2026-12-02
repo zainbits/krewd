@@ -257,6 +257,26 @@ def _prompt_text(
     return _with_chats(_with_tabs(_with_notes(text, notes), tabs), chats)
 
 
+def _merged(batch: list[Any]) -> tuple[str, list[Any], list[Any], list[Any], dict[str, Any] | None]:
+    """One turn's prompt from the owner's messages queued together: their texts in order (each with its own margin
+    notes in front), all their files, tabs and chats. One message stays as it is."""
+    first = batch[0]
+    if len(batch) == 1:
+        return first["text"], first["attachments"], first["tabs"], first["chats"], first["meta"]
+    parts, files, tabs, chats = [], [], [], []
+    for m in batch:
+        text = _with_notes(m["text"] or "", (m["meta"] or {}).get("notes"))
+        if text.strip():
+            parts.append(text)
+        files += m["attachments"] or []
+        tabs += [t for t in m["tabs"] or [] if t not in tabs]
+        chats += [c for c in m["chats"] or [] if c.get("id") not in {x.get("id") for x in chats}]
+    text = (f"The owner sent {len(batch)} messages while you were working; here they are together, in order:\n\n"
+            + "\n\n---\n\n".join(parts))
+    meta = {k: v for k, v in (first["meta"] or {}).items() if k != "notes"}
+    return text, files, tabs, chats, meta or None
+
+
 def _clean_notes(notes: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
     """Margin notes as stored: quote, note and the app's ref, strings only, quotes required."""
     out = []
@@ -1606,6 +1626,19 @@ class Hub:
         if rt.worker is None or rt.worker.done():
             rt.worker = asyncio.create_task(self._worker(rt))
 
+    async def withdraw(self, session_id: uuid.UUID, message_id: uuid.UUID) -> dict[str, Any]:
+        """Take back one of the owner's queued messages before it runs (the apps' Edit and Remove on the queue)."""
+        row = await self.pool.fetchrow(
+            """update messages set state = 'withdrawn' where id = $1 and session_id = $2 and state = 'queued'
+                   and purpose is null returning *""",
+            message_id, session_id,
+        )
+        if row is None:
+            raise Conflict("That message is no longer waiting: it has been sent or stopped")
+        await self.emit(session_id, "message", db.message_json(row))
+        await self._owed_notes([row["id"]], "was taken back by the owner before it was sent")
+        return db.message_json(row)
+
     async def cancel(self, session_id: uuid.UUID) -> None:
         """Stop: end the running turn and drop the messages still waiting behind it.
 
@@ -2093,16 +2126,36 @@ class Hub:
                 except Exception:
                     log.exception("switch failed for %s", rt.id)
                 continue
-            rt.turn_messages = [message["id"]]
+            batch = [message]
+            if not message["purpose"]:
+                batch += await self._queued_with(rt, message)
+            rt.turn_messages = [m["id"] for m in batch]
+            text, files, tabs, chats, meta = _merged(batch)
             try:
                 await self._run_turn(
-                    rt, message["text"], message["attachments"], message["tabs"], message["id"],
-                    purpose=message["purpose"], meta=message["meta"], chats=message["chats"],
+                    rt, text, files, tabs, message["id"], purpose=message["purpose"], meta=meta, chats=chats,
                 )
             except Exception:
                 log.exception("turn failed for %s", rt.id)
                 owed, rt.turn_messages = rt.turn_messages, []
                 await self._owed_notes(owed, "ended with an error")
+
+    async def _queued_with(self, rt: Runtime, first: asyncpg.Record) -> list[asyncpg.Record]:
+        """The owner's other messages queued behind [first] (up to the first one of Krewd's own, such as a routine run
+        or a compact): they go together with it as one turn, so several added while a turn ran do not each wait for a
+        turn of their own."""
+        more = []
+        for row in await self.pool.fetch(
+            """select id, purpose from messages where session_id = $1 and state = 'queued' and priority = $2
+               order by created_at""",
+            rt.id, first["priority"],
+        ):
+            if row["purpose"]:
+                break
+            delivered = await self._delivered(row["id"], "started")
+            if delivered is not None:
+                more.append(delivered)
+        return more
 
     async def _set_status(self, rt: Runtime, status: str) -> None:
         await self.pool.execute("update sessions set status = $2, updated_at = now() where id = $1", rt.id, status)

@@ -20,8 +20,8 @@ import org.json.JSONObject
 class PasskeyException(message: String) : IOException(message)
 
 /**
- * The owner's phone passkey (WebAuthn through Android's Credential Manager; kept and synced by the phone's
- * password manager, used with the fingerprint or screen lock). The app only relays the answers: the server
+ * The owner's passkeys (WebAuthn through Android's Credential Manager): one kept and synced by the phone's password
+ * manager (fingerprint or screen lock), or one on the owner's security key (PIN and touch). The app only relays the answers: the server
  * checks every signature, the relying party id and that the passkey was used by this app.
  */
 object Passkeys {
@@ -31,8 +31,12 @@ object Passkeys {
     private fun unb64url(text: String): ByteArray = Base64.decode(text, B64URL)
     private fun b64(data: ByteArray): String = Base64.encodeToString(data, Base64.NO_WRAP)
 
-    /** Makes a new passkey for Krewd on this phone. Returns {credential_id, client_data, attestation_object} for the server. */
-    suspend fun create(activity: Activity, rpId: String, challenge: ByteArray, exclude: List<String>): JSONObject {
+    /**
+     * Makes a new passkey for Krewd: on this phone, or with [securityKey] on the owner's security key (a YubiKey over
+     * USB-C or NFC; its PIN and a touch; not kept in a slot, Krewd keeps its id). Returns {credential_id, client_data,
+     * attestation_object, transports} for the server.
+     */
+    suspend fun create(activity: Activity, rpId: String, challenge: ByteArray, exclude: List<String>, securityKey: Boolean = false): JSONObject {
         val request = JSONObject()
             .put("challenge", b64url(challenge))
             .put("rp", JSONObject().put("id", rpId).put("name", "Krewd"))
@@ -41,10 +45,15 @@ object Passkeys {
             .put("timeout", 120_000)
             .put("attestation", "none")
             .put("excludeCredentials", JSONArray(exclude.map { JSONObject().put("type", "public-key").put("id", it) }))
-            .put("authenticatorSelection", JSONObject()
-                .put("authenticatorAttachment", "platform")
-                .put("residentKey", "required").put("requireResidentKey", true)
-                .put("userVerification", "required"))
+            .put("authenticatorSelection", if (securityKey)
+                JSONObject().put("authenticatorAttachment", "cross-platform")
+                    .put("residentKey", "discouraged").put("requireResidentKey", false)
+                    .put("userVerification", "required")
+            else
+                JSONObject().put("authenticatorAttachment", "platform")
+                    .put("residentKey", "required").put("requireResidentKey", true)
+                    .put("userVerification", "required"))
+        if (securityKey) request.put("hints", JSONArray().put("security-key"))
         val response = try {
             CredentialManager.create(activity).createCredential(activity, CreatePublicKeyCredentialRequest(request.toString()))
         } catch (e: CreateCredentialCancellationException) {
@@ -59,22 +68,28 @@ object Passkeys {
             .put("credential_id", json.getString("id"))
             .put("client_data", b64(unb64url(r.getString("clientDataJSON"))))
             .put("attestation_object", b64(unb64url(r.getString("attestationObject"))))
+            .put("transports", r.optJSONArray("transports") ?: JSONArray())
     }
 
-    /** Signs [challenge] with one of the owner's passkeys ([allow]: their credential ids, base64url). */
-    suspend fun sign(activity: Activity, rpId: String, challenge: ByteArray, allow: List<String>): JSONObject {
+    /**
+     * Signs [challenge] with one of the owner's passkeys ([allow]: their credential ids, base64url, each with how its
+     * authenticator is reached, so Android also offers the security key for one kept on a YubiKey).
+     */
+    suspend fun sign(activity: Activity, rpId: String, challenge: ByteArray, allow: List<Pair<String, List<String>>>): JSONObject {
         val request = JSONObject()
             .put("challenge", b64url(challenge))
             .put("rpId", rpId)
             .put("timeout", 120_000)
             .put("userVerification", "required")
-            .put("allowCredentials", JSONArray(allow.map { JSONObject().put("type", "public-key").put("id", it) }))
+            .put("allowCredentials", JSONArray(allow.map { (id, transports) ->
+                JSONObject().put("type", "public-key").put("id", id).apply { if (transports.isNotEmpty()) put("transports", JSONArray(transports)) }
+            }))
         val result = try {
             CredentialManager.create(activity).getCredential(activity, GetCredentialRequest(listOf(GetPublicKeyCredentialOption(request.toString()))))
         } catch (e: GetCredentialCancellationException) {
             throw PasskeyException("Cancelled")
         } catch (e: NoCredentialException) {
-            throw PasskeyException("No Krewd passkey on this phone (is it signed in to the same Google account?)")
+            throw PasskeyException("No Krewd passkey found (plug in or hold your security key, or check the phone is signed in to the same Google account)")
         } catch (e: GetCredentialException) {
             throw PasskeyException(explain(e.errorMessage?.toString() ?: e.type))
         }

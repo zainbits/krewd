@@ -647,13 +647,17 @@ data class Device(val id: String, val name: String, val createdAt: String, val l
     }
 }
 
-/** One of the owner's keys: the FIDO security key ("u2f") or a phone passkey ("passkey"). */
-data class OwnerKey(val id: String, val kind: String, val name: String, val keyHandle: String?, val credentialId: String?) {
-    val passkey: Boolean get() = kind == "passkey"
+/** An owner passkey: on a security key or kept by the phone's password manager. */
+data class OwnerKey(val id: String, val name: String, val credentialId: String?, val transports: List<String> = emptyList()) {
+    /** A passkey that lives on a security key (YubiKey: reached over USB or NFC), not in a password manager. */
+    val onSecurityKey: Boolean get() = transports.any { it == "usb" || it == "nfc" } && "internal" !in transports
+
+    /** What kind of key this is, for the owner. */
+    val label: String get() = if (onSecurityKey) "Passkey on a security key" else "Phone passkey"
 
     companion object {
-        fun from(o: JSONObject) = OwnerKey(o.optString("id"), o.optString("kind"), o.optString("name"),
-            o.optStringOrNull("key_handle"), o.optStringOrNull("credential_id"))
+        fun from(o: JSONObject) = OwnerKey(o.optString("id"), o.optString("name"), o.optStringOrNull("credential_id"),
+            o.optJSONArray("transports")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty())
     }
 }
 

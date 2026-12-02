@@ -122,7 +122,7 @@ fun SettingsScreen(state: UiState, viewModel: KrewdViewModel, padding: PaddingVa
                         is Connection.Offline -> "Offline: ${c.reason}"
                         Connection.Connecting -> "Connecting…"
                         Connection.NotSetUp -> if (saved.addresses.isNotEmpty() && saved.token.isBlank())
-                            "Set this phone up with your security key (Security, below)."
+                            "Set this phone up with your passkey (Security, below)."
                         else "On the server, run ./master.sh token. Scan its QR code from another device, or copy its krewd://connect link and tap Paste connect code."
                     },
                     style = MaterialTheme.typography.bodyMedium,
