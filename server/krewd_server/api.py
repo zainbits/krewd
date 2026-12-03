@@ -7,6 +7,7 @@ import asyncio
 import mimetypes
 import time
 import hmac
+import secrets as tokens
 import logging
 import uuid
 import urllib.parse
@@ -19,6 +20,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from . import __version__, tls
+from .asks import DEFAULT_SECONDS as ASK_SECONDS, MAX_SECONDS as ASK_MAX_SECONDS, Ask, Asks
 from .secrets_store import SecretRequest, Secrets, origin as url_origin, parse_fields
 from .security import Principal, Security, SecurityError
 from . import files as shared_files
@@ -328,6 +330,10 @@ class NewTab(BaseModel):
     browser: str | None = Field(default=None, max_length=32)  # a person's browser (none: main)
 
 
+class CloseUnusedTabs(BaseModel):
+    keep: list[str] = Field(default_factory=list, max_length=50)  # tabs the owner is looking at
+
+
 class BrowserUse(BaseModel):
     """`krewd browser use NAME`: the chat (by its agent session, or its id) uses that browser from now on."""
     agent_session: str | None = Field(default=None, max_length=200)
@@ -374,6 +380,27 @@ class SecretAsk(BaseModel):
     fields: list[dict[str, Any]] | None = Field(default=None, max_length=6)
     submit: str = Field(default="enter", max_length=300)
     reason: str = Field(default="", max_length=300)
+    # `krewd secret run`: the command the values go to (no tab), and the asking chat
+    command: str | None = Field(default=None, max_length=300)
+    session_id: uuid.UUID | None = None
+    agent_session: str | None = Field(default=None, max_length=200)
+
+
+class SecretTake(BaseModel):
+    claim: str = Field(max_length=100)
+
+
+class AskNew(BaseModel):
+    question: str = Field(min_length=1, max_length=2000)
+    placeholder: str = Field(default="", max_length=200)
+    multiline: bool = False
+    timeout: int = Field(default=ASK_SECONDS, ge=30, le=ASK_MAX_SECONDS)
+    session_id: uuid.UUID | None = None
+    agent_session: str | None = Field(default=None, max_length=200)
+
+
+class AskAnswer(BaseModel):
+    text: str = Field(min_length=1, max_length=20_000)
 
 
 def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
@@ -440,6 +467,7 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
     cert = hub.settings.tls_cert
     security = Security(hub.settings, hub.pool, token, tls.pin(cert) if hub.settings.tls != "off" and cert.is_file() else None)
     secrets_ = Secrets()
+    asks_ = Asks()
     app.state.security = security
 
     def principal_of(request: Request, authorization: str) -> Principal:
@@ -648,8 +676,36 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
     async def emit_secret(req: SecretRequest) -> None:
         await hub.emit(req.session_id, "secret", req.json())
 
+    async def asking_chat(session_id: uuid.UUID | None, agent_session: str | None) -> uuid.UUID:
+        """The chat a `krewd` command runs for: the one named, the agent session's, else the one chat running a turn."""
+        if session_id is not None:
+            await hub.get_session(session_id)
+            return session_id
+        found = await hub.session_of_agent(agent_session) if agent_session else None
+        if found is not None:
+            return found
+        running = [rt.id for rt in hub.runtimes.values() if rt.running]
+        if len(running) == 1:
+            return running[0]
+        raise HTTPException(422, "give the chat id (--chat-id): it is at the end of your first prompt, \"This is Krewd chat ...\"")
+
     @app.post("/api/secrets", dependencies=auth, status_code=201)
     async def ask_secret(body: SecretAsk) -> dict[str, Any]:
+        if body.command is not None:
+            command = body.command.strip()
+            if not command:
+                raise HTTPException(422, "name the command the secret goes to")
+            session_id = await asking_chat(body.session_id, body.agent_session)
+            fields = parse_fields(body.fields or [{"kind": "password", "label": "Secret"}])
+            claim = tokens.token_urlsafe(32)
+            req = secrets_.add(SecretRequest(
+                id=uuid.uuid4(), session_id=session_id, tab_id="", url="", title="", reason=body.reason.strip(),
+                fields=[{**f, "selector": None} for f in fields], submit="none", command=command, claim=claim,
+            ))
+            await emit_secret(req)
+            await hub._alert_chat(session_id, "secret", "action", "Secret for a command in {title}",
+                                  (req.reason + "\n" if req.reason else "") + command, ref_id=str(req.id))
+            return {**req.json(), "claim": claim}
         tabs = await fleet.tabs()
         tab = next((t for t in tabs if t["id"] == body.tab_id), None) if body.tab_id else None
         if tab is None and body.tab_id is None:
@@ -723,6 +779,14 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
         values = body.get("values")
         if not isinstance(values, dict) or not all(isinstance(values.get(f["name"]), str) and values.get(f["name"]) for f in req.fields):
             raise HTTPException(422, "every field needs a value")
+        if req.command is not None:
+            # No page: the values wait in memory for the asking `krewd` process, which takes them once.
+            req.values = {f["name"]: values[f["name"]] for f in req.fields}
+            req.status, req.filled_at = "filled", time.time()
+            values = body = None  # noqa: F841 - drop the other references to the values
+            req.done.set()
+            await emit_secret(req)
+            return req.json()
         try:
             browser_ = await fleet.browser_of(req.tab_id)
             current = await browser_.page_url(req.tab_id)
@@ -740,6 +804,78 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
         req.done.set()
         await emit_secret(req)
         return req.json()
+
+    @app.post("/api/secrets/{request_id}/take")
+    async def take_secret(request_id: uuid.UUID, body: SecretTake, request: Request,
+                          principal: Principal = Depends(require_token)) -> dict[str, Any]:
+        """The filled values of a command request, once, for the `krewd` process that asked (it holds the claim).
+        Only on this machine: never to a phone or browser, never over the network."""
+        if principal.kind not in ("local", "setup") or krewd_tls(request):
+            raise HTTPException(403, "only the krewd command on this machine takes a secret")
+        req = secrets_.get(request_id)
+        if req is None or req.command is None or not req.claim or not hmac.compare_digest(body.claim, req.claim):
+            raise HTTPException(404, "no such request")
+        values = req.take() if req.status == "filled" else None
+        if values is None:
+            raise HTTPException(409, f"nothing to take: the request is {req.status}" + (" and was taken already" if req.status == "filled" else ""))
+        return {"values": values}
+
+    # questions to the owner (`krewd ask`): the answer is normal text, back to the agent and kept in the chat
+
+    async def emit_ask(ask: Ask) -> None:
+        await hub.emit(ask.session_id, "ask", ask.json())
+
+    @app.post("/api/asks", dependencies=auth, status_code=201)
+    async def new_ask(body: AskNew) -> dict[str, Any]:
+        session_id = await asking_chat(body.session_id, body.agent_session)
+        ask = asks_.add(Ask(id=uuid.uuid4(), session_id=session_id, question=body.question.strip(),
+                            placeholder=body.placeholder.strip(), multiline=body.multiline, seconds=body.timeout))
+        await emit_ask(ask)
+        await hub._alert_chat(session_id, "ask", "action", "{title} asks you", ask.question, ref_id=str(ask.id))
+        return ask.json()
+
+    @app.get("/api/asks", dependencies=auth)
+    async def pending_asks() -> list[dict[str, Any]]:
+        for ask in asks_.expire():
+            await emit_ask(ask)
+        return [a.json() for a in asks_.pending()]
+
+    @app.get("/api/asks/{ask_id}/wait", dependencies=auth)
+    async def wait_ask(ask_id: uuid.UUID, timeout: float = Query(default=30, ge=0, le=60)) -> dict[str, Any]:
+        ask = asks_.get(ask_id)
+        if ask is None:
+            raise HTTPException(404, "no such question")
+        if ask.status == "pending":
+            with suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(ask.done.wait(), min(timeout, max(0.0, ask.expires - time.time())))
+            if ask.status == "pending" and ask.expires <= time.time():
+                asks_.expire()
+                await emit_ask(ask)
+        return ask.json()
+
+    @app.post("/api/asks/{ask_id}/answer")
+    async def answer_ask(ask_id: uuid.UUID, body: AskAnswer, principal: Principal = Depends(require_token)) -> dict[str, Any]:
+        """The owner's answer, from a paired phone or browser only: the token the agents use cannot answer."""
+        if principal.kind != "device":
+            raise HTTPException(403, "Answers come from a paired phone or browser")
+        ask = asks_.get(ask_id)
+        if ask is None or ask.status != "pending":
+            raise HTTPException(409, f"that question is {ask.status if ask else 'gone'}")
+        ask.answer, ask.status, ask.answered_at = body.text, "answered", time.time()
+        ask.done.set()
+        await emit_ask(ask)
+        return ask.json()
+
+    @app.post("/api/asks/{ask_id}/cancel", dependencies=auth)
+    async def cancel_ask(ask_id: uuid.UUID) -> dict[str, Any]:
+        ask = asks_.get(ask_id)
+        if ask is None:
+            raise HTTPException(404, "no such question")
+        if ask.status == "pending":
+            ask.status = "cancelled"
+            ask.done.set()
+            await emit_ask(ask)
+        return ask.json()
 
     @app.get("/api/profiles", dependencies=auth)
     async def profiles() -> dict[str, Any]:
@@ -1271,6 +1407,39 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
         not_while_agent(tab_id)
         await (await fleet.browser_of(tab_id)).close_tab(tab_id)
         return {"ok": True}
+
+    @app.post("/api/browser/tabs/close-unused", dependencies=auth)
+    async def browser_close_unused(body: CloseUnusedTabs) -> dict[str, Any]:
+        """Closes every tab of every running browser that no agent's turn holds right now, except `keep`.
+        A browser that would be left without a tab gets a blank one first, so its window stays open."""
+        try:
+            tabs = await fleet.tabs()
+        except BrowserUnavailable as exc:
+            raise HTTPException(503, str(exc)) from None
+        keep = set(body.keep)
+        groups: dict[str, list[dict[str, Any]]] = {}
+        for tab in tabs:
+            groups.setdefault(tab.get("browser") or MAIN, []).append(tab)
+        closed: list[str] = []
+        held = 0
+        for name, group in groups.items():
+            unused = [t for t in group if t["id"] not in keep and not hub.tab_busy(t["id"])]
+            held += sum(1 for t in group if hub.tab_busy(t["id"]))
+            if not unused:
+                continue
+            if len(unused) == len(group):
+                await fleet.new_tab(None, name)
+            browser = fleet.get(name)
+            for tab in unused:
+                if hub.tab_busy(tab["id"]):  # an agent claimed it meanwhile
+                    held += 1
+                    continue
+                try:
+                    await browser.close_tab(tab["id"])
+                except TabGone:
+                    continue
+                closed.append(tab["id"])
+        return {"closed": closed, "count": len(closed), "held": held}
 
     @app.post("/api/browser/tabs/{tab_id}/view", dependencies=auth)
     async def browser_view(tab_id: str, body: TabView) -> dict[str, Any]:

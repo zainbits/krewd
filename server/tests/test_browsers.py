@@ -176,3 +176,41 @@ async def test_a_chat_uses_a_person_s_browser_until_it_switches_back(hub, app, m
         r = await c.post("/api/browser/use", json={"session_id": chat["id"], "browser": "main"})
         assert r.status_code == 200
         assert (await c.get(f"/api/browser/session?agent_session={agent_session}")).json()["name"] == MAIN
+
+
+async def test_close_unused_closes_every_tab_no_turn_holds_and_keeps_a_window(hub, app, monkeypatch):
+    open_tabs = {MAIN: ["m1", "m2", "m3"], "alice": ["a1"]}
+    opened: list[str] = []
+
+    class Tabs:
+        def __init__(self, name):
+            self.name = name
+
+        async def close_tab(self, tab_id):
+            if tab_id not in open_tabs[self.name]:
+                raise TabGone(tab_id)
+            open_tabs[self.name].remove(tab_id)
+
+    async def tabs(self):
+        return [{"id": t, "title": t, "url": "https://example.com", "browser": name}
+                for name, ids in open_tabs.items() for t in ids]
+
+    async def new_tab(self, url=None, browser=None):
+        tab_id = f"blank-{browser}"
+        open_tabs[browser or MAIN].append(tab_id)
+        opened.append(browser)
+        return {"id": tab_id, "browser": browser}
+
+    monkeypatch.setattr(Fleet, "tabs", tabs)
+    monkeypatch.setattr(Fleet, "new_tab", new_tab)
+    monkeypatch.setattr(Fleet, "get", lambda self, name: Tabs(name or MAIN))
+    held = uuid.uuid4()
+    monkeypatch.setattr(hub, "tab_busy", lambda tab_id: held if tab_id == "m1" else None)
+    token = hub.settings.token_file.read_text().strip()
+    async with local(app, token) as c:
+        r = await c.post("/api/browser/tabs/close-unused", json={"keep": ["m3"]})
+        assert r.status_code == 200, r.text
+        body = r.json()
+    # m1: an agent's turn holds it; m3: the owner is looking at it; alice's only tab goes after a blank one opens.
+    assert sorted(body["closed"]) == ["a1", "m2"] and body["held"] == 1
+    assert open_tabs == {MAIN: ["m1", "m3"], "alice": ["blank-alice"]} and opened == ["alice"]

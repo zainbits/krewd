@@ -620,6 +620,8 @@ data class SecretAsk(
     val fields: List<SecretField>,
     val status: String,
     val error: String?,
+    /** `krewd secret run`: the command the values go to (no page). */
+    val command: String? = null,
 ) {
     val pending: Boolean get() = status == "pending"
 
@@ -633,6 +635,32 @@ data class SecretAsk(
             fields = o.optJSONArray("fields").objects().map { SecretField(it.optString("name"), it.optString("label"), it.optString("kind")) },
             status = o.optString("status"),
             error = o.optStringOrNull("error"),
+            command = o.optStringOrNull("command"),
+        )
+    }
+}
+
+/** A question from an agent (`krewd ask`): a normal answer, which goes back to the agent and stays in the chat. */
+data class AgentAsk(
+    val id: String,
+    val sessionId: String,
+    val question: String,
+    val placeholder: String,
+    val multiline: Boolean,
+    val status: String,
+    val answer: String?,
+) {
+    val pending: Boolean get() = status == "pending"
+
+    companion object {
+        fun from(o: JSONObject) = AgentAsk(
+            id = o.optString("id"),
+            sessionId = o.optString("session_id"),
+            question = o.optString("question"),
+            placeholder = o.optString("placeholder"),
+            multiline = o.optBoolean("multiline"),
+            status = o.optString("status"),
+            answer = o.optStringOrNull("answer"),
         )
     }
 }

@@ -41,8 +41,9 @@ import app.krewd.data.SecretAsk
 fun SecretCard(ask: SecretAsk, engineName: String, shape: RoundedCornerShape, onFill: () -> Unit, onOpen: () -> Unit) {
     Surface(onClick = onOpen, shape = shape, color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(start = 18.dp, end = 16.dp, top = 15.dp, bottom = 13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("$engineName needs you to sign in", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text(ask.site, style = MaterialTheme.typography.titleMedium)
+            Text(if (ask.command != null) "$engineName needs a secret for a command" else "$engineName needs you to sign in",
+                style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (ask.command != null) CommandText(ask.command) else Text(ask.site, style = MaterialTheme.typography.titleMedium)
             if (ask.reason.isNotBlank()) Text(ask.reason, style = MaterialTheme.typography.bodyMedium)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 Button(onClick = onFill) { Text("Fill in") }
@@ -83,10 +84,12 @@ fun SecretSheet(ask: SecretAsk, viewModel: KrewdViewModel, onDismiss: () -> Unit
             Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 16.dp).imePadding().navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("Sign in on ${ask.site}", style = MaterialTheme.typography.titleLarge)
+            Text(if (ask.command != null) "Secret for a command" else "Sign in on ${ask.site}", style = MaterialTheme.typography.titleLarge)
             if (ask.reason.isNotBlank()) Text(ask.reason, style = MaterialTheme.typography.bodyMedium)
+            ask.command?.let { CommandText(it) }
             Text(
-                "Only this phone sees what you type. Krewd types it into the page and submits it; the agent never sees it.",
+                if (ask.command != null) "Only this phone sees what you type. After your fingerprint, Krewd hands it to this one command, once; it is never shown to the agent, put in the chat or kept."
+                else "Only this phone sees what you type. Krewd types it into the page and submits it; the agent never sees it.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -121,4 +124,11 @@ fun SecretSheet(ask: SecretAsk, viewModel: KrewdViewModel, onDismiss: () -> Unit
             }
         }
     }
+}
+
+/** The command a secret goes to, as the agent will run it. */
+@Composable
+private fun CommandText(command: String) {
+    Text(command, style = MaterialTheme.typography.bodyMedium, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+        color = app.krewd.LocalKrewdColors.current.needs, maxLines = 4, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
 }

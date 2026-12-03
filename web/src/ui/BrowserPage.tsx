@@ -5,7 +5,7 @@
  * field, new and closed tabs. While an agent's turn uses the tab it is view only, with Stop for that turn.
  */
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
-import { ArrowLeft, ArrowRight, ArrowClockwise, Plus, X, SquaresFour, DeviceMobile, Sparkle } from '@phosphor-icons/react'
+import { ArrowLeft, ArrowRight, ArrowClockwise, Broom, Plus, X, SquaresFour, DeviceMobile, Sparkle } from '@phosphor-icons/react'
 import { ApiError } from '../lib/api'
 import { store, useStore } from '../lib/store'
 import { navigate } from './nav'
@@ -70,11 +70,25 @@ function TabGrid({ tabs, reason, reload }: { tabs: Tab[] | null; reason: string 
     reload()
     setClosing((c) => c.filter((x) => x !== t.id))
   }
+  // Every tab no agent's turn holds right now; the server keeps one blank tab per browser so its window stays.
+  const unused = (tabs ?? []).filter((t) => !t.agent_active)
+  const closeUnused = async () => {
+    const n = unused.length
+    if (!confirm(`Close ${n === 1 ? '1 tab' : `${n} tabs`} no agent is using right now? Tabs an agent is working in stay.`)) return
+    setClosing(unused.map((t) => t.id))
+    const r = await store.request('Closing unused tabs', 'POST', '/api/browser/tabs/close-unused', { keep: [] })
+    if (r) store.toast(`Closed ${r.count === 1 ? '1 tab' : `${r.count} tabs`}${r.held > 0 ? ` · ${r.held} in use by an agent stayed` : ''}`)
+    reload()
+    setClosing([])
+  }
   return (
     <div className="page">
       <div className="page-inner wide">
         <div className="routine-head">
           <h1 className="grow">Browser</h1>
+          <Button icon={<Broom />} disabled={unused.length === 0 || closing.length > 0} title="Close every tab no agent is using right now" onClick={closeUnused}>
+            Close unused{unused.length > 0 ? ` (${unused.length})` : ''}
+          </Button>
           <Button icon={<Plus />} onClick={newTab}>New tab</Button>
         </div>
         <p className="muted">The agents' Brave on the server. Open a tab to watch it live and use it with your mouse and keyboard (logins, codes, a CAPTCHA).</p>

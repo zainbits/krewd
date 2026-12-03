@@ -121,6 +121,7 @@ import app.krewd.data.FilesItem
 import app.krewd.data.LinkItem
 import app.krewd.data.Proposal
 import app.krewd.data.ProposalItem
+import app.krewd.data.AskItem
 import app.krewd.voice.Voice
 import app.krewd.data.ReplyNote
 import android.widget.Toast
@@ -1223,6 +1224,11 @@ private fun ChatRow(
                 onDismiss = { viewModel.dismissProposal(proposal) },
                 onOpenResult = { id -> if (known(id)) viewModel.openSession(id) },
             )
+        }
+        is AskItem -> {
+            // Pending: answered right here. Done: the question and the answer stay in the chat.
+            val pending = state.asks.firstOrNull { it.id == item.ask.id }
+            if (pending != null) AskCard(pending, viewModel, RoundedCornerShape(20.dp)) else AskDoneRow(item.ask)
         }
         is TextItem -> if (item.isThought) ThoughtRow(item.key, item.text) else ReplyText(item)
         is ToolItem -> ToolRow(item, viewModel::toolImage)

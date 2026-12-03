@@ -37,6 +37,7 @@ import app.krewd.data.Keys
 import app.krewd.data.Presence
 import app.krewd.data.PresenceCancelled
 import app.krewd.data.SecretAsk
+import app.krewd.data.AgentAsk
 import app.krewd.data.Tls
 import app.krewd.data.objects
 import app.krewd.data.optStringOrNull
@@ -65,6 +66,7 @@ import app.krewd.data.Verified
 import app.krewd.data.browserInput
 import app.krewd.data.browserTabs
 import app.krewd.data.closeBrowserTab
+import app.krewd.data.closeUnusedTabs
 import app.krewd.data.newTab
 import app.krewd.data.setTabView
 import java.util.UUID
@@ -117,6 +119,8 @@ data class UiState(
     val approvals: List<Approval> = emptyList(),
     /** Sign-in requests from agents waiting for the owner (the values never pass through the agent). */
     val secrets: List<SecretAsk> = emptyList(),
+    /** Agents' questions waiting for the owner's answer (`krewd ask`). */
+    val asks: List<AgentAsk> = emptyList(),
     /** Settings > Security: the owner's phones; null until loaded. */
     val devices: List<Device>? = null,
     /** Settings > Security: the owner's keys (security key, phone passkeys); null until loaded. */
@@ -510,6 +514,8 @@ class KrewdViewModel(private val app: Application) {
                 val sessions = client.sessions().filterNot { it.id == _state.value.pendingDelete?.id }
                 val approvals = client.approvals()
                 val secrets = runCatching { client.secrets() }.getOrDefault(emptyList())
+                // Older servers have no questions.
+                val asks = runCatching { client.asks() }.getOrDefault(emptyList())
                 // Older servers have no proposals.
                 val proposals = runCatching { client.proposals() }.getOrDefault(emptyList())
                 syncPrefs(client)
@@ -524,6 +530,7 @@ class KrewdViewModel(private val app: Application) {
                         sessions = sessions,
                         approvals = approvals,
                         secrets = secrets,
+                        asks = asks,
                         proposals = proposals,
                         archived = null,
                         routines = routines,
@@ -690,7 +697,19 @@ class KrewdViewModel(private val app: Application) {
                 }
                 live[sid]?.let {
                     it.waiting = ask.pending
-                    it.activity = if (ask.pending) "Needs you: sign in on ${ask.site}" else "Continuing"
+                    it.activity = if (!ask.pending) "Continuing" else if (ask.command != null) "Needs you: a secret for a command" else "Needs you: sign in on ${ask.site}"
+                    pushLive()
+                }
+            }
+            "ask" -> {
+                val ask = AgentAsk.from(event.payload)
+                _state.update { s ->
+                    val rest = s.asks.filterNot { it.id == ask.id }
+                    s.copy(asks = if (ask.pending) rest + ask else rest)
+                }
+                live[sid]?.let {
+                    it.waiting = ask.pending
+                    it.activity = if (ask.pending) "Needs your answer: ${ask.question}" else "Continuing"
                     pushLive()
                 }
             }
@@ -2421,6 +2440,16 @@ class KrewdViewModel(private val app: Application) {
         setTabs(client.browserTabs())
     }
 
+    /** Closes every tab no agent is using right now (Browser > All tabs > Close unused). */
+    fun closeUnusedTabs() = act { client ->
+        val (closed, held) = client.closeUnusedTabs()
+        setTabs(client.browserTabs())
+        _state.update {
+            it.copy(message = (if (closed == 1) "Closed 1 tab" else "Closed $closed tabs") +
+                if (held > 0) " · $held in use by an agent stayed" else "")
+        }
+    }
+
     /** The size of the live view on the phone (CSS pixels and scale), for laying a tab out vertically. */
     @Volatile var viewBox: Triple<Int, Int, Float>? = null
 
@@ -2870,7 +2899,8 @@ class KrewdViewModel(private val app: Application) {
                 if (!client.secure) throw java.io.IOException("Not on an encrypted connection")
                 val path = "/api/secrets/${ask.id}/fill"
                 val text = JSONObject().put("values", JSONObject(values)).toString()
-                val header = presence(client, "POST", path, text, "Sign in on ${ask.site}", ask.reason.ifBlank { "Krewd types it into the page" })
+                val header = if (ask.command != null) presence(client, "POST", path, text, "Secret for a command", ask.reason.ifBlank { "Krewd hands it to the command once" })
+                else presence(client, "POST", path, text, "Sign in on ${ask.site}", ask.reason.ifBlank { "Krewd types it into the page" })
                 val result = SecretAsk.from(JSONObject(withContext(Dispatchers.IO) {
                     client.send("POST", path, text, mapOf("X-Krewd-Presence" to header))
                 }))
@@ -2883,6 +2913,30 @@ class KrewdViewModel(private val app: Application) {
             }
             done(error)
         }
+    }
+
+    // agents' questions
+
+    /** Sends the owner's answer to an agent's question; it goes back to the agent and stays in the chat. */
+    fun answerAsk(ask: AgentAsk, text: String, done: (String?) -> Unit) {
+        val client = api ?: return done("Not connected to Krewd")
+        scope.launch {
+            val error = try {
+                withContext(Dispatchers.IO) {
+                    client.send("POST", "/api/asks/${ask.id}/answer", JSONObject().put("text", text).toString(), emptyMap(), 20_000)
+                }
+                _state.update { s -> s.copy(asks = s.asks.filterNot { it.id == ask.id }) }
+                null
+            } catch (e: Exception) {
+                e.message ?: "Could not send it"
+            }
+            done(error)
+        }
+    }
+
+    fun cancelAsk(ask: AgentAsk) = act { client ->
+        client.send("POST", "/api/asks/${ask.id}/cancel", "{}", emptyMap(), 20_000)
+        _state.update { s -> s.copy(asks = s.asks.filterNot { it.id == ask.id }) }
     }
 
     fun cancelSecret(ask: SecretAsk) = act { client ->

@@ -64,6 +64,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -181,6 +182,7 @@ fun BrowserScreen(state: UiState, viewModel: KrewdViewModel, landscape: Boolean)
             viewModel.toast("Link copied")
         },
         onClose = { viewModel.closeTab(it.id) },
+        onCloseUnused = { viewModel.closeUnusedTabs() },
     )
 
     val navClearance = if (landscape) 0.dp else
@@ -301,6 +303,7 @@ private data class TabActions(
     val onPip: (BrowserTab) -> Unit,
     val onCopy: (BrowserTab) -> Unit,
     val onClose: (BrowserTab) -> Unit,
+    val onCloseUnused: () -> Unit = {},
 )
 
 @Composable
@@ -463,6 +466,18 @@ private fun MenuRow(title: String, hint: String?, onClick: () -> Unit) {
 private fun AllTabs(state: UiState, actions: TabActions, onNew: () -> Unit, onDismiss: () -> Unit) {
     androidx.activity.compose.BackHandler(onBack = onDismiss)
     val tabs = state.browser?.tabs.orEmpty()
+    // Every tab no agent's turn holds right now.
+    val unused = tabs.count { !it.agentActive }
+    var confirmUnused by remember { mutableStateOf(false) }
+    if (confirmUnused) {
+        AlertDialog(
+            onDismissRequest = { confirmUnused = false },
+            title = { Text(if (unused == 1) "Close 1 unused tab?" else "Close $unused unused tabs?") },
+            text = { Text("Every tab no agent is using right now closes. Tabs an agent is working in stay.") },
+            confirmButton = { TextButton(onClick = { confirmUnused = false; actions.onCloseUnused() }) { Text("Close") } },
+            dismissButton = { TextButton(onClick = { confirmUnused = false }) { Text("Cancel") } },
+        )
+    }
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
         Column(Modifier.windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))) {
             Row(
@@ -478,6 +493,11 @@ private fun AllTabs(state: UiState, actions: TabActions, onNew: () -> Unit, onDi
                             style = MaterialTheme.typography.titleMedium,
                             modifier = Modifier.padding(horizontal = 20.dp),
                         )
+                    }
+                    if (unused > 0) {
+                        KrewdPill(onClick = { confirmUnused = true }, contentAlignment = Alignment.Center) {
+                            Text("Close unused", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 16.dp))
+                        }
                     }
                     KrewdIconPill(onClick = onNew, icon = R.drawable.ic_add_24, contentDescription = "New tab")
                 }

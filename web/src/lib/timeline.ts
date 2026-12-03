@@ -3,7 +3,7 @@
  * message id; tool, plan, approval and proposal events replace their row, so replaying the log and applying live
  * events give the same rows.
  */
-import type { Approval, ChatRef, FileRef, KrewdEvent, Proposal, BrowserTabRef } from './models'
+import type { Approval, Ask, ChatRef, FileRef, KrewdEvent, Proposal, BrowserTabRef } from './models'
 
 export interface Note { quote: string; note?: string; ref?: string | null }
 
@@ -17,6 +17,7 @@ export type ChatItem =
     }
   | { type: 'link'; key: string; kind: string; chatId: string; title: string; returns: boolean }
   | { type: 'proposal'; key: string; proposal: Proposal }
+  | { type: 'ask'; key: string; ask: Ask }
   | { type: 'switch'; key: string; fromName: string; toName: string; summary?: string | null }
   | { type: 'text'; key: string; role: string; text: string }
   | { type: 'tool'; key: string; title: string; kind?: string; status?: string; input?: string | null; output?: string | null; images: string[] }
@@ -103,6 +104,10 @@ export class Timeline {
       case 'proposal':
         if (!p.id) return false
         this.put({ type: 'proposal', key: `proposal-${p.id}`, proposal: p as Proposal })
+        return true
+      case 'ask':
+        if (!p.id) return false
+        this.put({ type: 'ask', key: `ask-${p.id}`, ask: p as Ask })
         return true
       case 'switch':
         this.add({ type: 'switch', key: `switch-${e.seq}`, fromName: p.from_name ?? p.from ?? '', toName: p.to_name ?? p.to ?? '', summary: p.summary })

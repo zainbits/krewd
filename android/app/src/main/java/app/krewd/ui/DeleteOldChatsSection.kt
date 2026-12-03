@@ -44,6 +44,7 @@ import androidx.compose.ui.unit.dp
 import app.krewd.KrewdViewModel
 import app.krewd.data.OldChats
 import app.krewd.data.deleteOldChats
+import app.krewd.data.formatBytes
 import app.krewd.data.oldChats
 import kotlinx.coroutines.delay
 
@@ -62,11 +63,11 @@ private fun chats(n: Int) = if (n == 1) "1 chat" else "$n chats"
  * Settings > Chats & storage, Delete old chats: deletes every chat last active more than N days ago. Pinned chats and chats that
  * are working always stay. The server previews what would go (the counts and the
  * first few titles update as the range changes), and the delete takes exactly the previewed chats, after a
- * confirmation, since it cannot be undone.
+ * confirmation, since it cannot be undone. What they free comes from the page's storage report.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun DeleteOldChatsSection(viewModel: KrewdViewModel, onDeleted: () -> Unit = {}) {
+fun DeleteOldChatsSection(viewModel: KrewdViewModel, storage: StorageState) {
     val scope = "older"
     var days by rememberSaveable { mutableIntStateOf(30) }
     var custom by rememberSaveable { mutableStateOf(false) }
@@ -101,6 +102,10 @@ fun DeleteOldChatsSection(viewModel: KrewdViewModel, onDeleted: () -> Unit = {})
 
     val shown = preview?.takeIf { it.days == days && it.scope == scope }
     val range = "last active more than ${days(days)} ago"
+    // What the previewed chats take (null until the storage report is measured).
+    val sizes = storage.bytesById.takeIf { storage.report != null }
+    fun bytesOf(ids: List<String>): Long? = sizes?.let { m -> ids.sumOf { m[it] ?: 0L } }
+    val total = shown?.takeIf { it.chats.isNotEmpty() }?.let { p -> bytesOf(p.chats.map { it.id }) }
 
     if (confirm && shown != null) {
         val n = shown.chats.size
@@ -109,7 +114,7 @@ fun DeleteOldChatsSection(viewModel: KrewdViewModel, onDeleted: () -> Unit = {})
             title = { Text("Delete ${chats(n)}?") },
             text = {
                 Text(
-                    "Every chat $range goes for good: its history, attachments, images and the agent's record of it. " +
+                    "Every chat $range goes for good" + (total?.let { ", freeing ${formatBytes(it)}" } ?: "") + ": its history, attachments, images and the agent's record of it. " +
                         "Pinned and working chats stay. This cannot be undone.",
                 )
             },
@@ -123,9 +128,10 @@ fun DeleteOldChatsSection(viewModel: KrewdViewModel, onDeleted: () -> Unit = {})
                         deleting = false
                         if (deleted != null) {
                             viewModel.chatsDeleted(deleted)
-                            onDeleted()
+                            val freed = bytesOf(deleted)?.let { ", ${formatBytes(it)} freed" }.orEmpty()
+                            storage.load()
                             val left = ids.size - deleted.size
-                            note = "Deleted ${chats(deleted.size)}" +
+                            note = "Deleted ${chats(deleted.size)}$freed" +
                                 if (left > 0) ". ${chats(left)} changed meanwhile and stayed." else "."
                             error = null
                         } else error = problem
@@ -208,7 +214,19 @@ fun DeleteOldChatsSection(viewModel: KrewdViewModel, onDeleted: () -> Unit = {})
                     shown == null -> Text(if (error == null) "Looking…" else "Could not check", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     else -> {
                         val n = shown.chats.size
-                        Text(if (n == 0) "No chats to delete" else chats(n), style = MaterialTheme.typography.titleMedium)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(if (n == 0) "No chats to delete" else chats(n), style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.weight(1f))
+                            val frees = when {
+                                n == 0 -> null
+                                total != null -> "Frees ${formatBytes(total)}"
+                                storage.measuring -> "Measuring…"
+                                else -> null
+                            }
+                            frees?.let {
+                                Text(it, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                            }
+                        }
                         Text(range.replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                         shown.chats.take(LISTED).forEach { chat ->
@@ -250,7 +268,7 @@ fun DeleteOldChatsSection(viewModel: KrewdViewModel, onDeleted: () -> Unit = {})
                 Text(
                     when {
                         deleting -> "Deleting…"
-                        count > 0 -> "Delete ${chats(count)}"
+                        count > 0 -> "Delete ${chats(count)}" + (total?.let { " · frees ${formatBytes(it)}" } ?: "")
                         else -> "Nothing to delete"
                     },
                 )

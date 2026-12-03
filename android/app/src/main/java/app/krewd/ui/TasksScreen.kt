@@ -133,6 +133,7 @@ fun TasksScreen(
     LaunchedEffect(online) { if (online) viewModel.loadArchived() }
     val pending = state.approvals.filter { it.pending }
     val signIns = state.secrets.filter { it.pending }
+    val questions = state.asks.filter { it.pending }
     val proposals = state.proposals.filter { it.pending }
     var filling by remember { mutableStateOf<String?>(null) }
     var reviewing by rememberSaveable { mutableStateOf<String?>(null) }
@@ -198,7 +199,7 @@ fun TasksScreen(
         val before = 2 + (if (ringing != null) 1 else 0) + (if (!permissions.complete) 1 else 0) + (if (members.isNotEmpty()) 1 else 0) + 1
         val at = if (active >= 0) active else {
             showSnoozed = true
-            cards.size + proposals.size + signIns.size + pending.size + 1 + asleep
+            cards.size + proposals.size + signIns.size + questions.size + pending.size + 1 + asleep
         }
         listState.animateScrollToItem(before + at)
         flashNeed = id
@@ -236,7 +237,7 @@ fun TasksScreen(
             }
             item(key = "hero") {
                 Hero(
-                    needs = pending.size + signIns.size + proposals.size + cards.size,
+                    needs = pending.size + signIns.size + questions.size + proposals.size + cards.size,
                     snoozed = snoozedCards.size,
                     working = running.size,
                     next = upcoming.firstOrNull(),
@@ -244,9 +245,14 @@ fun TasksScreen(
             }
             if (!permissions.complete) item(key = "alert-setup") { AlertSetupBanner(onOpen = { viewModel.navigate(NavTab.SETTINGS) }) }
             if (members.isNotEmpty()) item(key = "roster") {
-                Roster(members, needsOf = { id -> pending.count { a -> sessions.firstOrNull { it.id == a.sessionId }?.engine == id } }, onTap = ask)
+                // How many of each agent's chats are working (or waiting on you): one agent can work in several at once.
+                Roster(members, workingOf = { id ->
+                    sessions.count { s ->
+                        s.engine == id && (s.status == "running" || s.status == "waiting" || pending.any { it.sessionId == s.id })
+                    }
+                }, onTap = ask)
             }
-            val needs = proposals.size + signIns.size + pending.size + cards.size
+            val needs = proposals.size + signIns.size + questions.size + pending.size + cards.size
             if (needs > 0 || snoozedCards.isNotEmpty()) item(key = "needs-title") { SectionTitle("Needs you", needs.toString()) }
             if (cards.isNotEmpty()) {
                 items(cards.size, key = { "need-" + cards[it].id }) { i ->
@@ -286,6 +292,18 @@ fun TasksScreen(
                         shape = groupShape(i, signIns.size + pending.size),
                         onFill = { filling = ask.id },
                         onOpen = { viewModel.openSession(ask.sessionId) },
+                    )
+                }
+            }
+            if (questions.isNotEmpty()) {
+                items(questions.size, key = { "ask-" + questions[it].id }) { i ->
+                    val q = questions[i]
+                    AskCard(
+                        ask = q,
+                        viewModel = viewModel,
+                        shape = groupShape(i, questions.size),
+                        who = sessions.firstOrNull { it.id == q.sessionId }?.let { s -> state.engine(s.engine)?.name ?: s.engine } ?: "Agent",
+                        onOpen = { viewModel.openSession(q.sessionId) },
                     )
                 }
             }
@@ -483,27 +501,31 @@ private fun Hero(needs: Int, snoozed: Int, working: Int, next: Routine?) {
 
 /** The krewd: each agent's face acts out what it is doing. Tap a face to give that agent a task. */
 @Composable
-private fun Roster(members: List<CrewMember>, needsOf: (String) -> Int, onTap: (String) -> Unit) {
+private fun Roster(members: List<CrewMember>, workingOf: (String) -> Int, onTap: (String) -> Unit) {
     Row(
         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 18.dp, bottom = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         members.forEach { m ->
-            val needs = needsOf(m.engine.id)
+            val working = workingOf(m.engine.id)
+            // The count is in the needs colour while one of them waits on you, else in the primary colour.
+            val needsYou = m.state == FaceState.NeedsYou
             Column(
                 Modifier.width(98.dp).clip(RoundedCornerShape(20.dp)).clickable { onTap(m.engine.id) }.padding(vertical = 6.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Box {
                     CrewFace(m.look, m.state, 62.dp, description = "${m.engine.name}, ${m.state.label}. Tap to give it a task.")
-                    if (needs > 0) {
+                    if (working > 0) {
                         Box(
                             Modifier.align(Alignment.TopEnd).offset(x = 6.dp, y = (-2).dp).size(22.dp)
                                 .background(MaterialTheme.colorScheme.surface, CircleShape).padding(2.dp)
-                                .background(LocalKrewdColors.current.needs, CircleShape),
+                                .background(if (needsYou) LocalKrewdColors.current.needs else MaterialTheme.colorScheme.primary, CircleShape)
+                                .semantics { contentDescription = if (working == 1) "1 chat working" else "$working chats working" },
                             contentAlignment = Alignment.Center,
                         ) {
-                            Text("$needs", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = LocalKrewdColors.current.onNeeds)
+                            Text("$working", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold,
+                                color = if (needsYou) LocalKrewdColors.current.onNeeds else MaterialTheme.colorScheme.onPrimary)
                         }
                     }
                 }

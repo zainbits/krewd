@@ -65,7 +65,6 @@ fun chatSubtitle(state: UiState, session: SessionInfo): String {
 fun ColumnScope.ChatSettingsContent(state: UiState, viewModel: KrewdViewModel, session: SessionInfo, onClose: () -> Unit, onSideSession: () -> Unit) {
     val close = onClose
     var switchTo by remember { mutableStateOf<String?>(null) }
-    var confirmCompact by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf(false) }
     val online = state.connection is Connection.Online
     if (state.engines.size > 1) {
@@ -121,7 +120,6 @@ fun ColumnScope.ChatSettingsContent(state: UiState, viewModel: KrewdViewModel, s
     val facts = listOfNotNull(
         session.agent?.let { "Harness: ${it.label}" },
         session.modelUsed?.let { "Last step ran on $it" },
-        session.contextPercent?.let { "Context $it% full" },
     )
     if (facts.isNotEmpty()) {
         Text(
@@ -137,7 +135,6 @@ fun ColumnScope.ChatSettingsContent(state: UiState, viewModel: KrewdViewModel, s
             if (state.session(parentId) != null) ActionButton(R.drawable.ic_chat_24, "Open parent") { close(); viewModel.openSession(parentId) }
         }
         ActionButton(R.drawable.ic_add_24, "New side session") { onSideSession() }
-        ActionButton(R.drawable.ic_compress_24, "Compact") { confirmCompact = true }
         ActionButton(R.drawable.ic_edit_24, "Rename") { renaming = true }
         ActionButton(if (session.pinned) R.drawable.ic_unpin_24 else R.drawable.ic_pin_24, if (session.pinned) "Unpin" else "Pin") { viewModel.setPinned(session.id, !session.pinned) }
         // Back to Home with the dot on: leaving the chat first, or the open chat would count as seen again.
@@ -167,21 +164,6 @@ fun ColumnScope.ChatSettingsContent(state: UiState, viewModel: KrewdViewModel, s
         )
     }
     if (renaming) RenameDialog(session.title, onDismiss = { renaming = false }) { renaming = false; viewModel.rename(session.id, it) }
-    if (confirmCompact) {
-        AlertDialog(
-            onDismissRequest = { confirmCompact = false },
-            title = { Text("Compact the context?") },
-            text = {
-                Text(
-                    (session.contextPercent?.let { "The agent's context is $it% full. " } ?: "") +
-                        if (session.compact == "native") "The agent summarises the chat so far with its own /compact and carries on with the summary."
-                        else "The agent writes a handover, then a fresh agent session continues from it.\n\nThe chat here stays as it is either way. It runs after the current turn.",
-                )
-            },
-            confirmButton = { TextButton(onClick = { confirmCompact = false; viewModel.compact(session.id) }) { Text("Compact") } },
-            dismissButton = { TextButton(onClick = { confirmCompact = false }) { Text("Cancel") } },
-        )
-    }
 }
 
 /** The chat's title, typed by the owner. Once renamed, the agent no longer retitles the chat. */

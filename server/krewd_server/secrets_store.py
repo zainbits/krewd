@@ -5,6 +5,10 @@ autofill, no screenshots), and after the owner's fingerprint the server types th
 page's fields and submits the form. Values exist only in memory for that moment: never in the database, the
 logs, the events or the agent's messages. Each request works once, only on the site it was made for, and
 expires.
+
+A request for a command (`krewd secret run`) has no page: after the fingerprint the server holds the values in
+memory until the `krewd` process that asked takes them, once, with the claim only it was given
+(`TAKE_SECONDS`), and runs its command with them. They are never kept for a retry: each run asks again.
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ from urllib.parse import urlsplit
 
 KINDS = {"username": "Username or email", "email": "Email", "password": "Password", "otp": "One-time code", "text": "Value"}
 REQUEST_SECONDS = 600
+TAKE_SECONDS = 120  # a filled command request's values wait this long for the asking `krewd` process
 TERMINAL = ("filled", "cancelled", "expired", "failed")
 
 
@@ -41,6 +46,15 @@ class SecretRequest:
     result_url: str | None = None
     error: str | None = None
     done: asyncio.Event = field(default_factory=asyncio.Event)
+    command: str | None = None  # `krewd secret run`: the command the values go to (shown to the owner); no tab
+    claim: str = ""  # only the asking `krewd` process knows it; never in json()
+    values: dict[str, str] | None = field(default=None, repr=False)  # a filled command request's, until taken
+    filled_at: float | None = None
+
+    def take(self) -> dict[str, str] | None:
+        """The values, once; then they are gone."""
+        values, self.values = self.values, None
+        return values
 
     @property
     def origin(self) -> str:
@@ -56,6 +70,7 @@ class SecretRequest:
             "site": urlsplit(self.url).netloc, "origin": self.origin, "title": self.title, "reason": self.reason,
             "fields": [{"name": f["name"], "label": f["label"], "kind": f["kind"]} for f in self.fields],
             "status": self.status, "expires_at": self.expires, "url": self.result_url, "error": self.error,
+            "command": self.command,
         }
 
 
@@ -92,6 +107,8 @@ class Secrets:
                 req.status = "expired"
                 req.done.set()
                 expired.append(req)
+            if req.values is not None and req.filled_at is not None and req.filled_at + TAKE_SECONDS < now:
+                req.values = None  # the asking process never came for them
             if req.status in TERMINAL and req.created + REQUEST_SECONDS + 600 < now:
                 del self.requests[req.id]
         return expired

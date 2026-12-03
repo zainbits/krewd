@@ -370,6 +370,70 @@ async def test_sign_in_requests_go_from_the_phone_into_the_page_and_nowhere_else
         assert done["status"] == "filled" and secret not in json.dumps(done)
 
 
+async def test_a_secret_for_a_command_goes_once_to_the_asking_process_and_nowhere_else(hub, app):
+    pin = tls.pin(hub.settings.tls_cert)
+    key, phone = FakeKey(), FakePhone()
+    async with lan(app, SETUP) as c:
+        sess = (await pair(c, phone, key, pin, first=True)).json()["session"]
+    token = hub.settings.token_file.read_text().strip()
+    chat = await hub.create_session("log the cli in", "fake")
+    async with local(app, token) as agent:
+        asked = await agent.post("/api/secrets", json={"command": "gh auth login --with-token", "reason": "GitHub CLI",
+                                                        "session_id": chat["id"]})
+        assert asked.status_code == 201, asked.text
+        req = asked.json()
+        claim = req.pop("claim")
+        assert req["command"] == "gh auth login --with-token" and [f["kind"] for f in req["fields"]] == ["password"]
+        assert claim not in json.dumps((await agent.get("/api/secrets")).json())
+        # Nothing to take before the owner fills it.
+        assert (await agent.post(f"/api/secrets/{req['id']}/take", json={"claim": claim})).status_code == 409
+    secret = "ghp_very-secret-token"
+    body = json.dumps({"values": {"password": secret}}).encode()
+    path = f"/api/secrets/{req['id']}/fill"
+    async with lan(app, sess) as c:
+        finger = await presence(c, phone, "POST", path, body)
+        filled = await c.post(path, content=body, headers={"Content-Type": "application/json", "X-Krewd-Presence": finger})
+        assert filled.status_code == 200 and filled.json()["status"] == "filled", filled.text
+        # A phone or browser never takes it back.
+        assert (await c.post(f"/api/secrets/{req['id']}/take", json={"claim": claim})).status_code == 403
+    async with local(app, token) as agent:
+        assert (await agent.post(f"/api/secrets/{req['id']}/take", json={"claim": "wrong"})).status_code == 404
+        took = await agent.post(f"/api/secrets/{req['id']}/take", json={"claim": claim})
+        assert took.status_code == 200 and took.json() == {"values": {"password": secret}}
+        # Once only: a retry has to ask the owner again.
+        assert (await agent.post(f"/api/secrets/{req['id']}/take", json={"claim": claim})).status_code == 409
+    rows = await hub.pool.fetch("select payload::text as p from events where kind = 'secret'")
+    assert rows and not any(secret in r["p"] or claim in r["p"] for r in rows)
+
+
+async def test_questions_are_answered_from_a_paired_phone_and_kept_in_the_chat(hub, app):
+    pin = tls.pin(hub.settings.tls_cert)
+    key, phone = FakeKey(), FakePhone()
+    async with lan(app, SETUP) as c:
+        sess = (await pair(c, phone, key, pin, first=True)).json()["session"]
+    token = hub.settings.token_file.read_text().strip()
+    chat = await hub.create_session("ask me", "fake")
+    async with local(app, token) as agent:
+        asked = await agent.post("/api/asks", json={"question": "Which branch?", "session_id": chat["id"], "timeout": 60})
+        assert asked.status_code == 201, asked.text
+        ask = asked.json()
+        assert (await agent.get(f"/api/asks/{ask['id']}/wait?timeout=0")).json()["status"] == "pending"
+        # The agents' token cannot answer its own question.
+        assert (await agent.post(f"/api/asks/{ask['id']}/answer", json={"text": "main"})).status_code == 403
+    async with lan(app, sess) as c:
+        assert [a["id"] for a in (await c.get("/api/asks")).json()] == [ask["id"]]
+        answered = await c.post(f"/api/asks/{ask['id']}/answer", json={"text": "release/2.1"})
+        assert answered.status_code == 200 and answered.json()["status"] == "answered"
+        assert (await c.post(f"/api/asks/{ask['id']}/answer", json={"text": "again"})).status_code == 409
+        assert (await c.get("/api/asks")).json() == []
+    async with local(app, token) as agent:
+        assert (await agent.get(f"/api/asks/{ask['id']}/wait?timeout=1")).json()["answer"] == "release/2.1"
+    events = await hub.events(0, uuid.UUID(chat["id"]))
+    assert [e["payload"]["answer"] for e in events if e["kind"] == "ask"][-1] == "release/2.1"
+    alerts = await hub.pool.fetch("select kind from alerts where session_id = $1", uuid.UUID(chat["id"]))
+    assert "ask" in [a["kind"] for a in alerts]
+
+
 @pytest.fixture
 def pk_app(app):
     return app

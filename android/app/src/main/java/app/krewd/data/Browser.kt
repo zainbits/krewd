@@ -70,6 +70,15 @@ fun KrewdApi.closeBrowserTab(tabId: String) {
     rawCall("DELETE", "/api/browser/tabs/$tabId")
 }
 
+/**
+ * Closes every tab no agent's turn holds right now (the server keeps a blank tab per browser so its window stays).
+ * Returns how many closed and how many an agent's turn held.
+ */
+fun KrewdApi.closeUnusedTabs(): Pair<Int, Int> {
+    val o = JSONObject(rawCall("POST", "/api/browser/tabs/close-unused", JSONObject().put("keep", org.json.JSONArray())))
+    return o.optInt("count") to o.optInt("held")
+}
+
 /** Vertical: lay the page out for the phone ([width] x [height] CSS pixels at [scale]); horizontal: the normal window. */
 fun KrewdApi.setTabView(tabId: String, vertical: Boolean, width: Int = 0, height: Int = 0, scale: Float = 0f) {
     val body = JSONObject().put("mode", if (vertical) "vertical" else "horizontal")

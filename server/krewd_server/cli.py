@@ -18,6 +18,8 @@
     krewd needs list | done KEY | dismiss KEY            the open cards; close one you added
     krewd alert test [--level action|urgent]             the owner's end-to-end test of a notification level
     krewd secret request [--field KIND[:LABEL[:SELECTOR]]]... [--submit enter|none|SELECTOR] --reason TEXT [--tab ID]
+    krewd secret run [--field KIND[:LABEL]]... [--env NAME]... --reason TEXT -- COMMAND [ARG]...
+    krewd ask --text QUESTION [--placeholder TEXT] [--multiline] [--timeout S]   a normal answer from the owner
     krewd security status | revoke PHONE | remove-key ID | reset   the owner's phones, browsers and keys (this machine only)
     krewd browser tabs                       the agents' Brave tabs with their view (vertical or horizontal)
     krewd browser view TAB vertical|horizontal   lay a tab out for the phone or the normal window
@@ -38,6 +40,15 @@ A sign-in request (`krewd secret request`) asks the owner for a password, a one-
 the phone. The agent never sees it: the owner types it there, Krewd types it into the page's fields and submits
 the form, and the command prints only the outcome and the page it landed on. KIND is username, email, password,
 otp or text (default: username and password); the fields are found by themselves, or give a CSS selector.
+
+A secret for a command (`krewd secret run`) asks the owner on the phone the same way, then runs COMMAND with the
+values: on its standard input, one per line (default), or in the environment variables named by --env (one per
+field, in order). The values never reach you, the chat or any file, and nothing is kept: each run asks again.
+Commands that read a password from the terminal itself (ssh, sudo) cannot take it this way.
+
+A question (`krewd ask`) asks the owner for a normal answer (a name, a choice, a value that is not a secret):
+the app shows it with a reply box and a notification, and the answer is printed and stays in the chat, so
+reuse it instead of asking again. Never use it for passwords, keys or codes: use `krewd secret`.
 
 A Needs you card (`krewd needs add`) is something the owner must do or decide: a popup to answer, a form due
 by a time. KEY is stable (the same popup on every run is one card: `zoho-timesheet-2026-11`); the same key again
@@ -457,6 +468,99 @@ def _secret(args: argparse.Namespace) -> int:
     return 1
 
 
+def _agent_session() -> str | None:
+    return os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CODEX_THREAD_ID") or None
+
+
+def _asker(args: argparse.Namespace, body: dict[str, Any]) -> dict[str, Any]:
+    """Names the asking chat: --chat-id, else this agent session's chat (the server picks the one running turn)."""
+    if getattr(args, "from_chat", None):
+        body["session_id"] = _chat_id(args.from_chat)
+    elif _agent_session():
+        body["agent_session"] = _agent_session()
+    return body
+
+
+def _secret_run(args: argparse.Namespace) -> int:
+    import shlex
+    import subprocess
+    import time
+
+    command = list(args.command or [])
+    if command and command[0] == "--":
+        command = command[1:]
+    if not command:
+        raise CliError("name the command after --: krewd secret run --reason ... -- COMMAND [ARG]...")
+    fields = []
+    for spec in args.field or []:
+        kind, _, label = spec.partition(":")
+        fields.append({"kind": kind.strip().lower(), "label": label.strip() or None})
+    if args.env and len(args.env) != max(1, len(fields)):
+        raise CliError(f"--env needs one name per field ({max(1, len(fields))})")
+    shown = shlex.join(command)[:300]
+    req = call("POST", "/api/secrets", _asker(args, {"fields": fields or None, "reason": args.reason, "command": shown}))
+    claim = req.pop("claim")
+    names = [f["name"] for f in req["fields"]]
+    print(f"Asked the owner on the phone for {', '.join(f['label'] for f in req['fields'])} for: {shown}. Waiting...",
+          file=sys.stderr, flush=True)
+    deadline = time.time() + args.timeout
+    try:
+        while req["status"] == "pending" and time.time() < deadline:
+            req = call("GET", f"/api/secrets/{req['id']}/wait?timeout=25")
+    except KeyboardInterrupt:
+        req = call("POST", f"/api/secrets/{req['id']}/cancel")
+    if req["status"] == "pending":
+        req = call("POST", f"/api/secrets/{req['id']}/cancel")
+    if req["status"] != "filled":
+        print(f"Not given: {req['status']}. Do not ask for the secret in the chat; tell the owner and stop, or ask "
+              "again if they want to.", file=sys.stderr)
+        return 1
+    values = call("POST", f"/api/secrets/{req['id']}/take", {"claim": claim})["values"]
+    ordered = [values[n] for n in names]
+    values = None  # noqa: F841
+    env = dict(os.environ)
+    stdin_text = None
+    if args.env:
+        env.update(zip(args.env, ordered))
+    else:
+        stdin_text = "".join(v + "\n" for v in ordered)
+    ordered = None  # noqa: F841
+    print(f"Given. Running the command with it ({'in ' + ', '.join(args.env) if args.env else 'on its input'}); "
+          "it is not shown or kept.", file=sys.stderr, flush=True)
+    try:
+        done = subprocess.run(command, input=stdin_text, text=True, env=env,
+                              stdin=None if stdin_text is not None else subprocess.DEVNULL)
+    except FileNotFoundError:
+        raise CliError(f"no such command: {command[0]}") from None
+    finally:
+        stdin_text = env = None  # noqa: F841
+    if done.returncode:
+        print(f"The command ended with code {done.returncode}. Running it again asks the owner again.", file=sys.stderr)
+    return done.returncode
+
+
+def _ask(args: argparse.Namespace) -> int:
+    import time
+
+    body = _asker(args, {"question": args.text, "placeholder": args.placeholder or "", "multiline": args.multiline,
+                         "timeout": args.timeout})
+    ask = call("POST", "/api/asks", body)
+    print("Asked the owner in the app. Waiting for the answer...", file=sys.stderr, flush=True)
+    try:
+        while ask["status"] == "pending" and time.time() < ask["expires_at"] + 5:
+            ask = call("GET", f"/api/asks/{ask['id']}/wait?timeout=25")
+    except KeyboardInterrupt:
+        ask = call("POST", f"/api/asks/{ask['id']}/cancel")
+    if ask["status"] == "pending":
+        ask = call("POST", f"/api/asks/{ask['id']}/cancel")
+    if ask["status"] != "answered":
+        print(f"No answer: {ask['status']}. Tell the owner in the chat what you need, or ask again later.",
+              file=sys.stderr)
+        return 1
+    print(ask["answer"])
+    return 0
+
+
 def _browsers(args: argparse.Namespace) -> int:
     """People's own browsers: list, add, use (this chat), start, stop."""
     action = args.browser_action
@@ -592,6 +696,24 @@ def main(argv: list[str] | None = None) -> int:
     ask.add_argument("--reason", required=True, help="one line for the owner: what you are signing in to and why")
     ask.add_argument("--tab", help="the tab id (default: the tab your task is using)")
     ask.add_argument("--timeout", type=int, default=600, help="seconds to wait for the owner (default 600)")
+
+    run = ssub.add_parser("run", help="run a command with a secret the owner gives on the phone (never shown to you)")
+    run.add_argument("--field", action="append", metavar="KIND[:LABEL]",
+                     help="password, otp, text, username or email, with a label for the owner; repeat for several "
+                          "(default one password labelled Secret)")
+    run.add_argument("--env", action="append", metavar="NAME",
+                     help="put the values in these environment variables (one per field) instead of the standard input")
+    run.add_argument("--reason", required=True, help="one line for the owner: what the secret is for and why")
+    run.add_argument("--timeout", type=int, default=600, help="seconds to wait for the owner (default 600)")
+    run.add_argument("--chat-id", dest="from_chat", help="your chat's id (default: your agent session's chat)")
+    run.add_argument("command", nargs=argparse.REMAINDER, help="-- then the command and its arguments")
+
+    q = sub.add_parser("ask", help="ask the owner for a normal answer (not a secret) and print it")
+    q.add_argument("--text", required=True, help="the question")
+    q.add_argument("--placeholder", help="a hint shown in the empty answer box")
+    q.add_argument("--multiline", action="store_true", help="a box for several lines")
+    q.add_argument("--timeout", type=int, default=1800, help="seconds to wait (30 to 3600, default 1800)")
+    q.add_argument("--chat-id", dest="from_chat", help="your chat's id (default: your agent session's chat)")
 
     sec = sub.add_parser("security", help="the owner's phones, browsers and passkeys (from this machine)")
     secsub = sec.add_subparsers(dest="security_action", required=True)
@@ -734,7 +856,9 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"[{m['seq']}] {m['from']}:\n{m['text'].strip()}\n")
             return 0
         if args.cmd == "secret":
-            return _secret(args)
+            return _secret_run(args) if args.secret_action == "run" else _secret(args)
+        if args.cmd == "ask":
+            return _ask(args)
         if args.cmd == "browser":
             return _browser(args)
         if args.cmd == "security":

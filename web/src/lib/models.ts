@@ -117,6 +117,20 @@ export interface SecretAsk {
   status: string
   expires_at?: string
   error?: string | null
+  /** `krewd secret run`: the command the values go to (no page). */
+  command?: string | null
+}
+
+/** A question an agent asks the owner (`krewd ask`): a normal answer, kept in the chat. */
+export interface Ask {
+  id: string
+  session_id: string
+  question: string
+  placeholder?: string
+  multiline?: boolean
+  status: string  // pending, answered, cancelled, expired
+  answer?: string | null
+  expires_at?: number
 }
 
 export interface RoutineTrigger {

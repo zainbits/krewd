@@ -57,6 +57,9 @@ data class LinkItem(override val key: String, val kind: String, val chatId: Stri
 /** An agent's proposal in its own chat; later events for it replace the row. */
 data class ProposalItem(override val key: String, val proposal: Proposal) : ChatItem
 
+/** A question an agent asked the owner (`krewd ask`); later events for it (the answer) replace the row. */
+data class AskItem(override val key: String, val ask: AgentAsk) : ChatItem
+
 /** The chat moved to another agent; [summary] is the handover the previous agent wrote. */
 data class SwitchItem(override val key: String, val fromName: String, val toName: String, val summary: String?) : ChatItem
 
@@ -211,6 +214,11 @@ class Timeline {
                 val proposal = Proposal.from(p)
                 if (proposal.id.isBlank()) return false
                 put("proposal-${proposal.id}", ProposalItem("proposal-${proposal.id}", proposal))
+            }
+            "ask" -> {
+                val ask = AgentAsk.from(p)
+                if (ask.id.isBlank()) return false
+                put("ask-${ask.id}", AskItem("ask-${ask.id}", ask))
             }
             "switch" -> add(
                 SwitchItem(

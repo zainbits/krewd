@@ -246,7 +246,6 @@ export function Chat({ id }: { id: string }) {
 function QuickPanel({ session, options, onClose }: { session: Session; options: ConfigOption[]; onClose: () => void }) {
   const engines = useStore((s) => s.engines)
   const [moveTo, setMoveTo] = useState<string | null>(null)
-  const usage = session.usage
   const legacy = !options.some((o) => o.category === 'mode') ? session.modes?.availableModes ?? [] : []
   return (
     <div className="quick-panel">
@@ -272,12 +271,6 @@ function QuickPanel({ session, options, onClose }: { session: Session; options: 
           <Segments label="Mode" options={legacy.map((m) => ({ id: m.id, label: m.name }))} value={session.mode} onChange={(mode) => store.patchSession(session.id, { mode })} />
         </div>
       )}
-      {usage?.size ? (
-        <div className="context-line">
-          <span className="grow">Context: {Math.round(((usage.used ?? 0) * 100) / usage.size)}% used ({(usage.used ?? 0).toLocaleString()} of {usage.size.toLocaleString()} tokens)</span>
-          <Button size="s" onClick={() => { store.compact(session.id); onClose() }}>Compact now</Button>
-        </div>
-      ) : null}
       {session.model_used && <div className="small muted">Last step ran on {session.model_used}</div>}
     </div>
   )

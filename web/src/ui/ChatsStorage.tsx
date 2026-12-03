@@ -44,7 +44,7 @@ export function ChatsStorage() {
         </div>
         <Storage storage={storage} />
         <Archived storage={storage} />
-        <OldChats onDeleted={() => void storage.load()} />
+        <OldChats storage={storage} />
       </div>
     </div>
   )
@@ -228,7 +228,10 @@ const MAX_DAYS = 3650
 const LISTED = 5
 const dayWord = (n: number) => (n === 1 ? '1 day' : n === 365 ? '1 year' : `${n} days`)
 
-function OldChats({ onDeleted }: { onDeleted: () => void }) {
+function OldChats({ storage }: { storage: Measured }) {
+  // What the previewed chats take, from the page's storage report (null until measured).
+  const sizes = storage.report ? new Map(storage.report.chats.map((c) => [c.id, c.bytes])) : null
+  const bytesOf = (ids: string[]) => (sizes ? ids.reduce((x, id) => x + (sizes.get(id) ?? 0), 0) : null)
   const [pick, setPick] = useState<string>('30')
   const [custom, setCustom] = useState('')
   const [preview, setPreview] = useState<OldPreview | null>(null)
@@ -250,8 +253,10 @@ function OldChats({ onDeleted }: { onDeleted: () => void }) {
 
   const shown = preview && preview.days === days ? preview : null
   const n = shown?.chats.length ?? 0
+  const total = shown && n > 0 ? bytesOf(shown.chats.map((c) => c.id)) : null
   const remove = async () => {
-    if (!shown || !confirm(`Delete ${chatCount(n)} last active more than ${dayWord(days)} ago? Their history, attachments, images and the agent's record of them go for good. Pinned and working chats stay. This cannot be undone.`)) return
+    const frees = total !== null ? ` They free ${formatBytes(total)}.` : ''
+    if (!shown || !confirm(`Delete ${chatCount(n)} last active more than ${dayWord(days)} ago?${frees} Their history, attachments, images and the agent's record of them go for good. Pinned and working chats stay. This cannot be undone.`)) return
     setBusy(true)
     setNote(null)
     const ids = shown.chats.map((c) => c.id)
@@ -259,11 +264,12 @@ function OldChats({ onDeleted }: { onDeleted: () => void }) {
     if (r) {
       store.chatsDeleted(r.deleted)
       const left = ids.length - r.deleted.length
-      setNote(`Deleted ${chatCount(r.deleted.length)}${left > 0 ? `. ${chatCount(left)} changed meanwhile and stayed.` : '.'}`)
+      const freed = bytesOf(r.deleted)
+      setNote(`Deleted ${chatCount(r.deleted.length)}${freed !== null ? `, ${formatBytes(freed)} freed` : ''}${left > 0 ? `. ${chatCount(left)} changed meanwhile and stayed.` : '.'}`)
     }
     setBusy(false)
     setTick((x) => x + 1)
-    onDeleted()
+    void storage.load()
   }
 
   return (
@@ -280,7 +286,10 @@ function OldChats({ onDeleted }: { onDeleted: () => void }) {
         )}
         {!valid ? <div className="muted">Enter a number of days</div> : !shown ? <div className="muted">Looking…</div> : (
           <>
-            <div className="title-m">{n === 0 ? 'No chats to delete' : chatCount(n)}</div>
+            <div className="old-chat">
+              <span className="title-m grow">{n === 0 ? 'No chats to delete' : chatCount(n)}</span>
+              {n > 0 && <span className="title-m nowrap accent">{total !== null ? `Frees ${formatBytes(total)}` : storage.measuring ? 'Measuring…' : ''}</span>}
+            </div>
             <div className="small muted">Last active more than {dayWord(days)} ago</div>
             {shown.chats.slice(0, LISTED).map((c) => (
               <div key={c.id} className="old-chat small">
@@ -295,7 +304,7 @@ function OldChats({ onDeleted }: { onDeleted: () => void }) {
           </>
         )}
         <Button variant="danger" icon={<Trash />} disabled={busy || !valid || n === 0} onClick={remove}>
-          {busy ? 'Deleting…' : n > 0 ? `Delete ${chatCount(n)}` : 'Nothing to delete'}
+          {busy ? 'Deleting…' : n > 0 ? `Delete ${chatCount(n)}${total !== null ? ` · frees ${formatBytes(total)}` : storage.measuring ? ' · measuring…' : ''}` : 'Nothing to delete'}
         </Button>
       </div>
     </>

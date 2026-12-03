@@ -9,7 +9,7 @@ import type { ChatRef, EngineInfo, FileRef } from '../lib/models'
 import { store, useStore, type OutboxMsg } from '../lib/store'
 import { bytes } from '../lib/format'
 import { toolView } from '../lib/toolView'
-import { ApprovalCard, ProposalCard } from './Cards'
+import { ApprovalCard, AskCard, ProposalCard } from './Cards'
 import { CrewFace, lookFor } from './CrewFace'
 import { Markdown } from './Markdown'
 import { jumpToPart, shownQuote } from './Notes'
@@ -248,6 +248,7 @@ function SwitchRow({ item }: { item: Extract<ChatItem, { type: 'switch' }> }) {
 
 export function ChatRow({ item, busy, engines, live, local }: { item: ChatItem; busy: boolean; engines: EngineInfo[]; live: boolean; local?: OutboxMsg }) {
   const proposals = useStore((s) => s.proposals)
+  const asks = useStore((s) => s.asks)
   const sessions = useStore((s) => s.sessions)
   switch (item.type) {
     case 'user':
@@ -291,6 +292,21 @@ export function ChatRow({ item, busy, engines, live, local }: { item: ChatItem; 
         )
       }
       return <ProposalCard proposal={p} engines={engines} sessions={sessions} onReview={() => reviewProposal(p)} />
+    }
+    case 'ask': {
+      // Pending: answered right here. Done: the question and the answer stay in the chat.
+      const pending = asks.find((x) => x.id === item.ask.id)
+      if (pending) return <AskCard ask={pending} engines={engines} inChat />
+      const a = item.ask
+      return (
+        <div className="ask-done">
+          <span className="muted small">Asked you</span>
+          <span className="ask-answer">{a.question}</span>
+          {a.status === 'answered'
+            ? <><span className="muted small">You answered</span><b className="ask-answer">{a.answer}</b></>
+            : <span className="muted small">{a.status === 'cancelled' ? 'Declined' : a.status === 'expired' ? 'No answer in time' : 'Not answered'}</span>}
+        </div>
+      )
     }
     case 'switch':
       return <SwitchRow item={item} />

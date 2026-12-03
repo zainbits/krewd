@@ -419,6 +419,7 @@ class KrewdApi(
     }
 
     fun secrets(): List<SecretAsk> = arr("GET", "/api/secrets").objects().map(SecretAsk::from)
+    fun asks(): List<AgentAsk> = arr("GET", "/api/asks").objects().map(AgentAsk::from)
 
     /** A request with an exact body and extra headers, for requests the owner's fingerprint signs. */
     fun send(method: String, path: String, text: String, headers: Map<String, String>, readTimeoutMs: Int = 60_000): String =

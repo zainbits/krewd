@@ -8,7 +8,7 @@ import type { Session } from '../lib/models'
 import { isBusy, needSnoozed, sideLabel, sortNeeds } from '../lib/models'
 import { store, useStore, type LiveInfo } from '../lib/store'
 import { dayOf, elapsed, isToday, plainPreview, shortAge, shortTime, capitalize } from '../lib/format'
-import { ApprovalCard, NeedCard, ProposalCard, SecretCard } from './Cards'
+import { ApprovalCard, AskCard, NeedCard, ProposalCard, SecretCard } from './Cards'
 import { CrewFace, FACE_LABEL, faceOf, faceOfEngine, lookFor } from './CrewFace'
 import { navigate } from './nav'
 import { askWith, reviewProposal } from './NewTask'
@@ -30,6 +30,7 @@ export function Home({ openChat }: { openChat: string | null }) {
   const needs = useStore((s) => s.needs)
   const proposals = useStore((s) => s.proposals)
   const secrets = useStore((s) => s.secrets)
+  const asks = useStore((s) => s.asks)
   const routines = useStore((s) => s.routines)
   const engines = useStore((s) => s.engines)
   const live = useStore((s) => s.live)
@@ -55,7 +56,7 @@ export function Home({ openChat }: { openChat: string | null }) {
     }
   }, [sessions, approvals, needs, routines, now])
 
-  const needCount = v.pending.length + secrets.length + proposals.length + v.cards.length
+  const needCount = v.pending.length + secrets.length + asks.length + proposals.length + v.cards.length
   const next = v.upcoming[0]
   const sub = [
     needCount > 0 && v.running.length > 0 ? `${v.running.length} working` : null,
@@ -83,12 +84,14 @@ export function Home({ openChat }: { openChat: string | null }) {
         <div className="roster">
           {engines.map((e) => {
             const face = faceOfEngine(e.id, sessions, live)
-            const n = v.pending.filter((a) => sessions.find((s) => s.id === a.session_id)?.engine === e.id).length
+            // How many of this agent's chats are working (or waiting on you): one agent can work in several at once.
+            const mine = sessions.filter((s) => s.engine === e.id && !s.archived)
+            const n = mine.filter((s) => isBusy(s) || v.pending.some((a) => a.session_id === s.id)).length
             return (
               <button key={e.id} className="member" onClick={() => askWith(e.id)} title={`Give ${e.name} a task`}>
                 <span className="face-wrap">
                   <CrewFace look={lookFor(e.id, engines)} state={face} size={54} label={`${e.name}, ${FACE_LABEL[face]}`} />
-                  {n > 0 && <span className="badge">{n}</span>}
+                  {n > 0 && <span className={`badge${face === 'needs' ? '' : ' working'}`} title={`${n} ${n === 1 ? 'chat' : 'chats'} working`}>{n}</span>}
                 </span>
                 <span className="title-s ellipsis">{e.name}</span>
                 <span className={`small ${face === 'needs' ? 'needs-ink' : 'muted'}`}>{e.problem ? 'Not ready' : FACE_LABEL[face]}</span>
@@ -103,6 +106,7 @@ export function Home({ openChat }: { openChat: string | null }) {
         {v.cards.map((n) => <NeedCard key={n.id} item={n} now={now} />)}
         {proposals.map((p) => <ProposalCard key={p.id} proposal={p} engines={engines} sessions={sessions} onReview={() => reviewProposal(p)} />)}
         {secrets.map((a) => <SecretCard key={a.id} ask={a} session={sessions.find((s) => s.id === a.session_id)} engines={engines} />)}
+        {asks.map((a) => <AskCard key={a.id} ask={a} session={sessions.find((s) => s.id === a.session_id)} engines={engines} />)}
         {v.pending.map((a) => <ApprovalCard key={a.id} approval={a} session={sessions.find((s) => s.id === a.session_id)} engines={engines} />)}
       </div>
       {v.snoozed.length > 0 && (

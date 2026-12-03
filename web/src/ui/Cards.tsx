@@ -1,7 +1,7 @@
-/** What needs the owner, as cards (the app's NeedsCards.kt and TasksScreen.kt): approvals, Needs you items, proposals, sign-ins. */
-import { useEffect, useRef, useState } from 'react'
-import { Alarm, ArrowSquareOut, Check, Clock, Key, X } from '@phosphor-icons/react'
-import type { Approval, EngineInfo, NeedItem, Proposal, SecretAsk, Session } from '../lib/models'
+/** What needs the owner, as cards (the app's NeedsCards.kt and TasksScreen.kt): approvals, Needs you items, proposals, sign-ins, questions. */
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { Alarm, ArrowSquareOut, ChatCircleDots, Check, Clock, Key, PaperPlaneRight, X } from '@phosphor-icons/react'
+import type { Approval, Ask, EngineInfo, NeedItem, Proposal, SecretAsk, Session } from '../lib/models'
 import { approvalAllows } from '../lib/models'
 import { store } from '../lib/store'
 import { dueText, shortAge, shortTime } from '../lib/format'
@@ -109,9 +109,9 @@ export function SecretCard({ ask, session, engines }: { ask: SecretAsk; session?
     <div className="card secret-card" onClick={() => navigate(`/chat/${ask.session_id}`)}>
       <div className="card-head">
         <Key weight="fill" className="need-icon" />
-        <span className="ellipsis grow">{engines.find((e) => e.id === session?.engine)?.name ?? 'Agent'} asks you to sign in</span>
+        <span className="ellipsis grow">{engines.find((e) => e.id === session?.engine)?.name ?? 'Agent'} {ask.command ? 'asks for a secret for a command' : 'asks you to sign in'}</span>
       </div>
-      <div className="body-l">{ask.site ?? 'A site'}</div>
+      {ask.command ? <pre className="approval-input">{ask.command}</pre> : <div className="body-l">{ask.site ?? 'A site'}</div>}
       {ask.reason && <div className="muted">{ask.reason}</div>}
       <div className="actions" onClick={(e) => e.stopPropagation()}>
         <span className="grow" />
@@ -154,14 +154,17 @@ function SecretDialog({ ask, onClose }: { ask: SecretAsk; onClose: () => void })
     setSending(false)
     if (problem) return setError(problem)
     setValues({})
-    store.toast(`Signed in on ${ask.site ?? 'the site'}; the agent carries on`)
+    store.toast(ask.command ? 'Sent to the command; the agent carries on' : `Signed in on ${ask.site ?? 'the site'}; the agent carries on`)
     onClose()
   }
   return (
-    <Dialog title={`Sign in on ${ask.site ?? 'the site'}`} className="secret-dialog" onClose={() => { setValues({}); onClose() }}>
+    <Dialog title={ask.command ? 'Secret for a command' : `Sign in on ${ask.site ?? 'the site'}`} className="secret-dialog" onClose={() => { setValues({}); onClose() }}>
       <form className="col secret-form" autoComplete="off" onSubmit={(e) => { e.preventDefault(); void send() }}>
         {ask.reason && <p>{ask.reason}</p>}
-        <p className="muted small">Only this browser sees what you type. Krewd types it into the page and submits it after Touch ID; the agent never sees it.</p>
+        {ask.command && <pre className="approval-input">{ask.command}</pre>}
+        <p className="muted small">{ask.command
+          ? 'Only this browser sees what you type. After Touch ID, Krewd hands it to this one command, once; it is never shown to the agent, put in the chat or kept.'
+          : 'Only this browser sees what you type. Krewd types it into the page and submits it after Touch ID; the agent never sees it.'}</p>
         {fields.map((f, i) => {
           const t = FIELD_TYPES[f.kind] ?? FIELD_TYPES.text
           return (
@@ -187,5 +190,49 @@ function SecretDialog({ ask, onClose }: { ask: SecretAsk; onClose: () => void })
         </div>
       </form>
     </Dialog>
+  )
+}
+
+/**
+ * A question from an agent (`krewd ask`, the app's AskCard): a reply box, Send and Decline. The answer is normal
+ * text: it goes back to the agent and stays in the chat. In a chat ([inChat]) it has no header.
+ */
+export function AskCard({ ask, session, engines, inChat }: { ask: Ask; session?: Session; engines: EngineInfo[]; inChat?: boolean }) {
+  const [text, setText] = useState('')
+  const [sending, setSending] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const send = async () => {
+    if (!text.trim() || sending) return
+    setSending(true)
+    setError(null)
+    const problem = await store.answerAsk(ask, text)
+    setSending(false)
+    if (problem) setError(problem)
+    else setText('')
+  }
+  const field = {
+    value: text, disabled: sending, placeholder: ask.placeholder || 'Your answer', 'aria-label': 'Your answer',
+    onChange: (e: { target: { value: string } }) => setText(e.target.value),
+    onKeyDown: (e: KeyboardEvent) => {
+      if (e.key === 'Enter' && (!ask.multiline || e.metaKey || e.ctrlKey)) { e.preventDefault(); void send() }
+    },
+  }
+  return (
+    <div className={`card ask-card${inChat ? ' compact' : ''}`} onClick={() => !inChat && navigate(`/chat/${ask.session_id}`)}>
+      <div className="card-head">
+        <ChatCircleDots weight="fill" className="need-icon" />
+        <span className="ellipsis grow">{inChat ? 'Asks you' : [engines.find((e) => e.id === session?.engine)?.name ?? 'Agent', session?.title].filter(Boolean).join(' · ')}</span>
+      </div>
+      <div className="body-l ask-question">{ask.question}</div>
+      <div className="col" onClick={(e) => e.stopPropagation()}>
+        {ask.multiline ? <textarea className="ask-input" rows={3} {...field} /> : <input className="ask-input" {...field} />}
+        {error && <div className="notice error">{error}</div>}
+        <div className="actions">
+          <span className="muted small grow">The answer goes to the agent and stays in this chat. Not for passwords.</span>
+          <Button disabled={sending} onClick={() => store.cancelAsk(ask)}>Decline</Button>
+          <Button variant="needs" icon={<PaperPlaneRight />} disabled={!text.trim() || sending} onClick={send}>{sending ? 'Sending…' : 'Send'}</Button>
+        </div>
+      </div>
+    </div>
   )
 }

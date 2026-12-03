@@ -63,7 +63,7 @@ fun ChatsStorageScreen(state: UiState, viewModel: KrewdViewModel, padding: Paddi
         HorizontalDivider()
         ArchivedSection(state, viewModel, storage)
         HorizontalDivider()
-        DeleteOldChatsSection(viewModel, onDeleted = { storage.load() })
+        DeleteOldChatsSection(viewModel, storage)
     }
 }
 

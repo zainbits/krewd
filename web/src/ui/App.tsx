@@ -41,6 +41,7 @@ export function App() {
   const needs = useStore((s) => s.needs)
   const proposals = useStore((s) => s.proposals)
   const secrets = useStore((s) => s.secrets)
+  const asks = useStore((s) => s.asks)
   const [palette, setPalette] = useState(false)
 
   // Colours: the phone's when shared, else the picked seed; light or dark with the system unless picked.
@@ -54,7 +55,7 @@ export function App() {
 
   // No notifications: the tab's title counts what needs you.
   const now = Date.now()
-  const count = approvals.length + proposals.length + secrets.length + needs.filter((n) => !n.snoozed_until || Date.parse(n.snoozed_until) <= now).length
+  const count = approvals.length + proposals.length + secrets.length + asks.length + needs.filter((n) => !n.snoozed_until || Date.parse(n.snoozed_until) <= now).length
   useEffect(() => { document.title = count > 0 ? `(${count}) Krewd` : 'Krewd' }, [count])
 
   useEffect(() => { store.openChat(route.page === 'home' ? route.chat : null) }, [route])

@@ -6,7 +6,7 @@
 import { useSyncExternalStore } from 'react'
 import { Api, ApiError, Unpaired, backoff } from './api'
 import { forgetDevice, loadDevice, type BrowserDevice } from './keys'
-import type { Approval, EngineInfo, KrewdEvent, NeedItem, Proposal, Routine, SecretAsk, Session, ChatRef } from './models'
+import type { Approval, Ask, EngineInfo, KrewdEvent, NeedItem, Proposal, Routine, SecretAsk, Session, ChatRef } from './models'
 import { isBusy } from './models'
 import { Timeline, type ChatItem, type Note } from './timeline'
 
@@ -37,6 +37,7 @@ export interface State {
   needs: NeedItem[]
   proposals: Proposal[]
   secrets: SecretAsk[]
+  asks: Ask[]
   routines: Routine[]
   prefs: Record<string, any>
   workdir: string
@@ -115,7 +116,7 @@ const faceKind = (kind?: string): LiveInfo['kind'] =>
 export class Store {
   state: State = {
     phase: 'loading', device: null, connection: { kind: 'connecting' }, engines: [], sessions: [], approvals: [], needs: [],
-    proposals: [], secrets: [], routines: [], prefs: {}, workdir: '', version: '', live: {}, chat: null, outbox: readOutbox(), notes: readNotes(), pip: {}, pipHidden: [], archived: null, toasts: [],
+    proposals: [], secrets: [], asks: [], routines: [], prefs: {}, workdir: '', version: '', live: {}, chat: null, outbox: readOutbox(), notes: readNotes(), pip: {}, pipHidden: [], archived: null, toasts: [],
   }
   api = new Api(null)
   private listeners = new Set<() => void>()
@@ -242,12 +243,14 @@ export class Store {
 
   private async loadAll() {
     const st = await this.api.call<{ last_seq: number; engines: EngineInfo[]; workdir: string }>('GET', '/api/state')
-    const [sessions, approvals, needs, proposals, secrets, routines, prefs, health] = await Promise.all([
+    const [sessions, approvals, needs, proposals, secrets, asks, routines, prefs, health] = await Promise.all([
       this.api.call<Session[]>('GET', '/api/sessions'),
       this.api.call<Approval[]>('GET', '/api/approvals?status=pending'),
       this.api.call<NeedItem[]>('GET', '/api/needs'),
       this.api.call<Proposal[]>('GET', '/api/proposals?status=pending'),
       this.api.call<SecretAsk[]>('GET', '/api/secrets'),
+      // An older server has no questions yet.
+      this.api.call<Ask[]>('GET', '/api/asks').catch(() => [] as Ask[]),
       this.api.call<Routine[]>('GET', '/api/routines'),
       this.api.call<Record<string, any>>('GET', '/api/prefs'),
       this.api.call<{ version: string }>('GET', '/api/health', { auth: false }),
@@ -257,7 +260,7 @@ export class Store {
     for (const s of sessions) if (isBusy(s)) this.liveTask(s)
     this.set({
       engines: st.engines, workdir: st.workdir, sessions: sortSessions(sessions), approvals, needs, proposals,
-      secrets: secrets.filter((x) => x.status === 'pending'), routines, prefs, version: health.version,
+      secrets: secrets.filter((x) => x.status === 'pending'), asks: asks.filter((x) => x.status === 'pending'), routines, prefs, version: health.version,
     })
     const pip = withBrowserUse(this.state, sessions)
     if (pip) this.set({ pip })
@@ -350,7 +353,13 @@ export class Store {
       case 'secret': {
         const ask = p as SecretAsk
         this.set((st) => ({ secrets: [...st.secrets.filter((x) => x.id !== ask.id), ...(ask.status === 'pending' ? [ask] : [])] }))
-        if (t) { t.waiting = ask.status === 'pending'; t.activity = t.waiting ? `Needs you: sign in on ${ask.site ?? 'a site'}` : 'Continuing'; this.pushLive() }
+        if (t) { t.waiting = ask.status === 'pending'; t.activity = t.waiting ? (ask.command ? 'Needs you: a secret for a command' : `Needs you: sign in on ${ask.site ?? 'a site'}`) : 'Continuing'; this.pushLive() }
+        break
+      }
+      case 'ask': {
+        const q = p as Ask
+        this.set((st) => ({ asks: [...st.asks.filter((x) => x.id !== q.id), ...(q.status === 'pending' ? [q] : [])] }))
+        if (t) { t.waiting = q.status === 'pending'; t.activity = t.waiting ? `Needs your answer: ${q.question}` : 'Continuing'; this.pushLive() }
         break
       }
       case 'approval': {
@@ -686,6 +695,21 @@ export class Store {
       if (e?.name === 'NotAllowedError') return 'Touch ID was cancelled'
       return e?.message ?? 'Could not send it'
     }
+  }
+
+  /** Answers an agent's question; the answer goes back to the agent and stays in the chat. Null when it worked. */
+  async answerAsk(ask: Ask, text: string): Promise<string | null> {
+    try {
+      await this.api.call<Ask>('POST', `/api/asks/${ask.id}/answer`, { body: { text }, retry: false })
+      this.set((st) => ({ asks: st.asks.filter((x) => x.id !== ask.id) }))
+      return null
+    } catch (e: any) {
+      return e?.message ?? 'Could not send it'
+    }
+  }
+
+  cancelAsk(ask: Ask) {
+    return this.act('Declining', () => this.api.call('POST', `/api/asks/${ask.id}/cancel`))
   }
 
   cancelSecret(ask: SecretAsk) {

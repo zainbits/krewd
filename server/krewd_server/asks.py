@@ -1,0 +1,75 @@
+"""Questions to the owner: an agent asks for a normal answer (`krewd ask`), the owner types it in the app.
+
+Unlike a secret, the answer is ordinary text: it goes back to the agent as the command's output and stays in the
+chat (the `ask` events), so the agent can reuse it. Only a paired phone or browser answers, never the token the
+agents use, so an agent cannot answer its own question. Pending questions live in memory; a restart ends the
+turn that waits on one anyway.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+import uuid
+from dataclasses import dataclass, field
+from typing import Any
+
+MAX_SECONDS = 3600
+DEFAULT_SECONDS = 1800
+TERMINAL = ("answered", "cancelled", "expired")
+
+
+@dataclass
+class Ask:
+    id: uuid.UUID
+    session_id: uuid.UUID
+    question: str
+    placeholder: str = ""
+    multiline: bool = False
+    seconds: int = DEFAULT_SECONDS
+    created: float = field(default_factory=time.time)
+    status: str = "pending"
+    answer: str | None = None
+    answered_at: float | None = None
+    done: asyncio.Event = field(default_factory=asyncio.Event)
+
+    @property
+    def expires(self) -> float:
+        return self.created + self.seconds
+
+    def json(self) -> dict[str, Any]:
+        return {
+            "id": str(self.id), "session_id": str(self.session_id), "question": self.question,
+            "placeholder": self.placeholder, "multiline": self.multiline, "status": self.status,
+            "answer": self.answer, "created_at": self.created, "expires_at": self.expires,
+            "answered_at": self.answered_at,
+        }
+
+
+class Asks:
+    def __init__(self) -> None:
+        self.asks: dict[uuid.UUID, Ask] = {}
+
+    def add(self, ask: Ask) -> Ask:
+        self.expire()
+        self.asks[ask.id] = ask
+        return ask
+
+    def expire(self) -> list[Ask]:
+        """Marks overdue questions expired (returned, to tell the clients) and forgets old finished ones."""
+        now, expired = time.time(), []
+        for ask in list(self.asks.values()):
+            if ask.status == "pending" and ask.expires < now:
+                ask.status = "expired"
+                ask.done.set()
+                expired.append(ask)
+            if ask.status in TERMINAL and ask.expires + 600 < now:
+                del self.asks[ask.id]
+        return expired
+
+    def pending(self) -> list[Ask]:
+        self.expire()
+        return [a for a in self.asks.values() if a.status == "pending"]
+
+    def get(self, ask_id: uuid.UUID) -> Ask | None:
+        return self.asks.get(ask_id)
