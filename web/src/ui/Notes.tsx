@@ -1,9 +1,10 @@
 /**
  * Margin notes (the app's MarginNotes.kt): the owner's replies to single parts of an agent's reply, like comments on a
  * document. Every top-level part of a finished reply (a paragraph, a heading, one item of a list, a code block, a
- * table, a quote) carries its id (Markdown.tsx, `data-part`). Hover a part and click the note button in its margin to
- * note all of it, or select words in a reply and click Note to quote just those. Each note gets a number, shows on
- * its part, and waits in the tray inside the composer with a field for what to say about it. They go with the next
+ * table, a quote) carries its id (Markdown.tsx, `data-part`), and so does each item of a nested list and each body
+ * row of a table, inside the part around it (whose head, the item's own lines or the table's head, notes all of it).
+ * Hover a part and click the note button in its margin to note all of it, or select words in a reply and click Note
+ * to quote just those. Each note gets a number, shows on its part, and waits in the tray inside the composer with a field for what to say about it. They go with the next
  * message, where the sent quote cards jump back to their part.
  */
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'

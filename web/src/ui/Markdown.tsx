@@ -162,19 +162,37 @@ const components = (closed: boolean): Components => ({
   },
 })
 
+const isList = (node: any) => node?.type === 'element' && (node.tagName === 'ul' || node.tagName === 'ol')
+
 /**
- * Marks the parts of a reply that take margin notes, with the phone's ids: `b<i>` for the i-th top-level part, and
- * `b<i>.<j>` for each item of a top-level list (the list itself is not one) and each body row of a table (web only;
- * the phone notes the whole table). Notes refer to them as `<item key>#<id>`.
+ * Gives each item of [list] its id under [id] (`<id>.<j>`), and the items of lists nested in an item theirs under the
+ * item's (`<id>.<j>.<k>`, counted on across all the item's nested lists). The item's own lines note all of it.
+ */
+function markList(list: any, id: string, from = 0): number {
+  let j = from
+  for (const li of list.children ?? []) {
+    if (li.type !== 'element' || li.tagName !== 'li') continue
+    const own = `${id}.${j++}`
+    li.properties = { ...li.properties, dataPart: own }
+    let k = 0
+    for (const child of li.children ?? []) if (isList(child)) k = markList(child, own, k)
+  }
+  return j
+}
+
+/**
+ * Marks the parts of a reply that take margin notes, with the phone's ids: `b<i>` for the i-th top-level part,
+ * `b<i>.<j>` for each item of a top-level list (the list itself is not one), `b<i>.<j>.<k>` (and deeper) for the items
+ * of lists nested in an item (the item's own lines, its head, note the whole item with them), and `b<i>.<j>` for each
+ * body row of a table (its head notes the whole table). Notes refer to them as `<item key>#<id>`.
  */
 function rehypeNoteParts() {
   return (tree: any) => {
     let i = 0
     for (const node of tree.children ?? []) {
       if (node.type !== 'element') continue
-      if (node.tagName === 'ul' || node.tagName === 'ol') {
-        let j = 0
-        for (const li of node.children ?? []) if (li.type === 'element' && li.tagName === 'li') li.properties = { ...li.properties, dataPart: `b${i}.${j++}` }
+      if (isList(node)) {
+        markList(node, `b${i}`)
       } else {
         node.properties = { ...node.properties, dataPart: `b${i}` }
         // A table's body rows take notes one by one (`b<i>.<j>`); its head notes the whole table.

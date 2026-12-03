@@ -457,6 +457,10 @@ kbd { font-family: var(--mono); font-size: 12px; background: var(--surface-conta
 .section-row { display: flex; align-items: center; gap: 4px; }
 .head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; }
 .reply li[data-part]::before { left: -58px !important; }
+/* A nested item's number stays in the same gutter: one list indent (1.5em of .md's 15.5px) further out per level. */
+.reply li li[data-part]::before { left: -81px !important; }
+.reply li li li[data-part]::before { left: -104px !important; }
+.reply li li li li[data-part]::before { left: -127px !important; }
 .section-row .section-title { flex: 1; }
 .section-row > :not(.section-title) { margin-top: 14px; }
 .trigger { flex-wrap: wrap; padding: 3px 0; }

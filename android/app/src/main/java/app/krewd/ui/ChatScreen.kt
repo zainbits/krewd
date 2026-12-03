@@ -280,7 +280,10 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
         onSelectionNote = { itemKey, text, quote ->
             // The part the words are in, so the note shows there; words across parts note the whole reply.
             val words = quote.replace(Regex("\\s+"), " ").trim()
-            val block = markdownBlocks(text).firstOrNull { (_, plain) -> plain.replace(Regex("\\s+"), " ").contains(words) }?.first
+            // An item's text holds its nested items' too: of the first part that has the words, the deepest inside it.
+            val holding = markdownBlocks(text).filter { (_, plain) -> plain.replace(Regex("\\s+"), " ").contains(words) }.map { it.first }
+            val first = holding.firstOrNull()
+            val block = first?.let { top -> holding.filter { it == top || it.startsWith("$top.") }.maxBy { id -> id.count { it == '.' } } }
             addNote(if (block != null) "$itemKey#$block" else itemKey, quote)
         },
     )

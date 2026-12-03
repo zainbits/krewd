@@ -258,20 +258,54 @@ private fun stableEnd(text: String): Int {
 
 /**
  * The parts of a reply that take margin notes, as (block id, plain text), in the ids [NoteTarget] uses: `b<i>` for
- * the i-th top-level block, `b<i>.<j>` for the j-th item of a top-level list.
+ * the i-th top-level block, `b<i>.<j>` for the j-th item of a top-level list, and `b<i>.<j>.<k>` (and deeper) for the
+ * items of lists nested in an item, counted on across all of that item's nested lists, and `b<i>.<j>` for the j-th
+ * body row of a top-level table. An item or a table comes before its nested items or rows, and its own lines (an
+ * item's head, a table's head row) note all of it.
  */
 fun markdownBlocks(text: String): List<Pair<String, String>> = buildList {
+    fun items(list: ListBlock, id: String, from: Int): Int {
+        var j = from
+        for (item in list.children()) {
+            val own = "$id.${j++}"
+            add(own to blockPlain(item))
+            var k = 0
+            for (child in item.children()) if (child is ListBlock) k = items(child, own, k)
+        }
+        return j
+    }
     parse(text).children().forEachIndexed { i, node ->
         when (node) {
             is LinkReferenceDefinition -> Unit
-            is ListBlock -> node.children().forEachIndexed { j, item -> add("b$i.$j" to blockPlain(item)) }
+            is ListBlock -> items(node, "b$i", 0)
+            is TableBlock -> {
+                add("b$i" to blockPlain(node))
+                tableBodyRows(node).forEachIndexed { j, row -> add("b$i.$j" to blockPlain(row)) }
+            }
             else -> add("b$i" to blockPlain(node))
         }
     }
 }
 
+/** A table's rows under its head, in order. */
+private fun tableBodyRows(table: TableBlock): List<TableRow> =
+    table.children().filter { it !is TableHead }.flatMap { it.children() }.filterIsInstance<TableRow>()
+
+/** A row's cells as plain text, a `|` inside one escaped. */
+private fun rowCells(row: TableRow): List<String> =
+    row.children().filterIsInstance<TableCell>().map { cell -> cell.children().joinToString("") { plainText(it) }.trim().replace("|", "\\|") }
+
+/** One body row of [table] quoted as Markdown with the table's head line, so the quote says which column is which. */
+internal fun tableRowQuote(table: TableBlock, row: TableRow): String {
+    val head = table.children().filterIsInstance<TableHead>().flatMap { it.children() }.filterIsInstance<TableRow>().firstOrNull()?.let(::rowCells).orEmpty()
+    val lines = if (head.isEmpty()) listOf(rowCells(row)) else listOf(head, head.map { "---" }, rowCells(row))
+    return lines.joinToString("\n") { "| ${it.joinToString(" | ")} |" }
+}
+
 /** A block's text as the owner sees it: marks stripped, lines and list items kept apart, code as it is. */
-private fun blockPlain(node: Node): String = buildString {
+private fun blockPlain(node: Node): String = plainText(node).trim()
+
+private fun plainText(node: Node): String = buildString {
     fun walk(n: Node) {
         when (n) {
             is MdText -> append(n.literal)
@@ -291,7 +325,7 @@ private fun blockPlain(node: Node): String = buildString {
         }
     }
     walk(node)
-}.trim()
+}
 
 /** Markdown reduced to one plain line (marks stripped, whitespace collapsed), for notifications. */
 fun markdownPreview(text: String): String {
@@ -321,14 +355,25 @@ private fun Node.children(): List<Node> = buildList {
 
 // ---- Blocks ----
 
+/**
+ * [targets]: these are a reply's top-level parts, which take margin notes (a list, item by item). [itemNoteId]: these
+ * are the blocks of a noted list item with that id, whose nested lists take notes item by item too (see
+ * [markdownBlocks]).
+ */
 @Composable
-private fun Blocks(parent: Node, style: MdStyle, depth: Int, gap: Dp = 8.dp, targets: Boolean = false) {
+private fun Blocks(parent: Node, style: MdStyle, depth: Int, gap: Dp = 8.dp, targets: Boolean = false, itemNoteId: String? = null) {
     Column(verticalArrangement = Arrangement.spacedBy(gap)) {
+        var nested = 0
         parent.children().forEachIndexed { i, node ->
             when {
-                // A reply's top-level parts take margin notes; a list, item by item.
+                itemNoteId != null && node is ListBlock -> {
+                    ListView(node, style, depth, noteId = itemNoteId, noteFrom = nested)
+                    nested += node.children().size
+                }
                 !targets || node is LinkReferenceDefinition -> Block(node, style, depth)
                 node is ListBlock -> ListView(node, style, depth, noteId = "b$i")
+                // The whole table, and inside it each body row on its own.
+                node is TableBlock -> NoteTarget("b$i", plain = { blockPlain(node) }) { Table(node, style, noteId = "b$i") }
                 else -> NoteTarget("b$i", plain = { blockPlain(node) }) { Block(node, style, depth) }
             }
         }
@@ -382,13 +427,15 @@ private fun headingStyle(level: Int): TextStyle {
     return base.copy(fontWeight = FontWeight.SemiBold)
 }
 
+/** [noteId]: each item takes margin notes as `<noteId>.<noteFrom + index>`, and so do the items of its nested lists. */
 @Composable
-private fun ListView(list: ListBlock, style: MdStyle, depth: Int, noteId: String? = null) {
+private fun ListView(list: ListBlock, style: MdStyle, depth: Int, noteId: String? = null, noteFrom: Int = 0) {
     val start = (list as? OrderedList)?.markerStartNumber ?: 1
     val bullet = when (depth % 3) { 0 -> "•"; 1 -> "◦"; else -> "▪" }
     val itemGap = if (list.isTight) 2.dp else 8.dp
     Column(verticalArrangement = Arrangement.spacedBy(itemGap)) {
         list.children().forEachIndexed { index, item ->
+            val itemId = noteId?.let { "$it.${noteFrom + index}" }
             val row = @Composable {
                 Row {
                     Text(
@@ -399,11 +446,11 @@ private fun ListView(list: ListBlock, style: MdStyle, depth: Int, noteId: String
                         modifier = Modifier.widthIn(min = 18.dp).padding(end = 8.dp),
                     )
                     Box(Modifier.weight(1f)) {
-                        Blocks(item, style, depth + 1, gap = if (list.isTight) 4.dp else 8.dp)
+                        Blocks(item, style, depth + 1, gap = if (list.isTight) 4.dp else 8.dp, itemNoteId = itemId)
                     }
                 }
             }
-            if (noteId != null) NoteTarget("$noteId.$index", plain = { blockPlain(item) }) { row() } else row()
+            if (itemId != null) NoteTarget(itemId, plain = { blockPlain(item) }) { row() } else row()
         }
     }
 }
@@ -502,18 +549,27 @@ internal fun BarButton(label: String, active: Boolean, onClick: () -> Unit) {
     )
 }
 
+/** A table's row: in the head or not, the row, and each cell paired with its rendered text. */
+private class TableLine(val header: Boolean, val row: TableRow, val cells: List<Pair<TableCell, AnnotatedString>>)
+
+/** The width of the column of note numbers a table gets while one of its rows has a note. */
+private val TABLE_NOTE_GUTTER = 22.dp
+
+/**
+ * [noteId]: a reply's top-level table; each body row takes margin notes as `<noteId>.<j>` (the head row is the
+ * table's, whose note covers it all). A noted row's numbers stand in a column before its cells.
+ */
 @Composable
-private fun Table(table: TableBlock, style: MdStyle) {
-    // Rows from the head and body sections; each cell paired with its rendered text.
+private fun Table(table: TableBlock, style: MdStyle, noteId: String? = null) {
     val rows = remember(table, style) {
         table.children().flatMap { section ->
             section.children().filterIsInstance<TableRow>().map { row ->
-                (section is TableHead) to row.children().filterIsInstance<TableCell>().map { it to inlineText(it, style) }
+                TableLine(section is TableHead, row, row.children().filterIsInstance<TableCell>().map { it to inlineText(it, style) })
             }
         }
     }
     if (rows.isEmpty()) return
-    val columns = rows.maxOf { it.second.size }
+    val columns = rows.maxOf { it.cells.size }
     if (columns == 0) return
     val colors = MaterialTheme.colorScheme
     val text = MaterialTheme.typography.bodyMedium
@@ -523,8 +579,8 @@ private fun Table(table: TableBlock, style: MdStyle) {
     val widths = remember(rows, text, density) {
         val capPx = with(density) { TABLE_MAX_COLUMN.roundToPx() }
         val px = IntArray(columns)
-        for ((header, cells) in rows) cells.forEachIndexed { i, (cell, content) ->
-            val measured = measurer.measure(content, style = if (header || cell.isHeader) headerText else text, softWrap = false, maxLines = 1)
+        for (line in rows) line.cells.forEachIndexed { i, (cell, content) ->
+            val measured = measurer.measure(content, style = if (line.header || cell.isHeader) headerText else text, softWrap = false, maxLines = 1)
             px[i] = maxOf(px[i], minOf(measured.size.width + 1, capPx))
         }
         px.map { with(density) { it.toDp() } + 16.dp }
@@ -532,36 +588,62 @@ private fun Table(table: TableBlock, style: MdStyle) {
     val shape = RoundedCornerShape(8.dp)
     val scroll = rememberScrollState()
     RegisterNoteScroll(scroll)
+    val hooks = LocalNoteHooks.current
+    val item = LocalNoteItem.current
+    val rowIds = remember(rows, noteId) {
+        var j = 0
+        rows.map { if (it.header || noteId == null) null else "$noteId.${j++}" }
+    }
+    val rowMarks = rowIds.map { id -> if (id == null || hooks == null || item == null) emptyList() else hooks.marks["$item#$id"].orEmpty() }
+    val gutter = rowMarks.any { it.isNotEmpty() }
     Box(Modifier.fillMaxWidth().horizontalScroll(scroll)) {
         Column(Modifier.clip(shape).border(1.dp, colors.outlineVariant, shape)) {
-            for ((header, cells) in rows) {
-                Row(Modifier.height(IntrinsicSize.Min)) {
-                    for (i in 0 until columns) {
-                        val pair = cells.getOrNull(i)
-                        val isHeader = header || pair?.first?.isHeader == true
-                        Box(
-                            Modifier
-                                .width(widths[i])
-                                .fillMaxHeight()
-                                .background(if (isHeader) colors.surfaceContainerHigh else Color.Transparent)
-                                .border(0.5.dp, colors.outlineVariant)
-                                .padding(horizontal = 8.dp, vertical = 5.dp),
-                        ) {
-                            MdText(
-                                text = pair?.second ?: AnnotatedString(""),
-                                style = if (isHeader) headerText else text,
-                                color = colors.onSurface,
-                                codeBackground = style.codeBackground,
-                                textAlign = when (pair?.first?.alignment) {
-                                    TableCell.Alignment.CENTER -> TextAlign.Center
-                                    TableCell.Alignment.RIGHT -> TextAlign.End
-                                    else -> TextAlign.Start
-                                },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+            rows.forEachIndexed { r, line ->
+                val header = line.header
+                val cells = line.cells
+                val tableRow = @Composable {
+                    Row(Modifier.height(IntrinsicSize.Min)) {
+                        if (gutter) {
+                            Column(
+                                Modifier
+                                    .width(TABLE_NOTE_GUTTER)
+                                    .fillMaxHeight()
+                                    .background(if (header) colors.surfaceContainerHigh else Color.Transparent)
+                                    .border(0.5.dp, colors.outlineVariant)
+                                    .padding(top = 7.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) { rowMarks[r].forEach { NoteBadge(it, small = true) } }
+                        }
+                        for (i in 0 until columns) {
+                            val pair = cells.getOrNull(i)
+                            val isHeader = header || pair?.first?.isHeader == true
+                            Box(
+                                Modifier
+                                    .width(widths[i])
+                                    .fillMaxHeight()
+                                    .background(if (isHeader) colors.surfaceContainerHigh else Color.Transparent)
+                                    .border(0.5.dp, colors.outlineVariant)
+                                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                            ) {
+                                MdText(
+                                    text = pair?.second ?: AnnotatedString(""),
+                                    style = if (isHeader) headerText else text,
+                                    color = colors.onSurface,
+                                    codeBackground = style.codeBackground,
+                                    textAlign = when (pair?.first?.alignment) {
+                                        TableCell.Alignment.CENTER -> TextAlign.Center
+                                        TableCell.Alignment.RIGHT -> TextAlign.End
+                                        else -> TextAlign.Start
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
                         }
                     }
                 }
+                val id = rowIds[r]
+                if (id != null) NoteTarget(id, plain = { tableRowQuote(table, line.row) }, inset = true) { tableRow() } else tableRow()
             }
         }
     }

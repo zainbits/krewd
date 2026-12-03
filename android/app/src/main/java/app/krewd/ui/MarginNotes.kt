@@ -2,10 +2,10 @@
  * Margin notes: the owner's replies to single parts of an agent's message, like comments on a document.
  *
  * Every top-level part of a reply (a paragraph, a heading, one item of a list, a code block, a table, a quote) is a
- * [NoteTarget]: swipe it right to note it (Settings > Chat can turn the swipe off), or select words and pick Note in
- * the selection menu, next to its own Copy, to quote just those. A tap does nothing, so reading and selecting stay
- * as they were. Each note gets a
- * number and a color, shows on its part, and waits in the [NoteTray] above the composer with a field for what to
+ * [NoteTarget], and so is each item of a list nested in an item, inside its item: the item's own lines (its head) note
+ * all of it, a nested item just itself (see [markdownBlocks] for the ids). Swipe it right to note it (Settings > Chat
+ * can turn the swipe off), or select words and pick Note in the selection menu, next to its own Copy, to quote just
+ * those. A tap does nothing, so reading and selecting stay as they were. Each note gets a number and a color, shows on its part, and waits in the [NoteTray] above the composer with a field for what to
  * say about it. They go together with the next message, where [SentNotes] shows them as quote cards: tap one to jump
  * back to its part.
  *
@@ -83,6 +83,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
@@ -145,6 +146,14 @@ class CodeWrap(val default: Boolean, val set: (Boolean) -> Unit)
 
 val LocalCodeWrap = staticCompositionLocalOf { CodeWrap(false) {} }
 
+/**
+ * A part inside another part (an item of a nested list inside its item): the inner one marks the finger it got, so
+ * the outer one, which sees each touch first, leaves that swipe to it. The item's own lines still swipe the outer one.
+ */
+private class InnerTouch { var pointer: PointerId? = null }
+
+private val LocalInnerTouch = staticCompositionLocalOf<InnerTouch?> { null }
+
 /** Registers a part's sideways [scroll] with the part around it, for the swipe (see [LocalNoteScrolls]). */
 @Composable
 fun RegisterNoteScroll(scroll: ScrollState) {
@@ -155,9 +164,13 @@ fun RegisterNoteScroll(scroll: ScrollState) {
     }
 }
 
-/** One part of a reply that takes margin notes (see the file comment). Outside a reply it is just [content]. */
+/**
+ * One part of a reply that takes margin notes (see the file comment). Outside a reply it is just [content].
+ * [inset]: a part drawn inside a clipped box (a table's row): it is lit within its own bounds, and the box shows its
+ * note numbers itself.
+ */
 @Composable
-fun NoteTarget(blockId: String, plain: () -> String, content: @Composable () -> Unit) {
+fun NoteTarget(blockId: String, plain: () -> String, inset: Boolean = false, content: @Composable () -> Unit) {
     val hooks = LocalNoteHooks.current
     val item = LocalNoteItem.current
     if (hooks == null || item == null) {
@@ -167,6 +180,10 @@ fun NoteTarget(blockId: String, plain: () -> String, content: @Composable () -> 
     val ref = "$item#$blockId"
     val marks = hooks.marks[ref].orEmpty()
     val scrolls = remember { mutableStateListOf<ScrollState>() }
+    // The part around this one scrolls sideways (a table, for its rows): this one waits for it to be back at its start too.
+    val outerScrolls = LocalNoteScrolls.current
+    val outerTouch = LocalInnerTouch.current
+    val innerTouch = remember { InnerTouch() }
     val slide = remember { Animatable(0f) }
     val flash = remember { Animatable(0f) }
     val pop = remember { Animatable(1f) }
@@ -218,11 +235,12 @@ fun NoteTarget(blockId: String, plain: () -> String, content: @Composable () -> 
                 .offset { IntOffset(slide.value.roundToInt(), 0) }
                 .then(
                     if (!hooks.swipe) Modifier
-                    else Modifier.pointerInput(ref) {
+                    else Modifier.pointerInput(ref, outerTouch) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            outerTouch?.pointer = down.id
                             // Code or a table scrolled sideways: this swipe scrolls it back first.
-                            if (scrolls.any { it.value > 0 }) return@awaitEachGesture
+                            if (scrolls.any { it.value > 0 } || outerScrolls?.any { it.value > 0 } == true) return@awaitEachGesture
                             val slop = viewConfiguration.touchSlop
                             val longPress = viewConfiguration.longPressTimeoutMillis
                             var total = Offset.Zero
@@ -236,6 +254,8 @@ fun NoteTarget(blockId: String, plain: () -> String, content: @Composable () -> 
                                     break
                                 }
                                 if (!claimed) {
+                                    // A part inside this one took the finger (it went down there after this one saw it).
+                                    if (innerTouch.pointer == down.id) break
                                     // Someone else's gesture, a second finger, or a long press (selecting words).
                                     if (change.isConsumed || event.changes.size > 1) break
                                     if (change.uptimeMillis - down.uptimeMillis > longPress) break
@@ -268,16 +288,16 @@ fun NoteTarget(blockId: String, plain: () -> String, content: @Composable () -> 
                     },
                 )
                 .drawBehind {
-                    // Drawn into the chat's side margin, so the text does not move.
-                    val out = 8.dp.toPx()
+                    // Drawn into the chat's side margin, so the text does not move (inset: within the part itself).
+                    val out = if (inset) 0f else 8.dp.toPx()
                     val lit = when {
                         flash.value > 0f -> accent.copy(alpha = 0.28f * flash.value)
-                        mark != null -> mark.copy(alpha = 0.08f)
+                        mark != null -> mark.copy(alpha = if (inset) 0.14f else 0.08f)
                         else -> Color.Transparent
                     }
-                    val topLeft = Offset(-out, -3.dp.toPx())
-                    val card = Size(size.width + out + 4.dp.toPx(), size.height + 6.dp.toPx())
-                    val radius = CornerRadius(10.dp.toPx())
+                    val topLeft = if (inset) Offset.Zero else Offset(-out, -3.dp.toPx())
+                    val card = if (inset) size else Size(size.width + out + 4.dp.toPx(), size.height + 6.dp.toPx())
+                    val radius = CornerRadius(if (inset) 0f else 10.dp.toPx())
                     if (lit != Color.Transparent) drawRoundRect(lit, topLeft, card, radius)
                     val bar = mark
                     if (bar != null) {
@@ -287,14 +307,26 @@ fun NoteTarget(blockId: String, plain: () -> String, content: @Composable () -> 
                     }
                 },
         ) {
-            CompositionLocalProvider(LocalNoteScrolls provides scrolls) { content() }
-            if (marks.isNotEmpty()) {
+            CompositionLocalProvider(LocalNoteScrolls provides scrolls, LocalInnerTouch provides innerTouch) { content() }
+            if (marks.isNotEmpty() && !inset) {
                 Column(Modifier.align(Alignment.TopStart).offset(x = (-16).dp, y = (-4).dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     marks.forEach { NoteBadge(it, small = true) }
                 }
             }
         }
     }
+}
+
+/**
+ * A quote as the tray and sent notes show it: a quoted table row (Markdown with the table's head line) as
+ * `cell · cell`, the head on the first line and the row on the next; anything else on one line.
+ */
+fun shownQuote(quote: String): String {
+    val lines = quote.trim().lines()
+    if (lines.size < 2 || !lines.all { Regex("^\\|.*\\|$").matches(it.trim()) }) return quote.replace(Regex("\\s+"), " ").trim()
+    return lines
+        .filterNot { Regex("^\\|[\\s|:-]*\\|$").matches(it.trim()) }
+        .joinToString("\n") { line -> line.trim().removePrefix("|").removeSuffix("|").split(Regex("(?<!\\\\)\\|")).joinToString(" · ") { it.trim().replace("\\|", "|") } }
 }
 
 /** A note's number in its color. */
@@ -447,7 +479,7 @@ private fun NoteCard(
         Box(Modifier.padding(top = 1.dp)) { NoteBadge(number) }
         Column(Modifier.weight(1f)) {
             Text(
-                note.quote.replace(Regex("\\s+"), " "),
+                shownQuote(note.quote),
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
                 maxLines = 2,
@@ -502,7 +534,7 @@ fun SentNotes(notes: List<ReplyNote>, ink: Color, onJump: (ReplyNote) -> Unit) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     NoteBadge(i + 1, small = true)
                     Text(
-                        note.quote.replace(Regex("\\s+"), " "),
+                        shownQuote(note.quote),
                         style = MaterialTheme.typography.labelMedium,
                         color = ink.copy(alpha = 0.72f),
                         maxLines = 2,
