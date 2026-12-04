@@ -541,7 +541,7 @@ private fun Roster(members: List<CrewMember>, workingOf: (String) -> Int, onTap:
 }
 
 @Composable
-private fun SectionTitle(text: String, count: String?) {
+internal fun SectionTitle(text: String, count: String?) {
     Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 22.dp, bottom = 7.dp)) {
         Text(text, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f).semantics { heading() })
         if (count != null) Text(count, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.outline)
@@ -798,6 +798,18 @@ fun BoxScope.HomeAskBar(state: UiState, viewModel: KrewdViewModel, home: HomeAsk
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            // Files waiting in the new task (shared from other apps, or picked and not sent yet).
+            val files = state.draft(app.krewd.NEW_DRAFT).size
+            if (files > 0) {
+                Row(
+                    Modifier.padding(end = 8.dp).semantics(mergeDescendants = true) { contentDescription = if (files == 1) "1 file attached" else "$files files attached" },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(painterResource(R.drawable.ic_attach_24), contentDescription = null, modifier = Modifier.size(18.dp))
+                    Text(files.toString(), style = MaterialTheme.typography.labelLarge)
+                }
+            }
         }
     }
 }
@@ -854,7 +866,7 @@ private fun SwipeToPinOrDelete(session: SessionInfo, viewModel: KrewdViewModel, 
 }
 
 @Composable
-private fun TaskRow(session: SessionInfo, look: KrewdLook, onClick: () -> Unit, parentTitle: String? = null, onParent: (() -> Unit)? = null) {
+internal fun TaskRow(session: SessionInfo, look: KrewdLook, onClick: () -> Unit, parentTitle: String? = null, onParent: (() -> Unit)? = null) {
     // Surface's own onClick clips the press ripple to the card's rounded shape.
     Surface(
         onClick = onClick,

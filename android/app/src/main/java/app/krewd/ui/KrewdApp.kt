@@ -128,6 +128,13 @@ fun KrewdApp(viewModel: KrewdViewModel) {
     // The tab screens are what the nav bar's glass (Meniscus) shows through.
     val tabsBackdrop = rememberGlassBackdrop()
     val homeAsk = rememberHomeAsk()
+    // A share sent to New chat: the Ask Krewd sheet opens with it attached.
+    LaunchedEffect(state.askNewTask) {
+        if (state.askNewTask > 0) {
+            homeAsk.open(null)
+            viewModel.newTaskAsked()
+        }
+    }
     // In-window menus (glass over the screen behind them) open here, over everything.
     val menuHost = remember { GlassMenuHost() }
     val navGlass = remember(tabsBackdrop, glass.on) { if (glass.on) MeniscusGlass(tabsBackdrop) else null }
@@ -246,6 +253,8 @@ fun KrewdApp(viewModel: KrewdViewModel) {
         )
     }
     GlassMenuLayer(menuHost)
+    // Something shared from another app waits for a chat (also after Krewd was closed and opened again).
+    if (state.sharePending) ShareSheet(state, viewModel)
     }
     }
     }

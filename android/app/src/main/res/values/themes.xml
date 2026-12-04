@@ -2,4 +2,11 @@
     <style name="Theme.Krewd" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@android:color/transparent</item>
     </style>
+    <!-- The share receiver: see-through, so only its small "Adding to Krewd" card shows (when a copy takes long). -->
+    <style name="Theme.Krewd.Share" parent="Theme.Krewd">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
 </resources>

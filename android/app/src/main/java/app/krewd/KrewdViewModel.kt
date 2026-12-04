@@ -177,6 +177,10 @@ data class UiState(
     val confirmStop: String? = null,
     /** The new-task card's text, kept while you look at other screens. */
     val newTaskText: String = "",
+    /** Text shared into Krewd from another app, waiting with the shared files ([SHARE_DRAFT]) for a chat to go to. */
+    val shareText: String = "",
+    /** Counts requests to open the new-task sheet on the Krewd tab (a share sent to New chat); the shell opens it. */
+    val askNewTask: Int = 0,
     /** A task deleted in the last 3 seconds: hidden, and only deleted on the server once Undo has passed. */
     val pendingDelete: SessionInfo? = null,
     val routines: List<Routine> = emptyList(),
@@ -206,6 +210,8 @@ data class UiState(
     val openRoutine: Routine? get() = routineDetail?.takeIf { it.id == openRoutineId } ?: routines.firstOrNull { it.id == openRoutineId }
     fun routine(id: String?): Routine? = routines.firstOrNull { it.id == id }
     fun draft(key: String): List<PendingFile> = drafts[key].orEmpty()
+    /** Something was shared into Krewd and waits for the owner to pick where it goes (the Share to sheet). */
+    val sharePending: Boolean get() = draft(SHARE_DRAFT).isNotEmpty() || shareText.isNotBlank()
     fun chatsOf(key: String): List<ChatRef> = draftChats[key].orEmpty()
     fun notesOf(key: String): List<ReplyNote> = draftNotes[key].orEmpty()
     fun session(id: String?): SessionInfo? = sessions.firstOrNull { it.id == id }
@@ -234,6 +240,12 @@ private fun UiState.withBrowserUse(updated: List<SessionInfo>): UiState {
 }
 
 const val NEW_DRAFT = "new"
+
+/** Files shared into Krewd from another app before a chat is picked for them (kept like any draft). */
+const val SHARE_DRAFT = "share"
+
+/** At most this many files are taken from one share. */
+const val MAX_SHARE_FILES = 30
 
 /** Settings > Chats & storage (storage, archived chats, deleting old chats). */
 const val SETTINGS_CHATS = "chats"
@@ -272,6 +284,7 @@ class KrewdViewModel(private val app: Application) {
         UiState(
             settings = prefs.load(), highQuality = prefs.highQuality(), savedPrompts = prefs.savedPrompts(),
             newTaskText = prefs.textDraft(NEW_DRAFT),
+            shareText = prefs.textDraft(SHARE_DRAFT),
             draftChats = prefs.chatDraftKeys().associateWith { prefs.chatDraft(it) }.filterValues { it.isNotEmpty() },
             draftNotes = prefs.noteDraftKeys().associateWith { prefs.noteDraft(it) }.filterValues { it.isNotEmpty() },
             swipeToNote = prefs.swipeToNote(), codeWrap = prefs.codeWrap(), glassClarity = prefs.glassClarity(), glassEnabled = prefs.glassEnabled(),
@@ -1567,8 +1580,13 @@ class KrewdViewModel(private val app: Application) {
     private val uploadJobs = java.util.concurrent.ConcurrentHashMap<Long, Job>()
 
     fun attach(draft: String, uris: List<android.net.Uri>) {
+        attachEach(draft, uris)
+    }
+
+    /** Adds [uris] to [draft]: each file's local id, and a job that ends once it is copied into the app (or could not be). */
+    private fun attachEach(draft: String, uris: List<android.net.Uri>): List<Pair<Long, Job>> {
         val resolver = app.contentResolver
-        uris.forEach { uri ->
+        return uris.map { uri ->
             val localId = synchronized(this) { nextLocalId++ }
             var name = "file"
             var size: Long? = null
@@ -1588,10 +1606,14 @@ class KrewdViewModel(private val app: Application) {
                     // From now on the app's own copy is used, also after the app is closed and opened again.
                     updateFile(localId) { it.copy(path = copy.path, uri = outbox.uriOf(copy).toString(), size = it.size ?: copy.length()) }
                     if (findFile(localId) == null) copy.delete() else startUpload(localId)
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
-                    updateFile(localId) { it.copy(error = "Cannot read $name") }
+                    android.util.Log.w("Krewd", "Could not copy $name ($uri)", e)
+                    // The other app's link stops working once its share ends: no preview from it then.
+                    updateFile(localId) { it.copy(error = "Cannot read $name", uri = null) }
                 }
-            }
+            }.let { localId to it }
         }
     }
 
@@ -1674,6 +1696,83 @@ class KrewdViewModel(private val app: Application) {
     }
 
     private fun readyUploads(draft: String) = _state.value.draft(draft).mapNotNull { it.uploadId }
+
+    // sharing into Krewd from other apps: the files are copied in at once and wait in [SHARE_DRAFT] (with the
+    // shared text) until the owner picks a chat or New chat; then they join that draft, after what is already there
+
+    /** One share from another app as it arrived: its files' ids, their copy jobs, and the shared text before it. */
+    class ShareReceipt(val ids: List<Long>, val copies: List<Job>, private val textBefore: String, private val textAfter: String) {
+        internal fun undoText(current: String): String? = textBefore.takeIf { current == textAfter }
+    }
+
+    /** What another app shared ([ShareActivity], main thread). Its files are copied in at once (see [ShareReceipt.copies]). */
+    fun receiveShare(uris: List<android.net.Uri>, text: String?): ShareReceipt {
+        val files = attachEach(SHARE_DRAFT, uris)
+        val before = _state.value.shareText
+        text?.trim()?.takeIf { it.isNotEmpty() }?.let { setShareText(joinShared(before, it)) }
+        return ShareReceipt(files.map { it.first }, files.map { it.second }, before, _state.value.shareText)
+    }
+
+    /** The share was cancelled while its files were being copied in: only that share's files and text go. */
+    fun cancelShare(receipt: ShareReceipt) {
+        receipt.copies.forEach { it.cancel() } // one not started yet never starts; a running copy is deleted when it ends
+        receipt.ids.forEach { removeAttachment(SHARE_DRAFT, it) }
+        receipt.undoText(_state.value.shareText)?.let(::setShareText)
+    }
+
+    /** Drops the text shared along with the files (its × on the Share to sheet). */
+    fun clearShareText() = setShareText("")
+
+    /** Sends what was shared to the chat [sessionId], or with null to the new-task sheet (which opens). */
+    fun shareTo(sessionId: String?) {
+        val before = _state.value
+        if (!before.sharePending) return
+        if (sessionId != null && before.session(sessionId) == null) {
+            toast("That chat is gone; pick another")
+            return
+        }
+        moveDraft(SHARE_DRAFT, sessionId ?: NEW_DRAFT)
+        val text = before.shareText
+        setShareText("")
+        if (sessionId == null) {
+            if (text.isNotBlank()) setNewTaskText(joinShared(_state.value.newTaskText, text))
+            if (before.openSessionId != null) closeSession()
+            if (before.openRoutineId != null) closeRoutine()
+            navigate(NavTab.TASKS)
+            _state.update { it.copy(askNewTask = it.askNewTask + 1) }
+        } else {
+            // Into the chat's composer when it is on screen, else its saved draft (read when the chat opens).
+            if (text.isNotBlank()) addHeard(sessionId) { joinShared(it, text) }
+            if (before.openSessionId != sessionId) openSession(sessionId)
+        }
+    }
+
+    /** The shell opened the new-task sheet that [shareTo] asked for. */
+    fun newTaskAsked() = _state.update { it.copy(askNewTask = 0) }
+
+    /** The Share to sheet was closed without picking: the shared files and text are dropped. */
+    fun discardShare() {
+        clearDraft(SHARE_DRAFT)
+        setShareText("")
+    }
+
+    private fun setShareText(text: String) {
+        prefs.setTextDraft(SHARE_DRAFT, text)
+        _state.update { it.copy(shareText = text) }
+    }
+
+    private fun joinShared(old: String, added: String): String = if (old.isBlank()) added else old.trimEnd() + "\n\n" + added
+
+    /** Moves every file of draft [from] to the end of draft [to], uploads and copies included (they follow by id). */
+    private fun moveDraft(from: String, to: String) = synchronized(outbox) {
+        if (from == to) return@synchronized
+        val next = _state.updateAndGet { s ->
+            val moving = s.draft(from)
+            if (moving.isEmpty()) s else s.copy(drafts = s.drafts + (to to s.draft(to) + moving) + (from to emptyList()))
+        }
+        outbox.saveDraft(to, next.draft(to))
+        outbox.saveDraft(from, next.draft(from))
+    }
 
     /** Empties a draft's files; [deleteCopies] unless they moved on with a message. */
     private fun clearDraft(draft: String, deleteCopies: Boolean = true) {
