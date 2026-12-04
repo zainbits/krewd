@@ -150,6 +150,10 @@ class TabLink:
     scroll_y: float = 0
     content_height: float = 0
     metrics_at: float = 0
+    # Held while a snapshot takes a scaled screenshot, and by a screencast starting: Chrome draws the page at the
+    # screenshot's scale for a moment, and a screencast frame taken then shows the page tiny in a corner (and stays,
+    # since frames come only when the page repaints).
+    capture_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
     async def call(self, method: str, params: dict[str, Any] | None = None, timeout: float = 10) -> dict[str, Any]:
         if self.closed:
@@ -408,10 +412,11 @@ class Browser:
             if self.views.get(target_id) and not link.emulated:
                 await self._emulate(link)  # the owner's vertical view, after a reconnect
             if link.casting != quality:
-                if link.casting:
-                    await link.call("Page.stopScreencast")
-                await link.call("Page.startScreencast", SCREENCAST[quality])
-                link.casting = quality
+                async with link.capture_lock:
+                    if link.casting:
+                        await link.call("Page.stopScreencast")
+                    await link.call("Page.startScreencast", SCREENCAST[quality])
+                    link.casting = quality
             last = 0
             while not link.closed:
                 async with link.changed:
@@ -437,30 +442,42 @@ class Browser:
 
     async def snapshot(self, target_id: str, width: int = 360) -> bytes:
         """A small JPEG of a tab for the phone's task cards: one screenshot of the visible viewport, scaled to
-        [width] pixels, without bringing the tab to the front. The connection closes once snapshots stop."""
+        [width] pixels, without bringing the tab to the front. The connection closes once snapshots stop.
+
+        While someone watches the tab, its newest screencast frame is the snapshot (full size): a scaled
+        screenshot then would show up in their stream as the page shrunk into a corner."""
         link = await self.link(target_id)
         try:
-            metrics = await link.call("Page.getLayoutMetrics")
-            view = metrics.get("cssVisualViewport") or metrics.get("visualViewport") or {}
-            w = float(view.get("clientWidth") or 1280)
-            h = float(view.get("clientHeight") or 720)
-            clip = {
-                "x": float(view.get("pageX") or 0),
-                "y": float(view.get("pageY") or 0),
-                "width": w,
-                "height": h,
-                "scale": max(0.05, min(1.0, width / w)),
-            }
-            shot = await link.call(
-                "Page.captureScreenshot",
-                {"format": "jpeg", "quality": 55, "optimizeForSpeed": True, "clip": clip},
-                timeout=8,
-            )
+            if link.casting and link.frame:
+                return link.frame.jpeg
+            async with link.capture_lock:
+                if link.casting and link.frame:
+                    return link.frame.jpeg
+                return await self._scaled_shot(link, width)
         finally:
             if link.viewers == 0 and not link.closed:
                 if link.idle_task:
                     link.idle_task.cancel()
                 link.idle_task = asyncio.create_task(self._close_when_idle(link))
+
+    async def _scaled_shot(self, link: TabLink, width: int) -> bytes:
+        """A screenshot of the visible viewport scaled to [width] pixels (hold link.capture_lock)."""
+        metrics = await link.call("Page.getLayoutMetrics")
+        view = metrics.get("cssVisualViewport") or metrics.get("visualViewport") or {}
+        w = float(view.get("clientWidth") or 1280)
+        h = float(view.get("clientHeight") or 720)
+        clip = {
+            "x": float(view.get("pageX") or 0),
+            "y": float(view.get("pageY") or 0),
+            "width": w,
+            "height": h,
+            "scale": max(0.05, min(1.0, width / w)),
+        }
+        shot = await link.call(
+            "Page.captureScreenshot",
+            {"format": "jpeg", "quality": 55, "optimizeForSpeed": True, "clip": clip},
+            timeout=8,
+        )
         return base64.b64decode(shot["data"])
 
     async def _close_when_idle(self, link: TabLink) -> None:

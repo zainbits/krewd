@@ -59,3 +59,38 @@ async def test_vertical_tab_keeps_its_connection_when_nobody_watches(monkeypatch
     await b._close_when_idle(link)
     assert link.closed
     await asyncio.sleep(0)
+
+
+async def test_snapshot_of_a_watched_tab_is_its_live_frame(monkeypatch):
+    """A scaled screenshot while the tab streams shows up in the stream as the page shrunk into a corner."""
+    import base64
+
+    from krewd_server.browser import Frame
+
+    b, link = make(monkeypatch)
+    link.capture_lock = asyncio.Lock()
+    link.idle_task = None
+    link.casting = "standard"
+    link.viewers = 1
+    link.frame = Frame(b"live-frame", 1920, 1000, 7)
+    assert await b.snapshot("T1", 360) == b"live-frame"
+    assert not any(m == "Page.captureScreenshot" for m, _ in link.calls)
+
+    # Nobody watching: a small scaled screenshot, as before.
+    link.casting = None
+    link.viewers = 0
+    link.frame = None
+
+    async def call(method, params=None, timeout=None):
+        link.calls.append((method, params or {}))
+        if method == "Page.getLayoutMetrics":
+            return {"cssVisualViewport": {"clientWidth": 1920, "clientHeight": 1000}}
+        if method == "Page.captureScreenshot":
+            return {"data": base64.b64encode(b"small").decode()}
+        return {}
+
+    link.call = call
+    assert await b.snapshot("T1", 360) == b"small"
+    shot = [p for m, p in link.calls if m == "Page.captureScreenshot"][-1]
+    assert shot["clip"]["scale"] == 360 / 1920
+    await asyncio.sleep(0)
