@@ -80,6 +80,8 @@ private const val DOUBLE_TAP_ZOOM = 2.5f
 class ImageViewerController(
     val load: suspend (ImageRef, Int) -> ImageBitmap?,
     val open: (List<ImageRef>, Int) -> Unit,
+    /** A picture already decoded at that size, without waiting: rows scrolled back into view keep their height. */
+    val peek: (ImageRef, Int) -> ImageBitmap? = { _, _ -> null },
 )
 
 val LocalImageViewer = staticCompositionLocalOf<ImageViewerController?> { null }
@@ -92,6 +94,7 @@ fun ImageViewerHost(viewModel: KrewdViewModel, content: @Composable () -> Unit) 
         ImageViewerController(
             load = { ref, side -> viewModel.image(ref, side) },
             open = { list, index -> if (list.isNotEmpty()) gallery = list to index.coerceIn(0, list.lastIndex) },
+            peek = { ref, side -> viewModel.decodedImage(ref, side) },
         )
     }
     CompositionLocalProvider(LocalImageViewer provides controller) {
@@ -109,7 +112,9 @@ fun ImageViewerHost(viewModel: KrewdViewModel, content: @Composable () -> Unit) 
 @Composable
 fun rememberImage(ref: ImageRef, side: Int = THUMB_SIDE): ImageLoad {
     val controller = LocalImageViewer.current
-    val load by produceState<ImageLoad>(ImageLoad.Loading, ref, side) {
+    val cached = remember(ref, side) { controller?.peek?.invoke(ref, side) }
+    val load by produceState<ImageLoad>(cached?.let { ImageLoad.Ready(it) } ?: ImageLoad.Loading, ref, side) {
+        if (cached != null) return@produceState
         value = try {
             controller?.load?.invoke(ref, side)?.let { ImageLoad.Ready(it) } ?: ImageLoad.Failed("Not connected to Krewd")
         } catch (e: kotlinx.coroutines.CancellationException) {

@@ -233,9 +233,9 @@ private fun PendingTile(file: PendingFile, picture: ImageRef?, onOpen: () -> Uni
 
 /** A picture cropped to fill its box, with a spinner while it loads. */
 @Composable
-fun Thumbnail(ref: ImageRef, modifier: Modifier = Modifier, contentScale: ContentScale = ContentScale.Crop) {
+fun Thumbnail(ref: ImageRef, modifier: Modifier = Modifier, contentScale: ContentScale = ContentScale.Crop, side: Int = THUMB_SIDE) {
     Box(modifier, contentAlignment = Alignment.Center) {
-        when (val load = rememberImage(ref)) {
+        when (val load = rememberImage(ref, side)) {
             is ImageLoad.Ready -> Image(load.bitmap, contentDescription = ref.name, contentScale = contentScale, modifier = Modifier.matchParentSize())
             is ImageLoad.Loading -> CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
             is ImageLoad.Failed -> Icon(painterResource(R.drawable.ic_attach_24), contentDescription = load.reason, tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -276,6 +276,93 @@ fun SentFiles(files: List<Attachment>, color: Color) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(painterResource(R.drawable.ic_attach_24), contentDescription = null, tint = color, modifier = Modifier.size(16.dp))
                 Text("${f.name} · ${humanSize(f.size)}", color = color, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+/** Handed-back files Krewd shows in the chat as pictures: images it can decode, small enough to fetch by themselves. */
+fun Attachment.showsInline(): Boolean = isImage && size <= app.krewd.HANDED_IMAGE_MAX
+
+private val SINGLE_MAX_HEIGHT = 420.dp
+
+/**
+ * Pictures the agent handed back, shown in the chat as soon as they arrive (fetched by themselves into the app's
+ * cache): one picture at the column's width in its own shape (very tall or wide ones cropped a little), several as
+ * a grid of square tiles two to a row. A tap opens them in the image viewer (swipe between them, zoom, Save, Share).
+ */
+@Composable
+fun HandedImages(files: List<Attachment>, modifier: Modifier = Modifier) {
+    if (files.isEmpty()) return
+    val viewer = LocalImageViewer.current
+    val refs = files.map { ImageRef.Handed(it) }
+    val open: (Int) -> Unit = { i -> viewer?.open?.invoke(refs, i) }
+    val shape = RoundedCornerShape(16.dp)
+    val back = MaterialTheme.colorScheme.surfaceContainerHigh
+    if (refs.size == 1) {
+        SingleHandedImage(refs[0], shape, modifier) { open(0) }
+        return
+    }
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        refs.chunked(2).forEachIndexed { row, pair ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                pair.forEachIndexed { col, ref ->
+                    Thumbnail(
+                        ref,
+                        Modifier
+                            .weight(1f)
+                            .aspectRatio(if (pair.size == 1) 2f else 1f)
+                            .clip(shape)
+                            .background(back)
+                            .clickable(onClickLabel = "Open ${ref.name}") { open(row * 2 + col) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** One handed-back picture as large as the column allows, never taller than [SINGLE_MAX_HEIGHT]. */
+@Composable
+private fun SingleHandedImage(ref: ImageRef, shape: RoundedCornerShape, modifier: Modifier, onOpen: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    androidx.compose.foundation.layout.BoxWithConstraints(modifier.fillMaxWidth()) {
+        when (val load = rememberImage(ref, 1440)) {
+            is ImageLoad.Ready -> {
+                val bitmap = load.bitmap
+                val ratio = (bitmap.width.toFloat() / bitmap.height.coerceAtLeast(1)).coerceIn(0.45f, 2.6f)
+                val width = minOf(maxWidth, SINGLE_MAX_HEIGHT * ratio)
+                Image(
+                    bitmap,
+                    contentDescription = ref.name,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .width(width)
+                        .aspectRatio(ratio)
+                        .clip(shape)
+                        .background(colors.surfaceContainerHigh)
+                        .clickable(onClickLabel = "Open ${ref.name}", onClick = onOpen),
+                )
+            }
+            is ImageLoad.Loading -> Box(
+                Modifier.fillMaxWidth().aspectRatio(4f / 3f).heightIn(max = SINGLE_MAX_HEIGHT).clip(shape).background(colors.surfaceContainerHigh),
+                contentAlignment = Alignment.Center,
+            ) { CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp) }
+            is ImageLoad.Failed -> Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(shape)
+                    .background(colors.surfaceContainerHigh)
+                    .clickable(onClickLabel = "Try ${ref.name} again", onClick = onOpen)
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(painterResource(R.drawable.ic_attach_24), contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(ref.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(load.reason, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
     }

@@ -237,12 +237,14 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
     }
     val chatTitle: (String) -> String? = { id -> state.session(id)?.title ?: state.archived.orEmpty().firstOrNull { it.id == id }?.title ?: named[id] }
     val systemUris = LocalUriHandler.current
-    val uris = remember(systemUris, viewModel) {
+    val imageViewer = LocalImageViewer.current
+    val uris = remember(systemUris, viewModel, imageViewer) {
         object : UriHandler {
             override fun openUri(uri: String) {
                 val chat = chatLinkId(uri)
                 when {
                     chat != null -> viewModel.openSession(chat)
+                    viewModel.imagePath(uri) != null -> imageViewer?.open?.invoke(listOf(ImageRef.Handed(viewModel.imagePath(uri)!!)), 0)
                     viewModel.previewPath(uri) != null -> viewModel.openPreview(viewModel.previewPath(uri)!!)
                     else -> systemUris.openUri(uri)
                 }
@@ -1247,7 +1249,12 @@ private fun ChatRow(
         is NamedChatsItem -> NamedChatChips(item.chats, LocalChatTitles.current, known, viewModel::openSession)
         is FilesItem -> {
             val loads by viewModel.files.collectAsStateWithLifecycle()
-            HandedFiles(item.files, loads, viewModel::openHandedFile, viewModel::pauseSharedFile, viewModel::cancelSharedFile)
+            // Pictures show as they are; other files (and pictures too big to fetch by themselves) stay chips.
+            val (pictures, others) = remember(item.files) { item.files.partition { it.showsInline() } }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                HandedImages(pictures)
+                if (others.isNotEmpty()) HandedFiles(others, loads, viewModel::openHandedFile, viewModel::pauseSharedFile, viewModel::cancelSharedFile)
+            }
         }
         is SwitchItem -> SwitchRow(item)
         is NoticeItem -> Text(

@@ -62,6 +62,12 @@ sealed class ImageRef {
         override val name get() = "diagram-" + path.substringAfterLast('/').take(12) + ".png"
     }
 
+    /** A picture the agent handed back in its reply (a file in the server's shared folders, GET /api/files). */
+    data class Handed(val file: Attachment) : ImageRef() {
+        override val key get() = "handed:${file.downloadKey}"
+        override val name get() = file.name
+    }
+
     data class Tool(val file: String) : ImageRef() {
         override val key get() = "tool:$file"
         override val name get() = file

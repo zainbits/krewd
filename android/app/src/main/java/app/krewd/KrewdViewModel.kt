@@ -54,6 +54,7 @@ import app.krewd.data.Event
 import app.krewd.data.FrameStream
 import app.krewd.data.PendingFile
 import app.krewd.data.ImageRef
+import app.krewd.data.isImageFile
 import app.krewd.data.ProfilesState
 import app.krewd.data.Prefs
 import app.krewd.data.Routine
@@ -79,6 +80,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.ensureActive
 import app.krewd.voice.Voice
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -269,6 +271,10 @@ const val UNDO_MS = 3_000L
 
 /** How many previewed files the cache keeps (newest first). */
 const val PREVIEW_KEEP = 30
+const val HANDED_IMAGE_KEEP = 200
+/** Handed-back pictures bigger than this stay a download chip instead of showing in the chat. */
+const val HANDED_IMAGE_MAX = 40L shl 20
+private const val HANDED_UNSIZED_FRESH_MS = 5 * 60_000L
 
 /**
  * The app's state and its one connection to the server. It lives as long as the process (see
@@ -2055,6 +2061,9 @@ class KrewdViewModel(private val app: Application) {
         override fun sizeOf(key: String, value: androidx.compose.ui.graphics.ImageBitmap) = value.width * value.height * 4
     }
 
+    /** [image] already decoded at [maxSide], or null; never loads. */
+    fun decodedImage(ref: ImageRef, maxSide: Int): androidx.compose.ui.graphics.ImageBitmap? = images.get("${ref.key}@$maxSide")
+
     /** An image from a tool result, or null when not connected. Throws if the server cannot give it. */
     suspend fun toolImage(name: String): androidx.compose.ui.graphics.ImageBitmap? = image(ImageRef.Tool(name), 1600)
 
@@ -2065,11 +2074,13 @@ class KrewdViewModel(private val app: Application) {
     suspend fun image(ref: ImageRef, maxSide: Int): androidx.compose.ui.graphics.ImageBitmap? {
         val key = "${ref.key}@$maxSide"
         images.get(key)?.let { return it }
-        if (ref !is ImageRef.Local && ref !is ImageRef.Diagram && api == null) return null
+        val handedCopy = (ref as? ImageRef.Handed)?.let { handedImageCached(it.file) }
+        if (ref !is ImageRef.Local && ref !is ImageRef.Diagram && handedCopy == null && api == null) return null
         val bitmap = withContext(Dispatchers.IO) {
             val source = when (ref) {
                 is ImageRef.Local -> android.graphics.ImageDecoder.createSource(app.contentResolver, Uri.parse(ref.uri))
                 is ImageRef.Diagram -> android.graphics.ImageDecoder.createSource(java.io.File(ref.path))
+                is ImageRef.Handed -> android.graphics.ImageDecoder.createSource(handedCopy ?: handedImage(ref.file))
                 else -> android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(imageBytes(ref)))
             }
             try {
@@ -2093,20 +2104,69 @@ class KrewdViewModel(private val app: Application) {
         override fun sizeOf(key: String, value: ByteArray) = value.size
     }
 
-    private fun imageBytes(ref: ImageRef): ByteArray {
+    private suspend fun imageBytes(ref: ImageRef): ByteArray {
         if (ref is ImageRef.Local) {
             return app.contentResolver.openInputStream(Uri.parse(ref.uri))?.use { it.readBytes() } ?: error("Could not read the picture")
         }
         if (ref is ImageRef.Diagram) return java.io.File(ref.path).readBytes()
+        if (ref is ImageRef.Handed) return handedImage(ref.file).readBytes()
         imageFiles.get(ref.key)?.let { return it }
         val client = api ?: error("Not connected to Krewd")
         val bytes = when (ref) {
             is ImageRef.Tool -> client.toolImage(ref.file)
             is ImageRef.Sent -> client.attachment(ref.file.path.substringAfterLast('/'))
-            is ImageRef.Local, is ImageRef.Diagram -> error("unreachable")
+            is ImageRef.Local, is ImageRef.Diagram, is ImageRef.Handed -> error("unreachable")
         }
         imageFiles.put(ref.key, bytes)
         return bytes
+    }
+
+    // Pictures the agent handed back show in the chat by themselves: each is fetched once into the app's cache
+    // (`handed-images/`, newest HANDED_IMAGE_KEEP files), so reopening a chat, the viewer, Save and Share need no
+    // new download. A path linked in a reply has no known size; its copy counts as fresh for a few minutes.
+    private val handedLocks = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
+
+    private fun handedImageTarget(file: Attachment): java.io.File {
+        val dir = java.io.File(app.cacheDir, "handed-images")
+        val name = "%08x-%d-".format(file.path.hashCode(), file.size) + file.name.replace(Regex("[^\\w.-]"), "_").takeLast(80)
+        return java.io.File(dir, name)
+    }
+
+    /** The cached copy of a handed-back picture when it is there and still the same file, else null. */
+    private fun handedImageCached(file: Attachment): java.io.File? {
+        val target = handedImageTarget(file)
+        if (!target.isFile) return null
+        val fresh = if (file.size >= 0) target.length() == file.size
+        else System.currentTimeMillis() - target.lastModified() < HANDED_UNSIZED_FRESH_MS
+        return target.takeIf { fresh }
+    }
+
+    /** A handed-back picture in the cache, downloaded first when needed (one download per file at a time). */
+    private suspend fun handedImage(file: Attachment): java.io.File {
+        handedImageCached(file)?.let { return it }
+        val lock = handedLocks.getOrPut(file.downloadKey) { kotlinx.coroutines.sync.Mutex() }
+        return withContext(Dispatchers.IO) {
+            lock.withLock {
+                handedImageCached(file)?.let { return@withLock it }
+                val client = api ?: error("Not connected to Krewd")
+                if (file.size > HANDED_IMAGE_MAX) error("Too big to show here; tap to download")
+                val target = handedImageTarget(file)
+                val dir = target.parentFile!!.apply { mkdirs() }
+                val part = java.io.File(dir, target.name + ".part")
+                try {
+                    client.downloadFile(file.path, file.size.takeIf { it >= 0 }, 0, output = { part.outputStream() }) { done, total ->
+                        if (maxOf(done, total) > HANDED_IMAGE_MAX) throw java.io.IOException("Too big to show here; tap to download")
+                    }
+                    target.delete()
+                    if (!part.renameTo(target)) error("Could not keep the picture")
+                } finally {
+                    part.delete()
+                }
+                dir.listFiles()?.filter { it.name != target.name }?.sortedByDescending { it.lastModified() }
+                    ?.drop(HANDED_IMAGE_KEEP - 1)?.forEach { it.delete() }
+                target
+            }
+        }
     }
 
     /** Saves the original picture (not the decoded copy) to Pictures/Krewd, where the gallery finds it. */
@@ -2174,6 +2234,7 @@ class KrewdViewModel(private val app: Application) {
         val known = when (ref) {
             is ImageRef.Local -> ref.mime
             is ImageRef.Sent -> ref.file.mime
+            is ImageRef.Handed -> ref.file.mime
             is ImageRef.Tool -> null
             is ImageRef.Diagram -> "image/png"
         }?.takeIf { it.startsWith("image/") }
@@ -2292,14 +2353,25 @@ class KrewdViewModel(private val app: Application) {
 
     /** A link in a reply that names a previewable file by its path (`/home/.../outputs/a.md`, `file://...`). */
     fun previewPath(uri: String): Attachment? {
-        val path = when {
-            uri.startsWith("file://") -> Uri.decode(uri.removePrefix("file://"))
-            uri.startsWith("/") || uri.startsWith("~/") -> uri
-            else -> return null
-        }
+        val path = linkedPath(uri) ?: return null
         val name = path.substringAfterLast('/').ifBlank { return null }
         val kind = PreviewKind.of(name, null) ?: return null
         return Attachment(name, path, -1, kind.mime)
+    }
+
+    /** A link in a reply that names a picture by its path: it opens in the image viewer. */
+    fun imagePath(uri: String): Attachment? {
+        val path = linkedPath(uri) ?: return null
+        val name = path.substringAfterLast('/').ifBlank { return null }
+        if (!isImageFile(null, name)) return null
+        val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.').lowercase()) ?: "image/*"
+        return Attachment(name, path, -1, mime)
+    }
+
+    private fun linkedPath(uri: String): String? = when {
+        uri.startsWith("file://") -> Uri.decode(uri.removePrefix("file://"))
+        uri.startsWith("/") || uri.startsWith("~/") -> uri
+        else -> null
     }
 
     fun openPreview(file: Attachment) {
