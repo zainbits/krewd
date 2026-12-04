@@ -139,7 +139,8 @@ fun TasksScreen(
     var reviewing by rememberSaveable { mutableStateOf<String?>(null) }
     val running = sessions.filter { it.status == "running" || it.status == "waiting" }
         .filter { s -> pending.none { it.sessionId == s.id } }
-    val rest = sessions.filter { s -> s !in running && pending.none { it.sessionId == s.id } }
+    // In each section unread chats come first, then the newest (the list is newest first; the sort keeps that order).
+    val rest = sessions.filter { s -> s !in running && pending.none { it.sessionId == s.id } }.sortedByDescending { it.unread }
     val pinned = rest.filter { it.pinned }
     val today = LocalDate.now()
     val todays = rest.filter { !it.pinned && localDate(it.updatedAt) == today }
