@@ -555,8 +555,22 @@ class KrewdApi(
         obj("POST", "/api/sessions/$id/cancel", JSONObject())
     }
 
-    fun sessionEvents(id: String, after: Long): List<Event> =
-        obj("GET", "/api/sessions/$id/events?after=$after").optJSONArray("events").objects().map(Event::from)
+    /**
+     * All of a chat's events after [after], a page at a time: the server caps one answer at [EVENTS_PAGE], and a
+     * long chat has more than that (one page alone cut off its newest messages).
+     */
+    fun sessionEvents(id: String, after: Long): List<Event> {
+        val all = ArrayList<Event>()
+        var from = after
+        while (true) {
+            val o = obj("GET", "/api/sessions/$id/events?after=$from&limit=$EVENTS_PAGE")
+            val page = o.optJSONArray("events").objects().map(Event::from)
+            all += page
+            val last = o.optLong("last_seq", from)
+            if (page.size < EVENTS_PAGE || last <= from) return all
+            from = last
+        }
+    }
 
     /** Long-poll: returns as soon as there are events after [after], or empty after the wait. [abortPoll] ends it. */
     fun events(after: Long): Pair<List<Event>, Long> {
@@ -891,6 +905,9 @@ class KrewdApi(
     }
 
     companion object {
+        /** Events per page of a chat's history (the server allows up to 20,000). */
+        const val EVENTS_PAGE = 5000
+
         /** A client for requests that carry a key or a secret: only over a checked HTTPS connection. */
         fun forKeys(current: KrewdApi, settings: ConnectionSettings, creds: Credentials): KrewdApi {
             if (current.secure) return current
