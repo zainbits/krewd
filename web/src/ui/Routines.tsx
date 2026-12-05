@@ -15,6 +15,7 @@ import { CrewFace, lookFor } from './CrewFace'
 import { Markdown } from './Markdown'
 import { navigate } from './nav'
 import { SectionTitle } from './Home'
+import { ReminderSection } from './Reminders'
 import { Button, Dialog, IconButton, Menu, MenuItem, Popover, Stepper, Switch, TextField, ToggleRow } from './kit'
 
 type Full = Routine & { runs?: any[] }
@@ -29,6 +30,8 @@ export function RoutineList({ open }: { open: string | null }) {
         <span className="wordmark small grow">Routines</span>
         <Button size="s" icon={<Plus />} onClick={() => setCreating(true)}>New routine</Button>
       </header>
+      <ReminderSection />
+      <SectionTitle text="Routines" />
       {routines.length === 0 && <p className="muted empty">No routines yet. Make one with New routine, or ask an agent ("every weekday at 9:55, check in on ...").</p>}
       <div className="rows">
         {routines.map((r) => (

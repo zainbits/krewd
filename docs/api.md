@@ -187,6 +187,22 @@ Routine: `{id, title, instructions, triggers: [{id, name, kind: cron|once, sched
 
 Agents manage routines with the `krewd` command on the Krewd machine (`deploy/krewd-cli.sh`, linked as `~/.local/bin/krewd` by `master.sh setup`): `krewd routines list|show|create|update|pause|resume|run|later|notes|delete|versions` and `krewd schedule '<cron>'`. It uses this API with the token in `~/.config/krewd/token`. Its help text carries the agents' rules (ask before creating a routine when an existing one may be the one to update).
 
+## Reminders
+
+A reminder is a text and a time, fired once (`reminders.py`; repeating jobs are routines). When it is due, Krewd notifies the owner at once: a Needs you card (key `reminder:<id>`, level action) with the text, so the reminder never depends on an agent. With `agent` on (the default), Krewd also starts an agent in a new chat (title "Reminder: ...", purpose `reminder`) whose first message is Krewd's own preamble (that it is a reminder, when and in which chat it was set, how late it fires), the text, the owner's `instructions` (default: `GET /api/reminders/template`, "use memory to make this useful") and the chats to read: the chat it was set in plus the attached `chats`. When that turn ends, the first line of the agent's reply is a second notification (alert kind `reminder`), and the card links to the chat. A reminder that fires more than 6 hours late (Krewd was not running) still notifies, but its agent does not start (`agent_status: expired`); `POST /api/reminders/{id}/run` starts it (and re-runs any fired reminder's agent, in a new chat). The scheduler looks every 15 s and claims a due reminder by moving it to `fired` first, so it fires once. Fired reminders are deleted after 30 days; their chats stay.
+
+| Method and path | Body | Returns |
+|---|---|---|
+| `GET /api/reminders` | | reminders: pending ones by their time, then fired ones, newest first |
+| `GET /api/reminders/template` | | `{instructions, timezone, engine}`: the defaults the apps prefill |
+| `POST /api/reminders` | `{text, due_at (with its timezone), agent?, instructions? (not given: the default), chats?: [chat id], engine?, timezone?, session_id? \| agent_session?, by?: owner\|agent}` | the reminder (201); 422 for a past time or an unknown chat. `session_id`/`agent_session` name the chat it is set from (`krewd remind`); its agent is the default engine then |
+| `GET /api/reminders/{id}` | | the reminder |
+| `PATCH /api/reminders/{id}` | any of `text, due_at, agent, instructions, chats, engine, timezone` | the reminder; 409 once it has fired |
+| `DELETE /api/reminders/{id}` | | `{ok}`: cancels a pending one or forgets a fired one (its chat stays) |
+| `POST /api/reminders/{id}/run` | | the reminder (202) with its agent started in a new chat; 409 before it fired or while its agent works |
+
+Reminder: `{id, text, due_at, timezone, agent, instructions, chats: [{id, title}], engine, source_session_id, created_by, status: pending|fired, fired_at, late, agent_status: null|queued|running|done|error|cancelled|expired, session_id (the agent's chat), summary (its reply, clipped), created_at, updated_at}`. A `reminder` event (no chat) carries each change, or `{id, deleted: true}`. Agents set them with `krewd remind --at WHEN --text ...` and manage them with `krewd reminders list|show|update|cancel|run`.
+
 ## The agents' browser
 
 Browser use only (no desktop control). Krewd talks DevTools to the agents' Brave on `127.0.0.1:$KREWD_CDP_PORT`.

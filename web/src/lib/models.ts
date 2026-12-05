@@ -160,6 +160,26 @@ export interface Routine {
   session_status?: string | null
 }
 
+/** A one-time reminder (server `reminders.py`): Krewd notifies at once and, with `agent`, an agent follows up. */
+export interface Reminder {
+  id: string
+  text: string
+  due_at: string
+  timezone: string
+  agent: boolean
+  instructions: string
+  chats: { id: string; title?: string }[]
+  engine: string
+  source_session_id?: string | null
+  created_by: 'owner' | 'agent'
+  status: 'pending' | 'fired'
+  fired_at?: string | null
+  late: boolean
+  agent_status?: 'queued' | 'running' | 'done' | 'error' | 'cancelled' | 'expired' | null
+  session_id?: string | null
+  summary?: string | null
+}
+
 export interface FileRef { name: string; path: string; size?: number; mime?: string }
 export interface ChatRef { id: string; title?: string; relation?: string | null; archived?: boolean; engine?: string }
 

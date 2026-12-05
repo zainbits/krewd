@@ -12,6 +12,9 @@
     krewd routines notes ID --history | --restore N      earlier texts of the notes; put one back
     krewd routines skip ID [--trigger NAME] (--today | --runs N | --clear)   skip coming runs (owner's ask only)
     krewd schedule CRON [--timezone TZ]      check a schedule and show its next runs
+    krewd remind --at WHEN --text TEXT [--instructions TEXT | --no-agent] [--attach CHAT]...   a one-time reminder
+    krewd reminders list | show ID | cancel ID | run ID      reminders; run starts a fired one's agent again
+    krewd reminders update ID [--at WHEN] [--text T] [--instructions T] [--agent on|off]   change a pending one
     krewd chat history CHAT [--last N] [--after SEQ]     a chat's messages (owner, agents), e.g. after a switch
     krewd chat find [WORDS] [--archived] [--limit N]     earlier chats by title (full ids, to name them in a reply)
     krewd needs add --key KEY --title T [--source S] [--link URL] [--due WHEN] [--level L]   a Needs you card
@@ -57,7 +60,12 @@ updates the card, and a card the owner closed stays closed unless --again. WHEN 
 alarms stay rare. Name another Krewd chat in a reply by its full id (from `krewd chat find`): the app shows its
 title as a link.
 
-ID can be the first characters of a routine id. Reads the token from ~/.config/krewd/token.
+A reminder (`krewd remind`) fires once at its time: Krewd notifies the owner with its text at once, and (unless
+--no-agent) starts an agent in a new chat that makes it useful with the memory, the chat it was set in and the
+attached chats, following its instructions (default: Krewd's "use memory to make this useful"). Repeating jobs are
+routines, not reminders. WHEN is 19:00 (today, else tomorrow), "tomorrow 10:00", "in 2h", or "2026-12-07 15:30".
+
+ID can be the first characters of a routine or reminder id. Reads the token from ~/.config/krewd/token.
 """
 
 from __future__ import annotations
@@ -370,6 +378,93 @@ def _due(text: str) -> str:
     except ValueError:
         raise CliError(f"--due takes 19:00, 'in 2h' or an ISO time, not {text!r}") from None
     return (when if when.tzinfo else when.astimezone()).isoformat()
+
+
+def _remind_time(text: str) -> str:
+    """WHEN for a reminder: like --due, plus "tomorrow 10:00" and a local "YYYY-MM-DD HH:MM"."""
+    m = re.fullmatch(r"tomorrow\s+(\d{1,2}):(\d{2})", text.strip(), re.IGNORECASE)
+    if m:
+        now = datetime.now().astimezone()
+        at = (now + timedelta(days=1)).replace(hour=int(m.group(1)), minute=int(m.group(2)), second=0, microsecond=0)
+        return at.isoformat()
+    try:
+        return _due(text)
+    except CliError:
+        raise CliError(f"--at takes 19:00, 'tomorrow 10:00', 'in 2h' or '2026-12-07 15:30', not {text!r}") from None
+
+
+def _reminder_id(prefix: str) -> str:
+    matches = [r["id"] for r in call("GET", "/api/reminders") if r["id"].startswith(prefix.lower())]
+    if len(matches) != 1:
+        raise CliError(f"{prefix!r} matches {len(matches)} reminders (krewd reminders list)")
+    return matches[0]
+
+
+def _reminder_line(r: dict[str, Any]) -> str:
+    if r["status"] == "pending":
+        state = f"due {_when(r['due_at'])}" + ("" if r["agent"] else ", no agent")
+    else:
+        state = f"fired {_when(r['fired_at'])}" + (", late" if r["late"] else "") + \
+            (f", agent {r['agent_status']}" if r["agent_status"] else "")
+    return f"{r['id'][:8]}  {state}\n          {r['text'].splitlines()[0][:100]}"
+
+
+def _reminders(args: argparse.Namespace) -> int:
+    if args.cmd == "remind":
+        body: dict[str, Any] = {"text": args.text, "due_at": _remind_time(args.at), "by": "agent"}
+        if args.no_agent:
+            body["agent"] = False
+        elif args.instructions is not None:
+            body["instructions"] = args.instructions
+        if args.attach:
+            body["chats"] = [_chat_id(c) for c in args.attach]
+        _asker(args, body)
+        r = call("POST", "/api/reminders", body)
+        print(f"Reminder set for {_when(r['due_at'])} ({r['id'][:8]})"
+              + (", with an agent." if r["agent"] else ", without an agent.")
+              + (" Set from chat " + r["source_session_id"] + "." if r["source_session_id"] else ""))
+        return 0
+    if args.reminders_action == "list":
+        found = call("GET", "/api/reminders")
+        if not found:
+            print("No reminders.")
+        for r in found:
+            print(_reminder_line(r))
+        return 0
+    rid = _reminder_id(args.id)
+    if args.reminders_action == "show":
+        r = call("GET", f"/api/reminders/{rid}")
+        print(_reminder_line(r))
+        print(f"  agent: {'on' if r['agent'] else 'off'} ({r['engine']}), timezone {r['timezone']}")
+        if r["chats"]:
+            print("  attached: " + ", ".join(f"{c['title']} ({c['id']})" for c in r["chats"]))
+        if r["session_id"]:
+            print(f"  agent's chat: {r['session_id']}")
+        print("Text:\n" + r["text"])
+        if r["agent"]:
+            print("Instructions:\n" + (r["instructions"] or "(none)"))
+        if r["summary"]:
+            print("Agent's answer:\n" + r["summary"])
+    elif args.reminders_action == "cancel":
+        call("DELETE", f"/api/reminders/{rid}")
+        print("Deleted.")
+    elif args.reminders_action == "run":
+        r = call("POST", f"/api/reminders/{rid}/run")
+        print(f"Started its agent in chat {r['session_id']}.")
+    elif args.reminders_action == "update":
+        body = {}
+        if args.at:
+            body["due_at"] = _remind_time(args.at)
+        if args.text is not None:
+            body["text"] = args.text
+        if args.instructions is not None:
+            body["instructions"] = args.instructions
+        if args.agent:
+            body["agent"] = args.agent == "on"
+        if not body:
+            raise CliError("nothing to change: give --at, --text, --instructions or --agent")
+        print("Changed: " + _reminder_line(call("PATCH", f"/api/reminders/{rid}", body)))
+    return 0
 
 
 def _need_line(n: dict[str, Any]) -> str:
@@ -762,6 +857,29 @@ def main(argv: list[str] | None = None) -> int:
     atest.add_argument("--level", choices=["action", "urgent"], default="action",
                        help="a Critical test alarm only from the app (Settings > Alerts)")
 
+    remind = sub.add_parser("remind", help="set a one-time reminder for the owner (owner's ask only)")
+    remind.add_argument("--at", required=True, metavar="WHEN",
+                        help="19:00 (today, else tomorrow), 'tomorrow 10:00', 'in 2h' or '2026-12-07 15:30'")
+    remind.add_argument("--text", required=True, help="what to remind the owner of")
+    rgroup = remind.add_mutually_exclusive_group()
+    rgroup.add_argument("--instructions", help="what the agent does when it fires (default: Krewd's "
+                        "\"use memory to make this useful\"); only what the owner asked for")
+    rgroup.add_argument("--no-agent", action="store_true", help="a plain reminder: no agent runs")
+    remind.add_argument("--attach", action="append", metavar="CHAT",
+                        help="another chat for the agent to read (the chat it is set in is always included)")
+    remind.add_argument("--chat-id", dest="from_chat", help="your chat's id (default: your agent session's chat)")
+    reminders = sub.add_parser("reminders", help="list, show, change, cancel or re-run reminders")
+    remsub = reminders.add_subparsers(dest="reminders_action", required=True)
+    remsub.add_parser("list")
+    for name in ("show", "cancel", "run"):
+        remsub.add_parser(name).add_argument("id")
+    rupd = remsub.add_parser("update", help="change a reminder that has not fired yet")
+    rupd.add_argument("id")
+    rupd.add_argument("--at", metavar="WHEN")
+    rupd.add_argument("--text")
+    rupd.add_argument("--instructions")
+    rupd.add_argument("--agent", choices=["on", "off"])
+
     sched = sub.add_parser("schedule", help="check a 5-field cron schedule and show its next runs")
     sched.add_argument("cron")
     sched.add_argument("--timezone")
@@ -844,6 +962,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.cmd == "chat" and args.chat_action == "find":
             return _find_chats(args)
+        if args.cmd in ("remind", "reminders"):
+            return _reminders(args)
         if args.cmd == "needs":
             return _needs(args)
         if args.cmd == "alert":

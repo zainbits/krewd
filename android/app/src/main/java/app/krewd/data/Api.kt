@@ -645,6 +645,22 @@ class KrewdApi(
         call("PUT", "/api/agents/$engine/profile", JSONObject().put("profile", profile ?: JSONObject.NULL))
     }
 
+    fun reminders(): List<Reminder> = arr("GET", "/api/reminders").objects().map(Reminder::from)
+
+    /** Krewd's default instructions for a reminder's agent, to prefill the editor. */
+    fun reminderTemplate(): String = obj("GET", "/api/reminders/template").optString("instructions")
+
+    fun createReminder(fields: JSONObject): Reminder = Reminder.from(obj("POST", "/api/reminders", fields))
+
+    fun updateReminder(id: String, changes: JSONObject): Reminder = Reminder.from(obj("PATCH", "/api/reminders/$id", changes))
+
+    fun deleteReminder(id: String) {
+        obj("DELETE", "/api/reminders/$id")
+    }
+
+    /** Starts a fired reminder's agent now, in a new chat. */
+    fun runReminder(id: String): Reminder = Reminder.from(obj("POST", "/api/reminders/$id/run", JSONObject()))
+
     fun routines(): List<Routine> = arr("GET", "/api/routines").objects().map(Routine::from)
 
     fun routine(id: String): Routine = Routine.from(obj("GET", "/api/routines/$id"))

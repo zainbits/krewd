@@ -36,6 +36,7 @@ from .logins import LoginError, Logins
 from .profiles import (PRESETS, Gateways, ProfileError, check_gateway, set_key, slug, valid_url,
                        write_claude_settings, write_profiles)
 from .routines import Invalid
+from .reminders import RemindersMixin
 from .voice import RULES as VOICE_RULES, Voice
 
 log = logging.getLogger("krewd.hub")
@@ -53,7 +54,7 @@ AGENT_TURN_QUIET = 20.0  # seconds without output (and no tool running) that end
 AGENT_TURN_CONTENT = ("agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan")
 RESULT_MAX = 20000  # characters of a reply sent back to the chat that asked for it
 MAX_HOPS = 4  # replies sent back in a chain (a sub-agent of a sub-agent...) before the next one stops owing one
-NO_RETURN = ("compact", "switch", "routine")  # Krewd's own turns: their replies never go back to another chat
+NO_RETURN = ("compact", "switch", "routine", "reminder")  # Krewd's own turns: their replies never go back to another chat
 NOTES_MAX = 8000
 NOTES_HISTORY_KEEP = 50  # earlier texts of a routine's notes kept for undo
 TRIGGER_NAME = re.compile(r"^[a-z0-9][a-z0-9 _-]{0,39}$")
@@ -313,7 +314,7 @@ def _tidy_notes(text: str) -> str:
     """Notes after a passage was replaced or removed: no runs of blank lines, no blank start or end."""
     return re.sub(r"\n{3,}", "\n\n", "\n".join(line.rstrip() for line in text.splitlines())).strip()
 
-class Hub:
+class Hub(RemindersMixin):
     def __init__(self, settings: Settings, pool: asyncpg.Pool):
         self.settings = settings
         self.pool = pool
@@ -415,6 +416,10 @@ class Hub:
         await self.pool.execute(
             """update routine_runs set status = 'error', finished_at = now(),
                    summary = coalesce(summary, 'Krewd restarted during this run.') where status = 'running'"""
+        )
+        # A reminder's agent cut off by the restart: the owner can run it again from the reminder.
+        await self.pool.execute(
+            "update reminders set agent_status = 'error', updated_at = now() where agent_status = 'running'"
         )
         for row in interrupted:
             await self.emit(row["id"], "error", {"message": "Krewd restarted during this turn. Send a message to continue."})
@@ -1678,6 +1683,7 @@ class Hub:
             dropped.append(row["id"])
             await self.emit(session_id, "message", db.message_json(row))
             await self._run_finished(row["id"], "cancelled", "Stopped before it started.")
+            await self._reminder_finished(row["id"], "cancelled", None)
         await self._owed_notes(dropped, "was stopped before it got to the message")
         await self._stop_turn(rt)
 
@@ -2205,6 +2211,8 @@ class Hub:
         await self.emit(rt.id, "turn_start", {"message_id": str(message_id) if message_id else None})
         if message_id and purpose == "routine":
             await self._run_started(message_id)
+        if message_id and purpose == "reminder":
+            await self._reminder_started(message_id)
         stop_reason = "error"
         usage = None
         carry = None
@@ -2270,7 +2278,7 @@ class Hub:
         end_seq = await self.emit(rt.id, "turn_end", end)
         if purpose not in ("compact", "switch") and stop_reason != "cancelled":
             await self._replied(rt.id, end_seq)
-        if purpose not in ("routine", "compact", "switch"):
+        if purpose not in ("routine", "compact", "switch", "reminder"):
             if stop_reason == "error":
                 await self._alert_chat(rt.id, "error", "action", "Stopped: {title}",
                                        rt.last_error or "The task stopped with an error")
@@ -2283,6 +2291,9 @@ class Hub:
         if message_id and purpose == "routine":
             status = {"end_turn": "done", "cancelled": "cancelled", "error": "error"}.get(stop_reason, "done")
             await self._run_finished(message_id, status, _clip(rt.assistant_text.strip(), RUN_SUMMARY_MAX) or None)
+        if message_id and purpose == "reminder":
+            status = {"end_turn": "done", "cancelled": "cancelled", "error": "error"}.get(stop_reason, "done")
+            await self._reminder_finished(message_id, status, rt.assistant_text.strip() or None)
         await self._settle_returns(rt, stop_reason, purpose)
         await self.emit_session(rt.id)
 
@@ -2689,7 +2700,7 @@ class Hub:
         for r in rows:
             p = r["payload"]
             if r["kind"] == "user":
-                who = {"routine": "Krewd (routine run)", "compact": "Krewd", "switch": "Krewd"}.get(p.get("purpose"), "owner")
+                who = {"routine": "Krewd (routine run)", "reminder": "Krewd (reminder)", "compact": "Krewd", "switch": "Krewd"}.get(p.get("purpose"), "owner")
                 if p.get("purpose") in ("result", "prompt"):
                     who = f"Krewd chat \"{(p.get('meta') or {}).get('from_title') or 'another chat'}\""
                 if p.get("purpose") in ("compact", "switch"):
@@ -3697,6 +3708,10 @@ class Hub:
                 await self.run_due()
             except Exception:
                 log.exception("scheduler pass failed")
+            try:
+                await self.fire_reminders()
+            except Exception:
+                log.exception("reminders pass failed")
             try:
                 await self.alerts.tick()
             except Exception:

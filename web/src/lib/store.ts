@@ -6,7 +6,7 @@
 import { useSyncExternalStore } from 'react'
 import { Api, ApiError, Unpaired, backoff } from './api'
 import { forgetDevice, loadDevice, type BrowserDevice } from './keys'
-import type { Approval, Ask, EngineInfo, KrewdEvent, NeedItem, Proposal, Routine, SecretAsk, Session, ChatRef } from './models'
+import type { Approval, Ask, EngineInfo, KrewdEvent, NeedItem, Proposal, Reminder, Routine, SecretAsk, Session, ChatRef } from './models'
 import { isBusy } from './models'
 import { Timeline, type ChatItem, type Note } from './timeline'
 
@@ -39,6 +39,8 @@ export interface State {
   secrets: SecretAsk[]
   asks: Ask[]
   routines: Routine[]
+  /** Reminders: pending ones by their time, then fired ones, newest first (as the server lists them). */
+  reminders: Reminder[]
   prefs: Record<string, any>
   workdir: string
   version: string
@@ -98,6 +100,11 @@ function readOutbox(): OutboxMsg[] {
   }
 }
 
+/** Pending first by their time, then fired ones, newest first. */
+const sortReminders = (list: Reminder[]) => [...list].sort((a, b) =>
+  a.status !== b.status ? (a.status === 'pending' ? -1 : 1)
+    : a.status === 'pending' ? a.due_at.localeCompare(b.due_at) : (b.fired_at ?? '').localeCompare(a.fired_at ?? ''))
+
 const upsert = <T extends { id: string }>(list: T[], item: T) => {
   const i = list.findIndex((x) => x.id === item.id)
   if (i < 0) return [item, ...list]
@@ -116,7 +123,7 @@ const faceKind = (kind?: string): LiveInfo['kind'] =>
 export class Store {
   state: State = {
     phase: 'loading', device: null, connection: { kind: 'connecting' }, engines: [], sessions: [], approvals: [], needs: [],
-    proposals: [], secrets: [], asks: [], routines: [], prefs: {}, workdir: '', version: '', live: {}, chat: null, outbox: readOutbox(), notes: readNotes(), pip: {}, pipHidden: [], archived: null, toasts: [],
+    proposals: [], secrets: [], asks: [], routines: [], reminders: [], prefs: {}, workdir: '', version: '', live: {}, chat: null, outbox: readOutbox(), notes: readNotes(), pip: {}, pipHidden: [], archived: null, toasts: [],
   }
   api = new Api(null)
   private listeners = new Set<() => void>()
@@ -243,7 +250,7 @@ export class Store {
 
   private async loadAll() {
     const st = await this.api.call<{ last_seq: number; engines: EngineInfo[]; workdir: string }>('GET', '/api/state')
-    const [sessions, approvals, needs, proposals, secrets, asks, routines, prefs, health] = await Promise.all([
+    const [sessions, approvals, needs, proposals, secrets, asks, routines, reminders, prefs, health] = await Promise.all([
       this.api.call<Session[]>('GET', '/api/sessions'),
       this.api.call<Approval[]>('GET', '/api/approvals?status=pending'),
       this.api.call<NeedItem[]>('GET', '/api/needs'),
@@ -252,6 +259,8 @@ export class Store {
       // An older server has no questions yet.
       this.api.call<Ask[]>('GET', '/api/asks').catch(() => [] as Ask[]),
       this.api.call<Routine[]>('GET', '/api/routines'),
+      // An older server has no reminders yet.
+      this.api.call<Reminder[]>('GET', '/api/reminders').catch(() => [] as Reminder[]),
       this.api.call<Record<string, any>>('GET', '/api/prefs'),
       this.api.call<{ version: string }>('GET', '/api/health', { auth: false }),
     ])
@@ -260,7 +269,7 @@ export class Store {
     for (const s of sessions) if (isBusy(s)) this.liveTask(s)
     this.set({
       engines: st.engines, workdir: st.workdir, sessions: sortSessions(sessions), approvals, needs, proposals,
-      secrets: secrets.filter((x) => x.status === 'pending'), asks: asks.filter((x) => x.status === 'pending'), routines, prefs, version: health.version,
+      secrets: secrets.filter((x) => x.status === 'pending'), asks: asks.filter((x) => x.status === 'pending'), routines, reminders, prefs, version: health.version,
     })
     const pip = withBrowserUse(this.state, sessions)
     if (pip) this.set({ pip })
@@ -341,6 +350,10 @@ export class Store {
       case 'routine':
         if (p.deleted) this.set((st) => ({ routines: st.routines.filter((r) => r.id !== p.id) }))
         else this.set((st) => ({ routines: upsert(st.routines, p as Routine) }))
+        break
+      case 'reminder':
+        if (p.deleted) this.set((st) => ({ reminders: st.reminders.filter((r) => r.id !== p.id) }))
+        else this.set((st) => ({ reminders: sortReminders(upsert(st.reminders, p as Reminder)) }))
         break
       case 'chat_deleted':
         this.chatGone(p.id)
@@ -741,6 +754,16 @@ export class Store {
       this.set((st) => ({ routines: upsert(st.routines, r as Routine) }))
     }
     return r
+  }
+
+  /** A change to a reminder (create, edit, run its agent): the server's answer replaces it in the list. */
+  async reminderCall(what: string, method: string, path: string, body?: unknown): Promise<Reminder | undefined> {
+    const r = await this.request(what, method, path, body)
+    if (r && typeof r === 'object' && typeof (r as any).id === 'string' && typeof (r as any).due_at === 'string') {
+      this.set((st) => ({ reminders: sortReminders(upsert(st.reminders, r as Reminder)) }))
+      return r as Reminder
+    }
+    return undefined
   }
 
   runRoutine(id: string) {

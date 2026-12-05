@@ -116,6 +116,7 @@ fun RoutinesScreen(state: UiState, viewModel: KrewdViewModel, padding: PaddingVa
         contentPadding = padding,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        item(key = "reminders") { RemindersCard(state, viewModel) }
         item(key = "new") {
             SectionCard {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -567,7 +568,7 @@ private fun TextReader(title: String, text: String, onDismiss: () -> Unit, onEdi
  * the top and the gap at the bottom; the keyboard and the navigation bar are kept out already.
  */
 @Composable
-private fun FullScreenPage(
+internal fun FullScreenPage(
     onDismiss: () -> Unit,
     bar: @Composable () -> Unit,
     content: @Composable (PaddingValues) -> Unit,
@@ -603,7 +604,7 @@ private fun FullScreenPage(
  * (Save, Edit), all one liquid glass bar like [RoutineTopBar]'s. A disabled action fades its text.
  */
 @Composable
-private fun PageTopBar(
+internal fun PageTopBar(
     @androidx.annotation.DrawableRes icon: Int,
     iconLabel: String,
     onIcon: () -> Unit,

@@ -1,7 +1,7 @@
 /** A chat's rows (the app's ChatScreen.kt rows and ToolCard.kt). */
 import { useEffect, useRef, useState } from 'react'
 import {
-  ArrowsClockwise, CalendarBlank, Check, Checks, ChatsCircle, DownloadSimple, File as FileIcon, Globe, Microphone, Quotes, ArrowsLeftRight, Eye,
+  ArrowsClockwise, BellSimpleRinging, CalendarBlank, Check, Checks, ChatsCircle, DownloadSimple, File as FileIcon, Globe, Microphone, Quotes, ArrowsLeftRight, Eye,
   CheckCircle, XCircle, CircleNotch, ArrowBendDownRight,
 } from '@phosphor-icons/react'
 import type { ChatItem } from '../lib/timeline'
@@ -144,6 +144,18 @@ function RoutineRun({ item }: { item: Extract<ChatItem, { type: 'user' }> }) {
   )
 }
 
+/** The message Krewd starts a reminder's agent with: folded to "Reminder: <text>", the whole prompt on a click. */
+function ReminderRun({ item }: { item: Extract<ChatItem, { type: 'user' }> }) {
+  const [open, setOpen] = useState(false)
+  const m = item.meta ?? {}
+  return (
+    <button className="routine-run" onClick={() => setOpen(!open)}>
+      <div className="row-head"><BellSimpleRinging /> <span className="grow">Reminder{m.late ? ' (late)' : ''}: {m.text ?? ''}</span><span className="muted small">{item.state === 'queued' ? 'Queued' : item.state === 'cancelled' ? 'Not run' : open ? 'Hide' : 'Details'}</span></div>
+      {open && <div className="run-text">{item.text}</div>}
+    </button>
+  )
+}
+
 function FromChat({ item }: { item: Extract<ChatItem, { type: 'user' }> }) {
   const m = item.meta ?? {}
   const sessions = useStore((s) => s.sessions)
@@ -253,6 +265,7 @@ export function ChatRow({ item, busy, engines, live, local }: { item: ChatItem; 
   switch (item.type) {
     case 'user':
       if (item.purpose === 'routine') return <RoutineRun item={item} />
+      if (item.purpose === 'reminder') return <ReminderRun item={item} />
       if (item.purpose === 'compact') return <div className="center-note"><ArrowsClockwise /> {item.state === 'queued' ? 'Compact queued: after this turn' : item.state === 'cancelled' ? 'Compact not run (stopped)' : 'Compacting the context'}</div>
       if (item.purpose === 'switch') {
         const to = engines.find((e) => e.id === item.meta?.to)?.name ?? item.meta?.to ?? 'another agent'

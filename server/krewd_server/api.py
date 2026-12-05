@@ -185,6 +185,24 @@ class NewRoutine(RoutineFields):
     instructions: str = Field(min_length=1, max_length=20000)
 
 
+class ReminderFields(BaseModel):
+    text: str | None = Field(default=None, min_length=1, max_length=2000)
+    due_at: datetime | None = None  # with its timezone
+    agent: bool | None = None  # run an agent when it fires (default on)
+    instructions: str | None = Field(default=None, max_length=8000)  # for that agent; not given: Krewd's default
+    chats: list[str] | None = Field(default=None, max_length=10)  # chat ids attached to it
+    engine: str | None = None
+    timezone: str | None = Field(default=None, max_length=64)
+
+
+class NewReminder(ReminderFields):
+    text: str = Field(min_length=1, max_length=2000)
+    due_at: datetime
+    session_id: uuid.UUID | None = None  # the chat it is set from (an agent's `krewd remind`)
+    agent_session: str | None = Field(default=None, max_length=200)
+    by: Literal["owner", "agent"] = "owner"
+
+
 class PushToken(BaseModel):
     token: str = Field(min_length=1, max_length=4096)
     app_version: str | None = Field(default=None, max_length=40)
@@ -1167,6 +1185,48 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
     @app.get("/api/routines/{routine_id}/runs", dependencies=auth)
     async def routine_runs(routine_id: uuid.UUID, limit: int = Query(default=50, le=500)) -> list[dict[str, Any]]:
         return await hub.routine_runs(routine_id, limit)
+
+    # Reminders: a text and a time, fired once; Krewd notifies at once and an agent makes it useful (reminders.py).
+
+    @app.get("/api/reminders", dependencies=auth)
+    async def reminders() -> list[dict[str, Any]]:
+        return await hub.list_reminders()
+
+    @app.get("/api/reminders/template", dependencies=auth)
+    async def reminder_template() -> dict[str, Any]:
+        return hub.reminder_template()
+
+    @app.post("/api/reminders", dependencies=auth, status_code=201)
+    async def new_reminder(body: NewReminder) -> dict[str, Any]:
+        source = body.session_id
+        if source is not None:
+            await hub.get_session(source)
+        elif body.agent_session:
+            source = await hub.session_of_agent(body.agent_session)
+        if source is None and body.by == "agent":
+            running = [rt.id for rt in hub.runtimes.values() if rt.running]
+            source = running[0] if len(running) == 1 else None
+        return await hub.create_reminder(
+            body.text, body.due_at, True if body.agent is None else body.agent, body.instructions, body.chats,
+            body.engine, body.timezone, source, body.by,
+        )
+
+    @app.get("/api/reminders/{reminder_id}", dependencies=auth)
+    async def reminder(reminder_id: uuid.UUID) -> dict[str, Any]:
+        return await hub.get_reminder(reminder_id)
+
+    @app.patch("/api/reminders/{reminder_id}", dependencies=auth)
+    async def change_reminder(reminder_id: uuid.UUID, body: ReminderFields) -> dict[str, Any]:
+        return await hub.update_reminder(reminder_id, body.model_dump(exclude_unset=True))
+
+    @app.delete("/api/reminders/{reminder_id}", dependencies=auth)
+    async def delete_reminder(reminder_id: uuid.UUID) -> dict[str, Any]:
+        await hub.delete_reminder(reminder_id)
+        return {"ok": True}
+
+    @app.post("/api/reminders/{reminder_id}/run", dependencies=auth, status_code=202)
+    async def run_reminder(reminder_id: uuid.UUID) -> dict[str, Any]:
+        return await hub.run_reminder_agent(reminder_id)
 
     @app.get("/api/routines/{routine_id}/versions", dependencies=auth)
     async def routine_versions(routine_id: uuid.UUID) -> list[dict[str, Any]]:

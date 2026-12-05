@@ -178,6 +178,9 @@ async def run_prompt(request_id: int, sid: str, text: str, params: dict) -> None
     if "Scheduled run of the Krewd routine" in text or "Run started by the owner" in text:
         update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "m6",
                      "content": {"type": "text", "text": " routine-ran"}})
+    if text.startswith("Krewd reminder, due now"):
+        update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "r1",
+                     "content": {"type": "text", "text": "Call the landlord: deposit is due."}})
     if "wakelater" in text:  # like Claude Code when a background command ends: a turn of its own, no prompt
         task = asyncio.ensure_future(wake_later(sid))
         woken.add(task)

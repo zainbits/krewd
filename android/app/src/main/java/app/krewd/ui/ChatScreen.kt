@@ -1209,6 +1209,7 @@ private fun ChatRow(
     when (item) {
         is UserItem -> when (item.purpose) {
             "routine" -> RoutineRunRow(item)
+            "reminder" -> ReminderRunRow(item)
             "compact" -> CompactRow(item)
             "switch" -> SwitchPendingRow(item, state.engine(item.switchTo)?.name ?: item.switchTo ?: "another agent")
             "result", "prompt" -> FromChatRow(item, exists = item.fromId?.let(known) == true, onOpen = { item.fromId?.let(viewModel::openSession) })

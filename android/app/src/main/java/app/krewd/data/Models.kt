@@ -814,3 +814,55 @@ data class PushState(
     /** Krewd can wake this phone: alerts come by push, not over the app's live connection. */
     val active: Boolean get() = built && registered && serverKey == true
 }
+
+/**
+ * A one-time reminder (server reminders.py): Krewd notifies with its [text] at [dueAt] and, with [agent], an agent
+ * follows up in its own chat ([sessionId]); [agentStatus] is queued, running, done, error, cancelled or expired.
+ */
+data class Reminder(
+    val id: String,
+    val text: String,
+    val dueAt: String,
+    val timezone: String,
+    val agent: Boolean,
+    val instructions: String,
+    val chats: List<ChatChip>,
+    val engine: String,
+    val status: String,
+    val firedAt: String?,
+    val late: Boolean,
+    val agentStatus: String?,
+    val sessionId: String?,
+    val summary: String?,
+) {
+    val pending: Boolean get() = status == "pending"
+    val agentBusy: Boolean get() = agentStatus == "queued" || agentStatus == "running"
+
+    /** An attached chat: its id and title. */
+    data class ChatChip(val id: String, val title: String)
+
+    companion object {
+        fun from(o: JSONObject) = Reminder(
+            id = o.getString("id"),
+            text = o.optString("text"),
+            dueAt = o.optString("due_at"),
+            timezone = o.optString("timezone"),
+            agent = o.optBoolean("agent", true),
+            instructions = o.optString("instructions"),
+            chats = o.optJSONArray("chats")?.let { a ->
+                (0 until a.length()).mapNotNull { i -> a.optJSONObject(i)?.let { ChatChip(it.optString("id"), it.optString("title", "Untitled")) } }
+            }.orEmpty(),
+            engine = o.optString("engine"),
+            status = o.optString("status", "pending"),
+            firedAt = o.optStringOrNull("fired_at"),
+            late = o.optBoolean("late"),
+            agentStatus = o.optStringOrNull("agent_status"),
+            sessionId = o.optStringOrNull("session_id"),
+            summary = o.optStringOrNull("summary"),
+        )
+
+        /** Pending ones by their time, then fired ones, newest first (the server's order). */
+        fun sorted(list: List<Reminder>): List<Reminder> =
+            list.filter { it.pending }.sortedBy { it.dueAt } + list.filterNot { it.pending }.sortedByDescending { it.firedAt ?: "" }
+    }
+}

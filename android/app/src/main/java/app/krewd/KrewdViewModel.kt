@@ -57,6 +57,7 @@ import app.krewd.data.ImageRef
 import app.krewd.data.isImageFile
 import app.krewd.data.ProfilesState
 import app.krewd.data.Prefs
+import app.krewd.data.Reminder
 import app.krewd.data.Routine
 import app.krewd.data.RoutineRun
 import app.krewd.data.SchedulePreview
@@ -186,6 +187,8 @@ data class UiState(
     /** A task deleted in the last 3 seconds: hidden, and only deleted on the server once Undo has passed. */
     val pendingDelete: SessionInfo? = null,
     val routines: List<Routine> = emptyList(),
+    /** Reminders (server reminders.py): pending ones by their time, then fired ones, newest first. */
+    val reminders: List<Reminder> = emptyList(),
     /** Needs you cards (server alerts.py), open ones only. */
     val needs: List<NeedItem> = emptyList(),
     /** A Needs you card to scroll to and flash on the Krewd tab (a notification was tapped). */
@@ -539,6 +542,8 @@ class KrewdViewModel(private val app: Application) {
                 val proposals = runCatching { client.proposals() }.getOrDefault(emptyList())
                 syncPrefs(client)
                 val routines = runCatching { client.routines() }.getOrDefault(_state.value.routines)
+                // Older servers have no reminders.
+                val reminders = runCatching { client.reminders() }.getOrDefault(_state.value.reminders)
                 // Older servers have no Needs you cards.
                 val needs = runCatching { client.needs() }.getOrDefault(_state.value.needs)
                 val wasRestarting = _state.value.restarting && sawDown
@@ -553,6 +558,7 @@ class KrewdViewModel(private val app: Application) {
                         proposals = proposals,
                         archived = null,
                         routines = routines,
+                        reminders = reminders,
                         needs = needs,
                         restarting = if (wasRestarting) false else it.restarting,
                         message = if (wasRestarting) "Krewd is back" else it.message,
@@ -700,6 +706,11 @@ class KrewdViewModel(private val app: Application) {
                 if (!item.open) AlertCenter.clearNeeds(app, item.id)
             }
             "routine" -> routineEvent(event.payload)
+            "reminder" -> {
+                val id = event.payload.optString("id")
+                val reminder = if (event.payload.optBoolean("deleted")) null else runCatching { Reminder.from(event.payload) }.getOrNull()
+                _state.update { s -> s.copy(reminders = Reminder.sorted(s.reminders.filterNot { it.id == id } + listOfNotNull(reminder))) }
+            }
             "chat_deleted" -> chatGone(event.payload.optString("id"))
             "proposal" -> {
                 val proposal = Proposal.from(event.payload)
@@ -1047,6 +1058,37 @@ class KrewdViewModel(private val app: Application) {
         } catch (e: Exception) {
             // Offline: the page keeps what it has; the loop reloads it on reconnect.
         }
+    }
+
+    // reminders
+
+    private fun keepReminder(reminder: Reminder) =
+        _state.update { s -> s.copy(reminders = Reminder.sorted(s.reminders.filterNot { it.id == reminder.id } + reminder)) }
+
+    /** Krewd's default instructions for a reminder's agent (null when Krewd cannot be reached). */
+    fun reminderTemplate(): String? = runCatching { api?.reminderTemplate() }.getOrNull()
+
+    /** Sets (no [id]) or changes a reminder. [done] runs on the main thread once it is saved. */
+    fun saveReminder(id: String?, fields: JSONObject, failed: () -> Unit = {}, done: () -> Unit = {}) = act { client ->
+        val reminder = try {
+            if (id == null) client.createReminder(fields) else client.updateReminder(id, fields)
+        } catch (e: Exception) {
+            launchMain(failed)
+            throw e
+        }
+        keepReminder(reminder)
+        _state.update { it.copy(message = if (id == null) "Reminder set for ${whenText(reminder.dueAt)}" else "Reminder saved") }
+        launchMain(done)
+    }
+
+    fun deleteReminder(id: String) = act { client ->
+        client.deleteReminder(id)
+        _state.update { s -> s.copy(reminders = s.reminders.filterNot { it.id == id }) }
+    }
+
+    fun runReminderAgent(id: String) = act { client ->
+        keepReminder(client.runReminder(id))
+        _state.update { it.copy(message = "Started: the agent works in a new chat") }
     }
 
     /** Creates (no [id]) or changes a routine. [done] runs on the main thread with the saved routine. */
