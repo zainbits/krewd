@@ -28,6 +28,13 @@ export interface EngineInfo {
 
 export interface BrowserTabRef { id: string; url?: string; title?: string }
 
+/**
+ * The tab a chat's picture-in-picture shows: set while a turn uses the browser and after it (paused), until it folds
+ * (a minute of agent work without the browser) or the tab closes, goes blank or goes to another chat. `live`: the
+ * running turn is using it now. `key` changes with each turn that browses; the owner's close holds for one key.
+ */
+export interface BrowserView { tab: string; url?: string; title?: string; live?: boolean; key: string }
+
 export interface Session {
   id: string
   engine: string
@@ -42,7 +49,8 @@ export interface Session {
   archived?: boolean
   pending_approvals?: number
   browser_tab?: BrowserTabRef | null
-  browser_in_turn?: boolean
+  /** The tab the chat's picture-in-picture shows, decided by the server (null: show nothing). */
+  browser_view?: BrowserView | null
   routine_id?: string | null
   run_chat?: boolean
   compact?: string

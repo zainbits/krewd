@@ -174,12 +174,18 @@ async function readFrames(body: ReadableStream<Uint8Array>, onFrame: (jpeg: Uint
  * Streams a tab live onto [canvas]: reconnects after a drop, pauses while this browser tab is hidden, draws only the
  * newest frame when decoding falls behind. Returns what to say over it (null while frames arrive).
  */
+export const CONNECTING = 'Connecting to the tab…'
+
+/**
+ * Streams a tab into `canvas`. The status: CONNECTING before the first picture, "Reconnecting…" for the first failed
+ * tries, then why it stays down ("No connection", "The browser is not running"); null while frames come.
+ */
 export function useTabStream(id: string, canvas: RefObject<HTMLCanvasElement | null>, high: boolean, onGone: () => void): string | null {
-  const [status, setStatus] = useState<string | null>('Connecting to the tab…')
+  const [status, setStatus] = useState<string | null>(CONNECTING)
   const gone = useRef(onGone)
   gone.current = onGone
   useEffect(() => {
-    setStatus('Connecting to the tab…')
+    setStatus(CONNECTING)
     let stopped = false
     let abort: AbortController | null = null
     let drawing = false
@@ -214,7 +220,11 @@ export function useTabStream(id: string, canvas: RefObject<HTMLCanvasElement | n
         } catch (e) {
           if (stopped) return
           if (e instanceof ApiError && e.status === 404) { gone.current(); return }
-          if (!(abort.signal.aborted)) setStatus(e instanceof Error ? e.message : 'The live view stopped')
+          if (!(abort.signal.aborted)) {
+            const down = !(e instanceof ApiError) ? 'No connection'
+              : e.status === 503 ? 'The browser is not running' : e instanceof Error ? e.message : 'The live view stopped'
+            setStatus(attempt < 3 ? 'Reconnecting…' : down)
+          }
         }
         if (!stopped) await new Promise((r) => setTimeout(r, Math.min(8000, 600 * 2 ** attempt)))
       }

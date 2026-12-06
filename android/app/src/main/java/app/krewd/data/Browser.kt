@@ -24,6 +24,26 @@ data class BrowserTab(
     val host: String get() = url.substringAfter("://").substringBefore('/').removePrefix("www.")
 }
 
+/**
+ * The tab the chat's picture-in-picture shows (server `browser_view`): set while a turn uses the browser and after
+ * it (paused), until it folds (a minute of agent work without the browser) or the tab closes, goes blank or goes to
+ * another chat. [live]: the running turn is using it now. [key] changes with each turn that browses; the owner's
+ * close holds for one key.
+ */
+data class BrowserView(val tab: String, val url: String, val live: Boolean, val key: String) {
+    val host: String get() = url.substringAfter("://").substringBefore('/').removePrefix("www.")
+}
+
+/**
+ * The tab a chat's picture-in-picture shows: the one the owner [picked] by hand, else the agent's [view] unless the
+ * owner closed it for this turn ([hiddenKey]); never a tab the live view found closed ([gone]).
+ */
+fun pipTabOf(view: BrowserView?, picked: String?, hiddenKey: String?, gone: Set<String>): String? {
+    picked?.let { return it.takeIf { tab -> tab !in gone } }
+    view ?: return null
+    return view.tab.takeIf { hiddenKey != view.key && it !in gone }
+}
+
 data class BrowserTabs(val available: Boolean, val reason: String?, val tabs: List<BrowserTab>)
 
 /**

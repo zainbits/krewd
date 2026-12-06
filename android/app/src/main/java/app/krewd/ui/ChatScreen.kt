@@ -343,12 +343,14 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
         // the title's panel, the context card, the Queue/Steer card or a file card is open it drops back under them.
         val pipTab = state.pipTab(session)
         if (session != null && pipTab != null) {
-            val tab = state.browser?.tabs?.firstOrNull { it.id == pipTab } ?: session.browserTab?.takeIf { it.id == pipTab }
+            val view = session.browserView?.takeIf { it.tab == pipTab }
+            val host = view?.host ?: (state.browser?.tabs?.firstOrNull { it.id == pipTab } ?: session.browserTab?.takeIf { it.id == pipTab })?.host
             val pipOnTop = !titleOpen && !contextOpen && !deliveryOpen && !addOpen && peek == null
             Box(Modifier.fillMaxSize().zIndex(if (pipOnTop) 1f else 0f)) {
             BrowserPip(
                 tabId = pipTab,
-                label = listOfNotNull(state.engine(session.engine)?.name, tab?.host?.ifBlank { null }).joinToString(" · "),
+                label = listOfNotNull(state.engine(session.engine)?.name, host?.ifBlank { null }).joinToString(" · "),
+                live = state.pipLive(session),
                 viewModel = viewModel,
                 top = bars.calculateTopPadding() + ShellDimensions.TITLE_PILL_TOP_GAP + ShellDimensions.TITLE_PILL_HEIGHT +
                     (if (hasStrip) stripHeight else 0.dp),

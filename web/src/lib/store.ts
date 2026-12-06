@@ -50,12 +50,12 @@ export interface State {
   /** Margin notes on parts of agent replies, waiting for the chat's next message (kept in this browser). */
   notes: Record<string, Note[]>
   /**
-   * The picture-in-picture of each chat whose turn used the browser (chat id to tab id): it opens when a turn first
-   * uses the browser and stays, after the turn too, until the owner closes it (the app's `pipUsed`).
+   * The `browser_view.key` whose picture-in-picture the owner closed, per chat: hidden for the rest of that turn and
+   * after it; the next turn that browses comes with a new key and shows it again.
    */
-  pip: Record<string, string>
-  /** "chat:tab" pairs whose picture-in-picture the owner closed; the next turn that browses opens it again. */
-  pipHidden: string[]
+  pipHidden: Record<string, string>
+  /** Tabs the live view found closed: never shown as picture-in-picture again. */
+  goneTabs: string[]
   /** Archived chats, newest first (Settings > Chats & storage, the list's Archived link); null until loaded. */
   archived: Session[] | null
   toasts: Toast[]
@@ -68,11 +68,11 @@ function followArchived(list: Session[] | null, s: Session): Session[] | null {
   return s.archived ? [s, ...rest] : rest
 }
 
-/** Opens the picture-in-picture of chats whose running turn has used the browser, unless the owner closed it. */
-function withBrowserUse(st: Pick<State, 'pip' | 'pipHidden'>, sessions: Session[]): Record<string, string> | null {
-  const open = sessions.filter((x) => x.browser_in_turn && x.browser_tab?.id && !(x.id in st.pip) && !st.pipHidden.includes(`${x.id}:${x.browser_tab.id}`))
-  if (!open.length) return null
-  return { ...st.pip, ...Object.fromEntries(open.map((x) => [x.id, x.browser_tab!.id])) }
+/** The tab a chat's picture-in-picture shows: the server's view, unless the owner closed it for this turn. */
+export function pipTabOf(st: Pick<State, 'pipHidden' | 'goneTabs'>, s: Session | undefined): string | undefined {
+  const view = s?.browser_view
+  if (!s || !view || st.pipHidden[s.id] === view.key || st.goneTabs.includes(view.tab)) return undefined
+  return view.tab
 }
 
 const OUTBOX_KEY = 'krewd.outbox'
@@ -123,7 +123,7 @@ const faceKind = (kind?: string): LiveInfo['kind'] =>
 export class Store {
   state: State = {
     phase: 'loading', device: null, connection: { kind: 'connecting' }, engines: [], sessions: [], approvals: [], needs: [],
-    proposals: [], secrets: [], asks: [], routines: [], reminders: [], prefs: {}, workdir: '', version: '', live: {}, chat: null, outbox: readOutbox(), notes: readNotes(), pip: {}, pipHidden: [], archived: null, toasts: [],
+    proposals: [], secrets: [], asks: [], routines: [], reminders: [], prefs: {}, workdir: '', version: '', live: {}, chat: null, outbox: readOutbox(), notes: readNotes(), pipHidden: {}, goneTabs: [], archived: null, toasts: [],
   }
   api = new Api(null)
   private listeners = new Set<() => void>()
@@ -271,8 +271,6 @@ export class Store {
       engines: st.engines, workdir: st.workdir, sessions: sortSessions(sessions), approvals, needs, proposals,
       secrets: secrets.filter((x) => x.status === 'pending'), asks: asks.filter((x) => x.status === 'pending'), routines, reminders, prefs, version: health.version,
     })
-    const pip = withBrowserUse(this.state, sessions)
-    if (pip) this.set({ pip })
     void this.loadArchived()
     this.pushLive()
     if (this.state.chat) await this.loadChat(this.state.chat.id)
@@ -308,7 +306,7 @@ export class Store {
     switch (e.kind) {
       case 'session': {
         const s = p as Session
-        this.set((st) => ({ sessions: sortSessions(upsert(st.sessions, s)), pip: withBrowserUse(st, [s]) ?? st.pip, archived: followArchived(st.archived, s) }))
+        this.set((st) => ({ sessions: sortSessions(upsert(st.sessions, s)), archived: followArchived(st.archived, s) }))
         if (isBusy(s)) this.liveTask(s)
         else this.liveTasks.delete(s.id)
         this.pushLive()
@@ -332,8 +330,7 @@ export class Store {
         }
         break
       case 'browser':
-        // A turn used the browser: open its picture-in-picture, even one the owner closed in an earlier turn.
-        if (p.id) this.set((st) => ({ pip: { ...st.pip, [sid]: p.id }, pipHidden: st.pipHidden.filter((k) => !k.startsWith(`${sid}:`)) }))
+        // The activity line; the picture-in-picture follows the session's browser_view.
         if (t) {
           let host = p.url ?? ''
           try { host = new URL(p.url).host.replace(/^www\./, '') } catch { /* not a URL */ }
@@ -484,13 +481,17 @@ export class Store {
     this.setNotes(sessionId, (this.state.notes[sessionId] ?? []).map((n, i) => (i === index ? { ...n, note } : n)))
   }
 
-  /** Closes a chat's picture-in-picture. The task keeps running. */
+  /** Closes a chat's picture-in-picture for the rest of the turn. The task keeps running. */
   hidePip(sessionId: string, tabId: string) {
     this.set((st) => {
-      const pip = { ...st.pip }
-      delete pip[sessionId]
-      return { pip, pipHidden: [...st.pipHidden, `${sessionId}:${tabId}`] }
+      const view = st.sessions.find((x) => x.id === sessionId)?.browser_view
+      return view?.tab === tabId ? { pipHidden: { ...st.pipHidden, [sessionId]: view.key } } : {}
     })
+  }
+
+  /** The live view found the tab closed: its picture-in-picture goes (the server clears the chat's view too). */
+  pipGone(tabId: string) {
+    this.set((st) => (st.goneTabs.includes(tabId) ? {} : { goneTabs: [...st.goneTabs, tabId] }))
   }
 
   removeNote(sessionId: string, index: number) {

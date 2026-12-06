@@ -432,6 +432,110 @@ async def test_each_turn_announces_its_first_browser_use_once(hub):
     await hub.cancel(sid)
 
 
+async def _running(hub: Hub, sid) -> None:
+    for _ in range(100):
+        if hub.runtimes.get(sid) and hub.runtimes[sid].running and hub.runtimes[sid].agent_session:
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("the turn did not start")
+
+
+async def _view(hub: Hub, sid) -> dict | None:
+    return (await hub.get_session(sid))["browser_view"]
+
+
+async def test_browser_view_shows_real_pages_live_and_pauses_after_the_turn(hub):
+    """The picture-in-picture (`browser_view`) shows a page the running turn uses, live; a blank tab is nothing
+    to show; after the turn it stays, paused, and a later turn that browses makes it live under a new key."""
+    sid = uuid.UUID((await hub.create_session("slow"))["id"])
+    await _running(hub, sid)
+    # browser-harness starts on a blank tab (a call that only reads cookies claims it): locked, not shown.
+    assert await hub.browser_activity({"id": "T1", "url": "about:blank", "title": "about:blank"}) == sid
+    assert hub.tab_busy("T1") == sid
+    session = await hub.get_session(sid)
+    assert session["browser_view"] is None and session["browser_tab"] is None
+    assert [e["kind"] for e in await hub.events(0, sid)].count("browser") == 0
+    # Its first real page is the first use.
+    await hub.browser_activity({"id": "T1", "url": "https://example.com/a", "title": "A"})
+    assert (await wait_for(hub, sid, "browser"))["url"] == "https://example.com/a"
+    view = await _view(hub, sid)
+    assert view["tab"] == "T1" and view["url"] == "https://example.com/a" and view["live"] is True
+    key = view["key"]
+    await hub.browser_activity({"id": "T1", "url": "https://example.com/b", "title": "B"})
+    assert (await _view(hub, sid))["key"] == key  # the same turn keeps its key: a close lasts for the turn
+    await hub.cancel(sid)
+    await wait_for(hub, sid, "turn_end")
+    view = await _view(hub, sid)
+    assert view["tab"] == "T1" and view["live"] is False
+    await hub._fold_views(10_000)  # no clock between turns: the owner may be checking the page
+    assert (await _view(hub, sid))["live"] is False
+    await hub.send(sid, "slow")
+    await _running(hub, sid)
+    assert (await _view(hub, sid))["live"] is False  # not live until this turn uses the browser
+    await hub.browser_activity({"id": "T1", "url": "https://example.com/c", "title": "C"})
+    view = await _view(hub, sid)
+    assert view["live"] is True and view["key"] != key
+    # The shown tab going blank leaves nothing to show.
+    await hub.browser_activity({"id": "T1", "url": "about:blank", "title": ""})
+    assert await _view(hub, sid) is None
+    await hub.cancel(sid)
+
+
+async def test_browser_view_folds_after_a_minute_of_work_without_the_browser(hub):
+    """The fold clock runs only while the agent works without the browser: not while the chat waits for the
+    owner, not while the tool call that browsed still runs, and every browser use starts it again."""
+    sid = uuid.UUID((await hub.create_session("slow"))["id"])
+    await _running(hub, sid)
+    rt = hub.runtimes[sid]
+    rt.tools["call-1"] = {"tool_call_id": "call-1", "status": "in_progress"}
+    await hub.browser_activity({"id": "T1", "url": "https://example.com/a", "title": "A"})
+    await hub._fold_views(100)  # its browser-harness call is still running
+    assert await _view(hub, sid) is not None
+    rt.tools["call-1"]["status"] = "completed"
+    await hub._fold_views(50)  # (the hub's own 5 s tick may add to it)
+    assert await _view(hub, sid) is not None
+    rt.waiting = True  # an approval
+    await hub._fold_views(100)
+    rt.waiting = False
+    hub.owner_waits = lambda session_id: session_id == sid  # a question or secret for the owner
+    await hub._fold_views(100)
+    hub.owner_waits = lambda session_id: False
+    assert await _view(hub, sid) is not None
+    await hub.browser_activity({"id": "T1", "url": "https://example.com/b", "title": "B"})  # used again
+    await hub._fold_views(50)
+    assert await _view(hub, sid) is not None
+    await hub._fold_views(15)
+    assert await _view(hub, sid) is None
+    # Browsing again shows it again.
+    await hub.browser_activity({"id": "T1", "url": "https://example.com/c", "title": "C"})
+    assert (await _view(hub, sid))["live"] is True
+    await hub.cancel(sid)
+
+
+async def test_browser_view_goes_when_its_tab_closes_or_another_chat_takes_it(hub):
+    a = uuid.UUID((await hub.create_session("slow"))["id"])
+    await _running(hub, a)
+    await hub.browser_activity({"id": "T1", "url": "https://example.com/a", "title": "A"})
+    assert (await _view(hub, a))["tab"] == "T1"
+    await hub.forget_tabs(closed="T1")
+    session = await hub.get_session(a)
+    assert session["browser_view"] is None and session["browser_tab"] is None
+    await hub.browser_activity({"id": "T2", "url": "https://example.com/b", "title": "B"})
+    await hub.cancel(a)
+    await wait_for(hub, a, "turn_end")
+    assert (await _view(hub, a))["tab"] == "T2"
+    b = uuid.UUID((await hub.create_session("slow"))["id"])
+    await _running(hub, b)
+    assert await hub.browser_activity({"id": "T2", "url": "https://example.com/c", "title": "C"}) == b
+    session = await hub.get_session(a)
+    assert session["browser_view"] is None and session["browser_tab"] is None
+    assert (await _view(hub, b))["tab"] == "T2"
+    # Tabs closed while Krewd was not watching: dropped against the browser's list.
+    await hub.forget_tabs(open_ids=set())
+    assert await _view(hub, b) is None and (await hub.get_session(b))["browser_tab"] is None
+    await hub.cancel(b)
+
+
 async def test_tabs_reach_the_agent_and_browser_activity_links_the_session(hub):
     session = await hub.create_session("slow", tabs=[{"id": "T1", "title": "Flights", "url": "https://example.com/f"}])
     sid = uuid.UUID(session["id"])

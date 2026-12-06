@@ -9,6 +9,7 @@ import android.net.Uri
 import android.provider.MediaStore
 import androidx.compose.ui.graphics.asImageBitmap
 import app.krewd.constants.Timing
+import app.krewd.data.pipTabOf
 import app.krewd.data.deleteArchived
 import app.krewd.data.FileLoad
 import app.krewd.data.FilePreview
@@ -166,15 +167,17 @@ data class UiState(
     /** A page inside the Settings tab ([SETTINGS_CHATS]), or null for Settings itself. */
     val settingsPage: String? = null,
     val outbox: List<OutgoingMessage> = emptyList(),
-    /** Picture-in-picture picked by hand from the Browser screen, per session. */
+    /** Picture-in-picture picked by hand from the Browser screen, per session: stays until closed or the tab closes. */
     val pipTabs: Map<String, String> = emptyMap(),
     /**
-     * Picture-in-picture the agents' browser use opened, per session: it opens when a turn first uses the
-     * browser and stays, after the turn too, until the owner closes it.
+     * The [BrowserView.key] whose picture-in-picture the owner closed, per session: hidden for the rest of that
+     * turn and after it; the next turn that browses comes with a new key and shows it again.
      */
-    val pipUsed: Map<String, String> = emptyMap(),
-    /** "session:tab" pairs whose picture-in-picture the owner closed; the next turn that browses opens it again. */
-    val pipHidden: Set<String> = emptySet(),
+    val pipHidden: Map<String, String> = emptyMap(),
+    /** Tabs the live view found closed (404): never shown as picture-in-picture again. */
+    val goneTabs: Set<String> = emptySet(),
+    /** Failed tries of the live view in a row (after 3 it says "No connection" instead of "Reconnecting…"). */
+    val streamFailures: Int = 0,
     val highQuality: Boolean = false,
     val restarting: Boolean = false,
     val confirmStop: String? = null,
@@ -224,24 +227,20 @@ data class UiState(
     val openSession: SessionInfo? get() = sessions.firstOrNull { it.id == openSessionId }
     fun engine(id: String?): EngineInfo? = engines.firstOrNull { it.id == id }
 
-    /** The tab to show as picture-in-picture on a chat: picked by hand, or the one its agent is using right now. */
+    /**
+     * The tab to show as picture-in-picture on a chat: picked by hand, else the server's [SessionInfo.browserView]
+     * (the tab its agent uses, live or paused after the turn) unless the owner closed it for that turn.
+     */
     fun pipTab(session: SessionInfo?): String? {
         session ?: return null
-        return pipTabs[session.id] ?: pipUsed[session.id]
+        return pipTabOf(session.browserView, pipTabs[session.id], pipHidden[session.id], goneTabs)
     }
-}
 
-/**
- * Opens the picture-in-picture of chats whose running turn has used the browser, unless the owner closed it
- * (the app was not running when the turn's `browser` event came, or it reconnected).
- */
-private fun UiState.withBrowserUse(updated: List<SessionInfo>): UiState {
-    val open = updated.filter { s ->
-        val tab = s.browserTab?.id
-        s.browserInTurn && tab != null && s.id !in pipUsed && "${s.id}:$tab" !in pipHidden
+    /** The chat's agent is using the picture-in-picture's tab right now (the red dot). */
+    fun pipLive(session: SessionInfo?): Boolean {
+        val view = session?.browserView ?: return false
+        return view.live && view.tab == pipTab(session)
     }
-    if (open.isEmpty()) return this
-    return copy(pipUsed = pipUsed + open.associate { it.id to it.browserTab!!.id })
 }
 
 const val NEW_DRAFT = "new"
@@ -562,7 +561,7 @@ class KrewdViewModel(private val app: Application) {
                         needs = needs,
                         restarting = if (wasRestarting) false else it.restarting,
                         message = if (wasRestarting) "Krewd is back" else it.message,
-                    ).withBrowserUse(sessions)
+                    )
                 }
                 if (wasRestarting) sawDown = false
                 syncLive(sessions)
@@ -656,7 +655,7 @@ class KrewdViewModel(private val app: Application) {
                 _state.update { s ->
                     // Archived on another device: the archived list follows, so the Archived link and page stay right.
                     val archived = s.archived?.filterNot { it.id == session.id }?.let { if (session.archived) listOf(session) + it else it }
-                    s.copy(sessions = upsert(s.sessions, session), archived = archived).withBrowserUse(listOf(session))
+                    s.copy(sessions = upsert(s.sessions, session), archived = archived)
                 }
                 if (session.isBusy) liveTask(session).also { it.title = session.title } else live.remove(sid)
                 pushLive()
@@ -682,13 +681,9 @@ class KrewdViewModel(private val app: Application) {
                 val next = if (thought) "Thinking" else "Writing the reply"
                 if (it.activity != next && !it.waiting) { it.activity = next; it.kind = if (thought) "think" else "write"; pushLive() }
             }
+            // The picture-in-picture follows the session's browser_view (a `session` event); this is the activity line.
             "browser" -> live[sid].also {
                 if (_state.value.navTab == NavTab.BROWSER) refreshTabs()
-                // A turn used the browser: open its picture-in-picture, even one the owner closed in an earlier turn.
-                val tabId = event.payload.optString("id")
-                if (tabId.isNotEmpty()) _state.update { s ->
-                    s.copy(pipUsed = s.pipUsed + (sid to tabId), pipHidden = s.pipHidden.filterNot { it.startsWith("$sid:") }.toSet())
-                }
             }?.let {
                 val host = event.payload.optString("url").substringAfter("://").substringBefore('/').removePrefix("www.")
                 it.activity = "Browsing $host"
@@ -2725,13 +2720,18 @@ class KrewdViewModel(private val app: Application) {
     }
 
     fun showPip(sessionId: String, tabId: String) {
-        _state.update { s -> s.copy(pipTabs = s.pipTabs + (sessionId to tabId), pipHidden = s.pipHidden - "$sessionId:$tabId") }
+        _state.update { s -> s.copy(pipTabs = s.pipTabs + (sessionId to tabId), goneTabs = s.goneTabs - tabId) }
         openSession(sessionId)
     }
 
-    /** Hides a chat's picture-in-picture. The task keeps running. */
-    fun hidePip(sessionId: String, tabId: String) =
-        _state.update { s -> s.copy(pipHidden = s.pipHidden + "$sessionId:$tabId", pipTabs = s.pipTabs - sessionId, pipUsed = s.pipUsed - sessionId) }
+    /**
+     * Hides a chat's picture-in-picture. The task keeps running. The agent's view stays hidden for the rest of the
+     * turn (its key); a later turn that browses shows it again.
+     */
+    fun hidePip(sessionId: String, tabId: String) = _state.update { s ->
+        val key = s.session(sessionId)?.browserView?.takeIf { it.tab == tabId }?.key
+        s.copy(pipTabs = s.pipTabs - sessionId, pipHidden = if (key != null) s.pipHidden + (sessionId to key) else s.pipHidden)
+    }
 
     /** Streams [tabId] live into [frame], for whichever screen shows it. One stream at a time. */
     fun watchTab(tabId: String) {
@@ -2790,7 +2790,7 @@ class KrewdViewModel(private val app: Application) {
     private fun startStream(client: KrewdApi, tabId: String, keepFrame: Boolean = false) {
         stopStream()
         if (!keepFrame) _frame.value = null
-        if (_state.value.streamError != null) _state.update { it.copy(streamError = null) }
+        if (_state.value.streamError != null) _state.update { it.copy(streamError = null, streamFailures = 0) }
         streamJob = scope.launch(Dispatchers.IO) {
             var failures = 0
             while (watched == tabId) {
@@ -2800,13 +2800,23 @@ class KrewdViewModel(private val app: Application) {
                     s.read { frame ->
                         failures = 0
                         if (watched == tabId) _frame.value = frame
-                        if (_state.value.streamError != null) _state.update { it.copy(streamError = null) }
+                        if (_state.value.streamError != null) _state.update { it.copy(streamError = null, streamFailures = 0) }
                     }
                 } catch (e: Exception) {
                     if (watched != tabId) break
                     failures++
-                    _state.update { it.copy(streamError = e.message ?: "The live view stopped") }
-                    if (e is ApiException && e.code == 404) {
+                    val gone = e is ApiException && e.code == 404
+                    val why = when {
+                        gone -> "That tab is closed"
+                        e is ApiException && e.code == 503 -> "The browser is not running"
+                        e is ApiException -> "The live view failed (HTTP ${e.code})"
+                        else -> "No connection"
+                    }
+                    _state.update { it.copy(streamError = why, streamFailures = failures) }
+                    if (gone) {
+                        // A closed tab has nothing more to show: its picture-in-picture goes (the server clears the
+                        // chat's view too), instead of a frozen last frame.
+                        _state.update { s -> s.copy(pipTabs = s.pipTabs.filterValues { it != tabId }, goneTabs = s.goneTabs + tabId) }
                         refreshTabs()
                         break
                     }

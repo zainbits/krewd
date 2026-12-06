@@ -18,13 +18,14 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from functools import partial
-from typing import Any
+from typing import Any, Callable
 
 import asyncpg
 
 from . import db
 from . import files as shared_files
 from . import harness
+from .browser import blank_url
 from . import routines as rtn
 from .alerts import Alerts, run_level
 from .acp import AcpError, AcpProcess, MethodNotFound
@@ -50,6 +51,9 @@ CHAT_ID_RE = re.compile(r"(?<![0-9a-fA-F-])([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-
 SCHEDULER_TICK = 15  # seconds between looks for due routines
 PROBE_RETRY = 60.0  # seconds before probing an engine again after a failed probe
 RUN_SUMMARY_MAX = 2000
+BROWSER_VIEW_IDLE = 60.0  # seconds of agent work without the browser that fold a chat's picture-in-picture
+BROWSER_VIEW_TICK = 5.0  # seconds between looks at that clock
+ACTIVE_TOOL = (None, "pending", "in_progress")
 AGENT_TURN_QUIET = 20.0  # seconds without output (and no tool running) that end a turn the agent started itself
 AGENT_TURN_CONTENT = ("agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan")
 RESULT_MAX = 20000  # characters of a reply sent back to the chat that asked for it
@@ -105,6 +109,13 @@ class Runtime:
     cancel_requested: bool = False  # Stop came before the agent session was ready
     browser_tab: dict[str, Any] | None = None
     turn_tabs: set[str] = field(default_factory=set)  # tabs the running turn already announced (`browser` event)
+    # The picture-in-picture the apps show over the chat (`browser_view`), see _use_view. Memory only.
+    view: dict[str, Any] | None = None  # {tab, url, title, key}
+    view_used: bool = False  # the running turn has used the browser: the view is live
+    view_idle: float = 0.0  # seconds of agent work without the browser since it last used it
+    view_tools: set[str] = field(default_factory=set)  # tool calls running when it last used the browser
+    turn_key: str | None = None  # made when the running turn first uses the browser; the owner's close lasts for it
+    waiting: bool = False  # the running turn waits for the owner's OK
     worker: asyncio.Task | None = None
     text: dict[str, Any] | None = None
     flush_task: asyncio.Task | None = None
@@ -342,6 +353,9 @@ class Hub(RemindersMixin):
         self.default_timezone = rtn.local_timezone()
         self.scheduler: asyncio.Task | None = None
         self.claude_cli_sync: asyncio.Task | None = None
+        self.view_folder: asyncio.Task | None = None
+        # Whether the owner has a question or secret of a chat to answer (api.py sets it): the fold clock waits.
+        self.owner_waits: Callable[[uuid.UUID], bool] = lambda _session_id: False
         self.gateways = Gateways(settings.port)
         self.probe_failed: dict[str, float] = {}  # engine id -> when its last probe failed
         self.probe_tasks: set[asyncio.Task[None]] = set()  # probes in flight, stopped on close
@@ -382,6 +396,7 @@ class Hub(RemindersMixin):
         except OSError as exc:
             log.warning("could not prepare the browser-harness workspace: %s", exc)
         self.harness_sweeper = asyncio.create_task(self._sweep_harness_loop())
+        self.view_folder = asyncio.create_task(self._view_loop())
         self.scheduler = asyncio.create_task(self._schedule_loop())
         self.voice.start()
         self.claude_cli_sync = asyncio.create_task(self.sync_claude_cli())  # asks the gateway: not before startup
@@ -391,7 +406,7 @@ class Hub(RemindersMixin):
         await self.logins.close()
         await self.alerts.close()
         await self.voice.close()
-        for task in (self.scheduler, self.harness_sweeper, self.claude_cli_sync):
+        for task in (self.scheduler, self.harness_sweeper, self.claude_cli_sync, self.view_folder):
             if task:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
@@ -910,9 +925,13 @@ class Hub(RemindersMixin):
         return [self._with_runtime(db.session_json(r, r["pending"])) for r in rows]
 
     def _with_runtime(self, session: dict[str, Any]) -> dict[str, Any]:
-        """Adds what only the running process knows: whether the running turn has used the browser."""
+        """Adds what only the running process knows: the browser view, and whether the running turn has browsed."""
         rt = self.runtimes.get(uuid.UUID(session["id"]))
-        session["browser_in_turn"] = bool(rt and rt.running and rt.turn_tabs)
+        session["browser_in_turn"] = bool(rt and rt.running and rt.turn_tabs)  # apps before 0.46
+        session["browser_view"] = (
+            {**rt.view, "live": bool(rt.running and rt.view_used and session["status"] == "running")}
+            if rt and rt.view else None
+        )
         return session
 
     async def get_session(self, session_id: uuid.UUID) -> dict[str, Any]:
@@ -1706,6 +1725,7 @@ class Hub(RemindersMixin):
         rt.running, rt.cancel_requested = True, False
         rt.assistant_run, rt.assistant_text = None, ""
         rt.turn_tabs = set()
+        rt.view_used, rt.turn_key = False, None
         rt.last_error = None
         log.info("agent of %s started a turn by itself", rt.id)
         await self._set_status(rt, "running")
@@ -1791,29 +1811,105 @@ class Hub(RemindersMixin):
 
     async def _own_tab(self, rt: Runtime, tab: dict[str, Any] | None, tab_id: str) -> None:
         """Record that a session uses a tab (kept across restarts) and, for a page, show it in the chat."""
+        previous = self.tab_owner.get(tab_id)
         self.tab_owner[tab_id] = rt.id
         await self.pool.execute(
             """insert into browser_tabs (tab_id, session_id) values ($1, $2)
                on conflict (tab_id) do update set session_id = excluded.session_id, updated_at = now()""",
             tab_id, rt.id,
         )
+        if previous is not None and previous != rt.id:
+            await self._lose_tab(previous, tab_id)
         if tab is None:
             return
-        info = {"id": tab_id, "url": tab.get("url", ""), "title": tab.get("title") or tab.get("url", "")}
+        url = tab.get("url", "")
+        if blank_url(url):
+            # Nothing to watch (browser-harness starts on a blank tab, often for calls that only read cookies):
+            # the tab stays locked, but the chat shows it only once it opens a real page.
+            if rt.view and rt.view["tab"] == tab_id:
+                rt.view = None
+                await self.emit_session(rt.id)
+            return
+        info = {"id": tab_id, "url": url, "title": tab.get("title") or url}
         # The first use of a tab in a turn is announced even when it is the tab the chat had before: the app
         # shows the picture-in-picture for browser use, not for a tab linked in some earlier turn.
         first_in_turn = rt.running and tab_id not in rt.turn_tabs
         if rt.running:
             rt.turn_tabs.add(tab_id)
+        shown = self._use_view(rt, info)
         if rt.browser_tab and rt.browser_tab["id"] == info["id"] and rt.browser_tab["url"] == info["url"]:
             if first_in_turn:
                 await self.emit(rt.id, "browser", info)
+            if first_in_turn or shown:
                 await self.emit_session(rt.id)
             return
         rt.browser_tab = info
         await self.pool.execute("update sessions set browser_tab = $2 where id = $1", rt.id, info)
         await self.emit(rt.id, "browser", info)
         await self.emit_session(rt.id)
+
+    def _use_view(self, rt: Runtime, info: dict[str, Any]) -> bool:
+        """The chat's agent used a page: show it live and restart the fold clock. True when `browser_view` changed.
+
+        The view (the picture-in-picture over the chat) is live while the running turn uses the browser, and stays,
+        paused, after the turn and while the chat waits for the owner. It folds (goes away) after
+        BROWSER_VIEW_IDLE seconds of agent work without the browser (see _fold_views), and when its tab closes,
+        goes blank or another chat takes it. Outside a turn nothing new is shown.
+        """
+        if not rt.running:
+            if rt.view and rt.view["tab"] == info["id"] and rt.view["url"] != info["url"]:
+                rt.view = {**rt.view, "url": info["url"], "title": info["title"]}
+                return True
+            return False
+        rt.view_idle = 0.0
+        rt.view_tools = {t for t, v in rt.tools.items() if v.get("status") in ACTIVE_TOOL}
+        if rt.turn_key is None:
+            rt.turn_key = uuid.uuid4().hex[:12]
+        before = (rt.view, rt.view_used)
+        rt.view = {"tab": info["id"], "url": info["url"], "title": info["title"], "key": rt.turn_key}
+        rt.view_used = True
+        return (rt.view, rt.view_used) != before
+
+    async def _lose_tab(self, session_id: uuid.UUID, tab_id: str) -> None:
+        """Another chat took a tab: it is no longer this chat's to show."""
+        changed = False
+        rt = self.runtimes.get(session_id)
+        if rt:
+            rt.turn_tabs.discard(tab_id)
+            if rt.view and rt.view["tab"] == tab_id:
+                rt.view, changed = None, True
+            if rt.browser_tab and rt.browser_tab["id"] == tab_id:
+                rt.browser_tab = None
+        cleared = await self.pool.fetchval(
+            "update sessions set browser_tab = null where id = $1 and browser_tab->>'id' = $2 returning id",
+            session_id, tab_id,
+        )
+        if changed or cleared:
+            await self.emit_session(session_id)
+
+    async def _fold_views(self, elapsed: float) -> None:
+        """Run each chat's fold clock on by `elapsed` seconds and fold the views it ran out on.
+
+        The clock runs only while the agent works: not between turns, not while the chat waits for the owner (an
+        approval, a secret, a question), and not while a tool call that used the browser is still running.
+        """
+        for rt in list(self.runtimes.values()):
+            if rt.view is None or not rt.running or rt.waiting or self.owner_waits(rt.id):
+                continue
+            if any(rt.tools[t].get("status") in ACTIVE_TOOL for t in rt.view_tools if t in rt.tools):
+                continue
+            rt.view_idle += elapsed
+            if rt.view_idle >= BROWSER_VIEW_IDLE:
+                rt.view = None
+                await self.emit_session(rt.id)
+
+    async def _view_loop(self) -> None:
+        while True:
+            await asyncio.sleep(BROWSER_VIEW_TICK)
+            try:
+                await self._fold_views(BROWSER_VIEW_TICK)
+            except Exception:
+                log.exception("folding browser views failed")
 
     async def browser_activity(self, tab: dict[str, Any]) -> uuid.UUID | None:
         """A tab opened or navigated without the owner touching it: link it to the session doing that.
@@ -1885,6 +1981,20 @@ class Hub(RemindersMixin):
         for tab_id in gone:
             self.tab_owner.pop(tab_id, None)
         await self.pool.execute("delete from browser_tabs where tab_id = any($1::text[])", list(gone))
+        # Chats that showed a closed tab show nothing (their linked tab is gone, not "reconnecting").
+        rows = await self.pool.fetch(
+            "update sessions set browser_tab = null where browser_tab->>'id' = any($1::text[]) returning id", list(gone)
+        )
+        changed = {r["id"] for r in rows}
+        for rt in self.runtimes.values():
+            rt.turn_tabs -= gone
+            if rt.browser_tab and rt.browser_tab["id"] in gone:
+                rt.browser_tab = None
+            if rt.view and rt.view["tab"] in gone:
+                rt.view = None
+                changed.add(rt.id)
+        for session_id in changed:
+            await self.emit_session(session_id)
 
     def _background(self, coro) -> None:
         task = asyncio.create_task(coro)
@@ -2188,6 +2298,7 @@ class Hub(RemindersMixin):
         return more
 
     async def _set_status(self, rt: Runtime, status: str) -> None:
+        rt.waiting = status == "waiting"
         await self.pool.execute("update sessions set status = $2, updated_at = now() where id = $1", rt.id, status)
         await self.emit_session(rt.id)
 
@@ -2206,6 +2317,7 @@ class Hub(RemindersMixin):
         rt.assistant_run, rt.assistant_text = None, ""
         rt.running, rt.cancel_requested = True, False
         rt.turn_tabs = set()
+        rt.view_used, rt.turn_key = False, None
         rt.last_error = None
         await self._set_status(rt, "running")
         await self.emit(rt.id, "turn_start", {"message_id": str(message_id) if message_id else None})

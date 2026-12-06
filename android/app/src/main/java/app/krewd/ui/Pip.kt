@@ -40,6 +40,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -79,12 +80,14 @@ private class PipFit(val wide: Boolean, val side: Dp, val maxSide: Dp, val maxX:
  * A live view of a browser tab floating over a chat (watch-only). Drag it anywhere: it snaps to the nearest
  * corner. Pinch it to resize: a horizontal tab by width, up to the screen's width; a vertical tab by height, up
  * to the room between the title and the composer. The tab sets the shape, and the size is remembered. Tap it to
- * open the tab full screen; the close button only hides it.
+ * open the tab full screen; the close button only hides it. [live]: the agent is using the tab now (red dot);
+ * otherwise it is paused (no dot). A stream in trouble says so and dims its last picture.
  */
 @Composable
 fun BrowserPip(
     tabId: String,
     label: String,
+    live: Boolean,
     viewModel: KrewdViewModel,
     top: Dp,
     bottom: Dp,
@@ -93,6 +96,7 @@ fun BrowserPip(
 ) {
     val frame by viewModel.frame.collectAsStateWithLifecycle()
     val streamError by remember { viewModel.state.map { it.streamError }.distinctUntilChanged() }.collectAsStateWithLifecycle(null)
+    val failures by remember { viewModel.state.map { it.streamFailures }.distinctUntilChanged() }.collectAsStateWithLifecycle(0)
     DisposableEffect(tabId) {
         viewModel.watchTab(tabId)
         onDispose { viewModel.unwatch(tabId) }
@@ -196,6 +200,13 @@ fun BrowserPip(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 shadowElevation = 8.dp,
             ) {
+                // Connecting (no picture yet), Reconnecting (a few failed tries), then why it stays down.
+                val trouble = when {
+                    streamError != null && failures > 3 -> streamError
+                    streamError != null -> "Reconnecting…"
+                    current == null -> "Connecting…"
+                    else -> null
+                }
                 Box {
                     if (current == null) {
                         CircularProgressIndicator(Modifier.align(Alignment.Center).size(20.dp), strokeWidth = 2.dp)
@@ -204,7 +215,7 @@ fun BrowserPip(
                             bitmap = current.bitmap.asImageBitmap(),
                             contentDescription = "Live view of the agent's tab",
                             contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier.fillMaxSize().alpha(if (streamError != null) 0.45f else 1f),
                         )
                     }
                     Row(
@@ -216,9 +227,13 @@ fun BrowserPip(
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        // A broken stream says so, instead of leaving its last picture up as if it were live.
-                        Box(Modifier.size(6.dp).background(if (streamError == null) Color(0xFFFF5A5A) else Color(0xFF9E9E9E), CircleShape))
-                        Text(if (streamError == null) label else "Reconnecting…", color = Color.White, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        // Red only while the agent uses the tab; a broken stream says so instead of looking live.
+                        if (trouble != null) {
+                            Box(Modifier.size(6.dp).background(Color(0xFF9E9E9E), CircleShape))
+                        } else if (live) {
+                            Box(Modifier.size(6.dp).background(Color(0xFFFF5A5A), CircleShape))
+                        }
+                        Text(trouble ?: label, color = Color.White, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     Box(
                         Modifier

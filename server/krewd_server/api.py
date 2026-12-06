@@ -486,6 +486,9 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
     security = Security(hub.settings, hub.pool, token, tls.pin(cert) if hub.settings.tls != "off" and cert.is_file() else None)
     secrets_ = Secrets()
     asks_ = Asks()
+    # A chat waiting for the owner's answer does not fold its browser view (hub._fold_views).
+    hub.owner_waits = lambda session_id: (any(r.session_id == session_id for r in secrets_.pending())
+                                          or any(a.session_id == session_id for a in asks_.pending()))
     app.state.security = security
 
     def principal_of(request: Request, authorization: str) -> Principal:

@@ -7,7 +7,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown, CaretDown, DotsThree, PushPin, PushPinSlash, Trash, PencilSimple, EnvelopeSimple, Archive, X, Stop, Paperclip, Hourglass } from '@phosphor-icons/react'
 import type { ConfigOption, Session } from '../lib/models'
 import { isBusy, sideLabel, settingsSummary } from '../lib/models'
-import { store, useStore } from '../lib/store'
+import { pipTabOf, store, useStore } from '../lib/store'
 import type { ChatItem } from '../lib/timeline'
 import { AgentOptions, CrewPicker } from './AgentOptions'
 import { Composer } from './Composer'
@@ -38,7 +38,7 @@ export function Chat({ id }: { id: string }) {
   const noteMap = useStore((s) => s.notes)
   const notes = useMemo(() => noteMap[id] ?? [], [noteMap, id])
   const secrets = useStore((s) => s.secrets)
-  const pipTab = useStore((s) => s.pip[id])
+  const pipTab = useStore((s) => pipTabOf(s, s.sessions.find((x) => x.id === id)))
   const column = useRef<HTMLDivElement>(null)
   const [panel, setPanel] = useState(false)
   const [menu, setMenu] = useState(false)
@@ -196,8 +196,8 @@ export function Chat({ id }: { id: string }) {
         </div>
       </div>
       {pipTab && session && (
-        <BrowserPip key={pipTab} chatId={id} tabId={pipTab} top={64} bottom={dockHeight}
-          label={[engine?.name ?? session.engine, hostOf(session.browser_tab?.id === pipTab ? session.browser_tab.url ?? '' : '')].filter(Boolean).join(' · ')} />
+        <BrowserPip key={pipTab} chatId={id} tabId={pipTab} top={64} bottom={dockHeight} live={!!session.browser_view?.live}
+          label={[engine?.name ?? session.engine, hostOf(session.browser_view?.url ?? '')].filter(Boolean).join(' · ')} />
       )}
       {showDown && <button className="down-btn" onClick={toBottom} title="Latest" style={{ bottom: dockHeight + 12 }}><ArrowDown weight="bold" /></button>}
       <div className="composer-dock" ref={dock}>

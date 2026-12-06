@@ -1,12 +1,13 @@
 /**
- * The browser picture-in-picture over a chat (the app's Pip.kt): the tab the chat's agent is using, live. It opens when
- * a turn first uses the browser and stays after the turn until closed (`store.pip`). Drag it to any corner; drag its
+ * The browser picture-in-picture over a chat (the app's Pip.kt): the tab the chat's agent uses, from the session's
+ * `browser_view` (live with a red dot while the turn uses it, paused after; it folds after a minute of agent work
+ * without the browser; a close lasts for the turn, `store.pipHidden`). Drag it to any corner; drag its
  * inner corner to resize (the width is kept per shape in this browser); a click opens the tab in the Browser page.
  */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { X } from '@phosphor-icons/react'
 import { store, useStore } from '../lib/store'
-import { useTabStream } from './BrowserPage'
+import { CONNECTING, useTabStream } from './BrowserPage'
 import { navigate } from './nav'
 
 const MARGIN = 16
@@ -24,7 +25,7 @@ function readSaved(): Saved {
   }
 }
 
-export function BrowserPip({ chatId, tabId, label, top, bottom }: { chatId: string; tabId: string; label: string; top: number; bottom: number }) {
+export function BrowserPip({ chatId, tabId, label, live, top, bottom }: { chatId: string; tabId: string; label: string; live: boolean; top: number; bottom: number }) {
   const high = useStore((s) => !!s.prefs.browser_high_quality)
   const canvas = useRef<HTMLCanvasElement>(null)
   const self = useRef<HTMLDivElement>(null)
@@ -33,7 +34,9 @@ export function BrowserPip({ chatId, tabId, label, top, bottom }: { chatId: stri
   const [area, setArea] = useState({ w: 0, h: 0 })
   const [drag, setDrag] = useState<{ x: number; y: number } | null>(null)
   const [width, setWidth] = useState<number | null>(null)  // while resizing
-  const status = useTabStream(tabId, canvas, high, () => store.hidePip(chatId, tabId))
+  const status = useTabStream(tabId, canvas, high, () => store.pipGone(tabId))
+  // Connecting (no picture yet), Reconnecting (a few failed tries), then why it stays down.
+  const connecting = status === CONNECTING
 
   useEffect(() => { localStorage.setItem(SIZE_KEY, JSON.stringify(saved)) }, [saved])
   // The tab's shape comes with its frames (a phone-layout tab is tall).
@@ -126,9 +129,12 @@ export function BrowserPip({ chatId, tabId, label, top, bottom }: { chatId: stri
       style={{ left: MARGIN + x, top: top + MARGIN + y, width: w, height: h, visibility: area.w ? 'visible' : 'hidden' }}
       onPointerDown={press} title="Open the tab" role="link" tabIndex={0}
       onKeyDown={(e) => { if (e.key === 'Enter') navigate(`/browser/${tabId}`) }}>
-      <canvas ref={canvas} width={1600} height={900} />
-      {status && <div className="pip-status"><span className="spinner" /></div>}
-      <div className="pip-label"><span className={`dot${status ? ' off' : ''}`} /><span className="ellipsis">{status ? 'Connecting…' : label}</span></div>
+      <canvas ref={canvas} width={1600} height={900} className={status && !connecting ? 'dim' : undefined} />
+      {connecting && <div className="pip-status"><span className="spinner" /></div>}
+      <div className="pip-label">
+        {(status || live) && <span className={`dot${status ? ' off' : ''}`} />}
+        <span className="ellipsis">{connecting ? 'Connecting…' : status ?? label}</span>
+      </div>
       <button className="pip-close" title="Hide the live view" aria-label="Hide the live view" onClick={() => store.hidePip(chatId, tabId)}><X weight="bold" /></button>
       <div className={`pip-resize ${saved.x ? 'l' : 'r'}${saved.y ? 't' : 'b'}`} onPointerDown={resize} title="Drag to resize" />
     </div>

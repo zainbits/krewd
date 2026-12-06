@@ -154,8 +154,8 @@ data class SessionInfo(
     val modelUsed: String?,
     /** The browser tab the agent last used, seen from the browser side. */
     val browserTab: BrowserTab? = null,
-    /** The running turn has used the browser (so the picture-in-picture belongs on screen). */
-    val browserInTurn: Boolean = false,
+    /** The tab to show over the chat as picture-in-picture, decided by the server (see [BrowserView]). */
+    val browserView: BrowserView? = null,
     /** Set when this chat is a routine's own chat (every run of the routine comes here). */
     val routineId: String? = null,
     /** How Compact works here: "native" (the agent's own /compact) or "handover" (a fresh agent session). */
@@ -212,7 +212,9 @@ data class SessionInfo(
                 browserTab = o.optJSONObject("browser_tab")?.let {
                     BrowserTab(it.optString("id"), it.optString("title"), it.optString("url"))
                 },
-                browserInTurn = o.optBoolean("browser_in_turn"),
+                browserView = o.optJSONObject("browser_view")?.let {
+                    BrowserView(it.optString("tab"), it.optString("url"), it.optBoolean("live"), it.optString("key"))
+                }?.takeIf { it.tab.isNotEmpty() },
                 routineId = o.optStringOrNull("routine_id"),
                 compact = o.optString("compact", "handover"),
                 commands = AgentCommand.list(o.optJSONArray("commands")),

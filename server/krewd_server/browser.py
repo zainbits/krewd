@@ -639,6 +639,15 @@ def hidden_url(url: str) -> bool:
     return url.startswith(("devtools://", LOCATION_PAGE))
 
 
+BLANK_PREFIXES = ("about:blank#", "about:newtab", "chrome://newtab", "chrome://new-tab-page", "brave://newtab",
+                  "edge://newtab")
+
+
+def blank_url(url: str) -> bool:
+    """A page with nothing to watch: a new or empty tab (browser-harness starts its daemons on one)."""
+    return url in ("", "about:blank", "data:,") or url.startswith(BLANK_PREFIXES)
+
+
 def partial_mouse(link: TabLink):
     async def send(params: dict[str, Any]) -> None:
         await link.call("Input.dispatchMouseEvent", params)
