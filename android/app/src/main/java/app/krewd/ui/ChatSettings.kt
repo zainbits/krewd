@@ -132,7 +132,7 @@ fun ColumnScope.ChatSettingsContent(state: UiState, viewModel: KrewdViewModel, s
 
     FlowRow(Modifier.fillMaxWidth().padding(top = 18.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         session.parentId?.let { parentId ->
-            if (state.session(parentId) != null) ActionButton(R.drawable.ic_chat_24, "Open parent") { close(); viewModel.openSession(parentId) }
+            if (state.session(parentId) != null) ActionButton(R.drawable.ic_chat_24, "Open parent") { close(); viewModel.openChatFrom(parentId) }
         }
         ActionButton(R.drawable.ic_add_24, "New side session") { onSideSession() }
         ActionButton(R.drawable.ic_edit_24, "Rename") { renaming = true }

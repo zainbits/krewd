@@ -1190,7 +1190,41 @@ class KrewdViewModel(private val app: Application) {
         _state.update { it.copy(message = "Compacting after the current turn") }
     }
 
+    /**
+     * The chats left by opening another chat from inside one (a chat pill, a link, the parent): Back walks them
+     * before going Home. Opening a chat any other way (Home, a notification) starts a fresh trail.
+     */
+    private val chatTrail = ArrayList<String>()
+
     fun openSession(id: String) {
+        chatTrail.clear()
+        showSession(id)
+    }
+
+    /** Opens [id] from inside the open chat, so Back returns to it; going back to a chat already on the trail drops the rest. */
+    fun openChatFrom(id: String) {
+        val from = _state.value.openSessionId
+        if (from != null && from != id) {
+            val at = chatTrail.indexOf(id)
+            if (at >= 0) chatTrail.subList(at, chatTrail.size).clear() else chatTrail.add(from)
+        }
+        showSession(id)
+    }
+
+    /** Back from a chat: the chat it was opened from (skipping deleted ones), else Home. */
+    fun backFromChat() {
+        val s = _state.value
+        while (chatTrail.isNotEmpty()) {
+            val id = chatTrail.removeAt(chatTrail.lastIndex)
+            if (id != s.openSessionId && (s.session(id) != null || s.archived.orEmpty().any { it.id == id })) {
+                showSession(id)
+                return
+            }
+        }
+        closeSession()
+    }
+
+    private fun showSession(id: String) {
         synchronized(pendingLive) {
             timeline = null
             pendingLive.clear()
@@ -1202,6 +1236,7 @@ class KrewdViewModel(private val app: Application) {
     }
 
     fun closeSession() {
+        chatTrail.clear()
         synchronized(pendingLive) { timeline = null }
         _state.update { it.copy(openSessionId = null, timeline = emptyList()) }
     }

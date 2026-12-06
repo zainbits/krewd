@@ -101,7 +101,7 @@ fun KrewdApp(viewModel: KrewdViewModel) {
     }
     BackHandler(enabled = state.openSessionId == null && state.openRoutineId == null && tabIndex != NavTab.TASKS) { viewModel.navigate(NavTab.TASKS) }
     BackHandler(enabled = state.openSessionId == null && state.openRoutineId != null) { viewModel.closeRoutine() }
-    BackHandler(enabled = state.openSessionId != null) { viewModel.closeSession() }
+    BackHandler(enabled = state.openSessionId != null) { viewModel.backFromChat() }
 
     state.confirmStop?.let { id ->
         AlertDialog(

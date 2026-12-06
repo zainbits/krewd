@@ -246,7 +246,7 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
             override fun openUri(uri: String) {
                 val chat = chatLinkId(uri)
                 when {
-                    chat != null -> viewModel.openSession(chat)
+                    chat != null -> viewModel.openChatFrom(chat)
                     viewModel.imagePath(uri) != null -> imageViewer?.open?.invoke(listOf(ImageRef.Handed(viewModel.imagePath(uri)!!)), 0)
                     viewModel.previewPath(uri) != null -> viewModel.openPreview(viewModel.previewPath(uri)!!)
                     else -> systemUris.openUri(uri)
@@ -411,7 +411,7 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
                 )
                 if (session != null) {
                     LinkedChatsStrip(
-                        state, session, onOpen = viewModel::openSession,
+                        state, session, onOpen = viewModel::openChatFrom,
                         modifier = Modifier
                             .onSizeChanged { stripHeight = with(density) { it.height.toDp() } }
                             .padding(horizontal = ShellDimensions.TITLE_PILL_START_MARGIN)
@@ -663,7 +663,7 @@ private fun ChatTopBar(
         // Glass off (Settings, battery saver or heat): the plain pills, no stretch.
         Row(barModifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
             FloatingPill {
-                IconButton(onClick = viewModel::closeSession) {
+                IconButton(onClick = viewModel::backFromChat) {
                     Icon(painterResource(R.drawable.ic_chevron_left_24), contentDescription = "Back")
                 }
             }
@@ -690,7 +690,7 @@ private fun ChatTopBar(
         verticalAlignment = Alignment.Top,
     ) {
         GlassIconButton(
-            onClick = viewModel::closeSession,
+            onClick = viewModel::backFromChat,
             backdrop = backdrop,
             contentDescription = "Back",
             size = ShellDimensions.TITLE_PILL_HEIGHT,
@@ -1217,10 +1217,10 @@ private fun ChatRow(
             "reminder" -> ReminderRunRow(item)
             "compact" -> CompactRow(item)
             "switch" -> SwitchPendingRow(item, state.engine(item.switchTo)?.name ?: item.switchTo ?: "another agent")
-            "result", "prompt" -> FromChatRow(item, exists = item.fromId?.let(known) == true, onOpen = { item.fromId?.let(viewModel::openSession) })
-            else -> UserRow(item, busy, commands, known, onOpenChat = viewModel::openSession, onResend = { item.clientId?.let(viewModel::resend) }, onJump = onJump)
+            "result", "prompt" -> FromChatRow(item, exists = item.fromId?.let(known) == true, onOpen = { item.fromId?.let(viewModel::openChatFrom) })
+            else -> UserRow(item, busy, commands, known, onOpenChat = viewModel::openChatFrom, onResend = { item.clientId?.let(viewModel::resend) }, onJump = onJump)
         }
-        is LinkItem -> LinkRow(item, exists = known(item.chatId), onOpen = { viewModel.openSession(item.chatId) })
+        is LinkItem -> LinkRow(item, exists = known(item.chatId), onOpen = { viewModel.openChatFrom(item.chatId) })
         is ProposalItem -> {
             // The live list knows the newest state; the timeline row keeps the one it was given.
             val proposal: Proposal = state.proposals.firstOrNull { it.id == item.proposal.id } ?: item.proposal
@@ -1230,7 +1230,7 @@ private fun ChatRow(
                 look = null,
                 onReview = { onReview(proposal.id) },
                 onDismiss = { viewModel.dismissProposal(proposal) },
-                onOpenResult = { id -> if (known(id)) viewModel.openSession(id) },
+                onOpenResult = { id -> if (known(id)) viewModel.openChatFrom(id) },
             )
         }
         is AskItem -> {
@@ -1252,7 +1252,7 @@ private fun ChatRow(
             }
         }
         is ApprovalItem -> ApprovalCard(item.approval, taskTitle = null, onDecide = { viewModel.decide(item.approval, it) })
-        is NamedChatsItem -> NamedChatChips(item.chats, LocalChatTitles.current, known, viewModel::openSession)
+        is NamedChatsItem -> NamedChatChips(item.chats, LocalChatTitles.current, known, viewModel::openChatFrom)
         is FilesItem -> {
             val loads by viewModel.files.collectAsStateWithLifecycle()
             // Pictures show as they are; other files (and pictures too big to fetch by themselves) stay chips.
