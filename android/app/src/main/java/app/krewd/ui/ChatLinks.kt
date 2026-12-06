@@ -234,29 +234,36 @@ fun SentChatChips(chats: List<ChatRef>, exists: (String) -> Boolean, color: Colo
     chats.forEach { chat -> ChatChip(chat, exists(chat.id), color, Color(0x22000000), onOpen) }
 }
 
-/** One chat as a small rounded chip: the chat icon, its title and a chevron; the press ripple keeps the shape. */
+/**
+ * One chat as a pill, as on the web: the face of its agent, its title and a chevron (it opens that chat); the press
+ * ripple keeps the shape. A chat this phone has no session for shows the chat icon.
+ */
 @Composable
 private fun ChatChip(chat: ChatRef, there: Boolean, color: Color, background: Color, onOpen: (String) -> Unit) {
-    val shape = RoundedCornerShape(10.dp)
+    val shape = CircleShape
+    val look = LocalChatLook.current(chat.id)
     Row(
         Modifier
+            .heightIn(min = 34.dp)
             .clip(shape)
             .background(background, shape)
             .then(if (there) Modifier.clickable { onOpen(chat.id) } else Modifier)
-            .padding(horizontal = 8.dp, vertical = 5.dp),
+            .padding(start = 8.dp, end = if (there) 8.dp else 12.dp, top = 6.dp, bottom = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(painterResource(R.drawable.ic_chat_24), contentDescription = null, tint = color, modifier = Modifier.size(14.dp))
+        if (look != null) CrewFace(look, FaceState.Idle, 18.dp, animate = false)
+        else Icon(painterResource(R.drawable.ic_chat_24), contentDescription = null, tint = color, modifier = Modifier.size(16.dp))
         Text(
             if (there) chat.title else "Deleted chat",
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Normal,
             color = if (there) color else color.copy(alpha = 0.6f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.widthIn(max = 260.dp),
+            modifier = Modifier.widthIn(max = 240.dp),
         )
-        if (there) Icon(painterResource(R.drawable.ic_chevron_right_24), contentDescription = "Open ${chat.title}", tint = color.copy(alpha = 0.7f), modifier = Modifier.size(14.dp))
+        if (there) Icon(painterResource(R.drawable.ic_chevron_right_24), contentDescription = "Open ${chat.title}", tint = color.copy(alpha = 0.7f), modifier = Modifier.size(16.dp))
     }
 }
 
@@ -265,12 +272,15 @@ private fun ChatChip(chat: ChatRef, there: Boolean, color: Color, background: Co
 @Composable
 fun NamedChatChips(chats: List<ChatRef>, title: (String) -> String?, exists: (String) -> Boolean, onOpen: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         chats.forEach { chat ->
-            ChatChip(chat.copy(title = title(chat.id) ?: chat.title), exists(chat.id), colors.onSurfaceVariant, colors.surfaceContainerHigh, onOpen)
+            ChatChip(chat.copy(title = title(chat.id) ?: chat.title), exists(chat.id), colors.onSurface, colors.surfaceContainerHighest, onOpen)
         }
     }
 }
+
+/** The look of a chat's agent (by chat id) for its pill; null when the phone does not know the chat. */
+val LocalChatLook = androidx.compose.runtime.staticCompositionLocalOf<(String) -> KrewdLook?> { { null } }
 
 /** The titles of the chats this phone knows, for chat ids in agents' replies; null when unknown. */
 val LocalChatTitles = androidx.compose.runtime.staticCompositionLocalOf<(String) -> String?> { { null } }

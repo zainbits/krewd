@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   ArrowsClockwise, BellSimpleRinging, CalendarBlank, Check, Checks, ChatsCircle, DownloadSimple, File as FileIcon, Globe, Microphone, Quotes, ArrowsLeftRight, Eye,
-  CheckCircle, XCircle, CircleNotch, ArrowBendDownRight,
+  CheckCircle, XCircle, CircleNotch, ArrowBendDownRight, CaretRight,
 } from '@phosphor-icons/react'
 import type { ChatItem } from '../lib/timeline'
 import type { ChatRef, EngineInfo, FileRef } from '../lib/models'
@@ -68,7 +68,8 @@ function ChatChips({ chats }: { chats: ChatRef[] }) {
         const s = sessions.find((x) => x.id === c.id)
         return (
           <Chip key={c.id} className="chat-chip" disabled={!s} onClick={() => navigate(`/chat/${c.id}`)} title={s ? 'Open the chat' : 'That chat is gone'}
-            icon={<CrewFace look={lookFor(s?.engine ?? c.engine, engines)} state="idle" size={16} animate={false} />} meta={c.relation}>
+            icon={<CrewFace look={lookFor(s?.engine ?? c.engine, engines)} state="idle" size={16} animate={false} />} meta={c.relation}
+            trailing={s ? <CaretRight className="chip-go" aria-hidden /> : undefined}>
             {s?.title ?? c.title ?? 'Chat'}
           </Chip>
         )

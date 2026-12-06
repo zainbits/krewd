@@ -236,6 +236,9 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
         state.timeline.filterIsInstance<NamedChatsItem>().flatMap { it.chats }.associate { it.id to it.title }
     }
     val chatTitle: (String) -> String? = { id -> state.session(id)?.title ?: state.archived.orEmpty().firstOrNull { it.id == id }?.title ?: named[id] }
+    val chatLook: (String) -> KrewdLook? = { id ->
+        (state.session(id) ?: state.archived.orEmpty().firstOrNull { it.id == id })?.let { lookFor(it.engine, state.engines) }
+    }
     val systemUris = LocalUriHandler.current
     val imageViewer = LocalImageViewer.current
     val uris = remember(systemUris, viewModel, imageViewer) {
@@ -305,7 +308,7 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
         Box(Modifier.fillMaxSize().then(if (glassOn) Modifier.glassSource(backdrop) else Modifier).background(MaterialTheme.colorScheme.surface)) {
         CompositionLocalProvider(
             LocalHoldRow provides holdRow, LocalNoteHooks provides noteHooks, LocalLiveReply provides liveReply, LocalFilePeek provides showPeek,
-            LocalChatTitles provides chatTitle, LocalUriHandler provides uris,
+            LocalChatTitles provides chatTitle, LocalChatLook provides chatLook, LocalUriHandler provides uris,
         ) {
         LazyColumn(
             state = listState,

@@ -8,7 +8,7 @@ import { X } from '@phosphor-icons/react'
 import { cx } from './cx'
 import { IconButton } from './Button'
 
-export function Chip({ icon, children, meta, tone, title, onClick, onRemove, disabled, className }: {
+export function Chip({ icon, children, meta, tone, title, onClick, onRemove, disabled, className, trailing }: {
   icon?: ReactNode
   children: ReactNode
   /** Quiet text after the label (a size, a state). */
@@ -19,6 +19,8 @@ export function Chip({ icon, children, meta, tone, title, onClick, onRemove, dis
   onRemove?: () => void
   disabled?: boolean
   className?: string
+  /** Shown last, after the meta (a chevron for a chip that opens something). */
+  trailing?: ReactNode
 }) {
   const cls = cx('chip', tone === 'failed' && 'failed', tone === 'busy' && 'uploading', tone === 'onColor' && 'on-bubble', className)
   const body = (
@@ -26,6 +28,7 @@ export function Chip({ icon, children, meta, tone, title, onClick, onRemove, dis
       {icon}
       <span className="ellipsis">{children}</span>
       {meta != null && <span className="muted nowrap">{meta}</span>}
+      {trailing}
       {onRemove && <IconButton size="xs" label="Remove" onClick={(e) => { e.stopPropagation(); onRemove() }}><X /></IconButton>}
     </>
   )

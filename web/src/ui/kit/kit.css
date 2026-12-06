@@ -135,3 +135,4 @@ select { background: var(--surface-container-highest); border: 0; border-radius:
 .field.bad .field-hint { color: var(--error); }
 .stepper { display: inline-flex; align-items: center; gap: 2px; }
 .stepper-value { min-width: 22px; text-align: center; font-weight: 600; color: var(--on-surface); font-variant-numeric: tabular-nums; }
+.chip .chip-go { opacity: 0.7; margin-right: -2px; }
