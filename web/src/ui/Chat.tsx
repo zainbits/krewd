@@ -4,7 +4,7 @@
  * text you are on, and a button goes back to the latest.
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ArrowDown, CaretDown, DotsThree, PushPin, PushPinSlash, Trash, PencilSimple, EnvelopeSimple, Archive, X, Stop, Paperclip, Hourglass } from '@phosphor-icons/react'
+import { ArrowDown, CaretDown, DotsThree, PushPin, PushPinSlash, Trash, PencilSimple, EnvelopeSimple, Archive, X, Paperclip, Hourglass } from '@phosphor-icons/react'
 import type { ConfigOption, Session } from '../lib/models'
 import { isBusy, sideLabel, settingsSummary } from '../lib/models'
 import { pipTabOf, store, useStore } from '../lib/store'
@@ -156,7 +156,6 @@ export function Chat({ id }: { id: string }) {
           </span>
           {session && <CaretDown className={`caret${panel ? ' open' : ''}`} />}
         </button>
-        {busy && <Button size="s" icon={<Stop weight="fill" />} title="Stop the turn" onClick={() => store.stop(id)}>Stop</Button>}
         <Popover open={menu && !!session} onClose={() => setMenu(false)} placement="down-end"
           trigger={<IconButton label="Chat menu" active={menu} onClick={() => setMenu(!menu)}><DotsThree weight="bold" /></IconButton>}>
           {session && (
