@@ -109,19 +109,26 @@ export function SecretCard({ ask, session, engines }: { ask: SecretAsk; session?
     <div className="card secret-card" onClick={() => navigate(`/chat/${ask.session_id}`)}>
       <div className="card-head">
         <Key weight="fill" className="need-icon" />
-        <span className="ellipsis grow">{engines.find((e) => e.id === session?.engine)?.name ?? 'Agent'} {ask.command ? 'asks for a secret for a command' : 'asks you to sign in'}</span>
+        <span className="ellipsis grow">{engines.find((e) => e.id === session?.engine)?.name ?? 'Agent'} {ask.sudo ? 'asks to run an admin command' : ask.command ? 'asks for a secret for a command' : 'asks you to sign in'}</span>
       </div>
-      {ask.command ? <pre className="approval-input">{ask.command}</pre> : <div className="body-l">{ask.site ?? 'A site'}</div>}
+      {ask.command ? <pre className="approval-input">{ask.sudo ? `sudo ${ask.command}` : ask.command}</pre> : <div className="body-l">{ask.site ?? 'A site'}</div>}
       {ask.reason && <div className="muted">{ask.reason}</div>}
+      <SudoWarnings ask={ask} />
       <div className="actions" onClick={(e) => e.stopPropagation()}>
         <span className="grow" />
         <Button onClick={() => store.cancelSecret(ask)}>Decline</Button>
-        <Button variant="needs" icon={<Key />} onClick={() => setFilling(true)}>Fill in</Button>
+        <Button variant="needs" icon={<Key />} onClick={() => setFilling(true)}>{ask.sudo ? 'Review' : 'Fill in'}</Button>
         {/* Inside the actions, so clicks in the dialog do not reach the card (React events bubble through portals). */}
         {filling && <SecretDialog ask={ask} onClose={() => setFilling(false)} />}
       </div>
     </div>
   )
+}
+
+/** What to read twice before approving an admin command. Only a warning: the owner decides. */
+function SudoWarnings({ ask }: { ask: SecretAsk }) {
+  if (!ask.warnings?.length) return null
+  return <>{ask.warnings.map((w) => <div key={w} className="notice error">⚠ {w}</div>)}</>
 }
 
 const FIELD_TYPES: Record<string, { type: string; autoComplete: string; inputMode?: 'numeric' | 'email' }> = {
@@ -154,15 +161,19 @@ function SecretDialog({ ask, onClose }: { ask: SecretAsk; onClose: () => void })
     setSending(false)
     if (problem) return setError(problem)
     setValues({})
-    store.toast(ask.command ? 'Sent to the command; the agent carries on' : `Signed in on ${ask.site ?? 'the site'}; the agent carries on`)
+    store.toast(ask.sudo ? 'Approved; Krewd runs it and the agent carries on' : ask.command ? 'Sent to the command; the agent carries on' : `Signed in on ${ask.site ?? 'the site'}; the agent carries on`)
     onClose()
   }
   return (
-    <Dialog title={ask.command ? 'Secret for a command' : `Sign in on ${ask.site ?? 'the site'}`} className="secret-dialog" onClose={() => { setValues({}); onClose() }}>
+    <Dialog title={ask.sudo ? 'Run as admin (sudo)?' : ask.command ? 'Secret for a command' : `Sign in on ${ask.site ?? 'the site'}`} className="secret-dialog" onClose={() => { setValues({}); onClose() }}>
       <form className="col secret-form" autoComplete="off" onSubmit={(e) => { e.preventDefault(); void send() }}>
         {ask.reason && <p>{ask.reason}</p>}
-        {ask.command && <pre className="approval-input">{ask.command}</pre>}
-        <p className="muted small">{ask.command
+        {ask.command && <pre className="approval-input">{ask.sudo ? `sudo ${ask.command}` : ask.command}</pre>}
+        {ask.sudo && ask.cwd && <p className="muted small">In {ask.cwd}</p>}
+        <SudoWarnings ask={ask} />
+        <p className="muted small">{ask.sudo
+          ? "Approving runs exactly this command as root, once. Type this computer's password: it goes only to sudo, never to the agent, the chat or a file. Every admin command asks again."
+          : ask.command
           ? 'Only this browser sees what you type. After Touch ID, Krewd hands it to this one command, once; it is never shown to the agent, put in the chat or kept.'
           : 'Only this browser sees what you type. Krewd types it into the page and submits it after Touch ID; the agent never sees it.'}</p>
         {fields.map((f, i) => {
@@ -186,7 +197,7 @@ function SecretDialog({ ask, onClose }: { ask: SecretAsk; onClose: () => void })
         <div className="actions">
           <span className="grow" />
           <Button disabled={sending} onClick={() => { store.cancelSecret(ask); onClose() }}>Decline</Button>
-          <Button submit variant="primary" icon={<Key />} disabled={!ready}>{sending ? 'Sending…' : 'Send with Touch ID'}</Button>
+          <Button submit variant="primary" icon={<Key />} disabled={!ready}>{sending ? 'Sending…' : ask.sudo ? 'Approve with Touch ID' : 'Send with Touch ID'}</Button>
         </div>
       </form>
     </Dialog>

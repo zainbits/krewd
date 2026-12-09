@@ -406,6 +406,63 @@ async def test_a_secret_for_a_command_goes_once_to_the_asking_process_and_nowher
     assert rows and not any(secret in r["p"] or claim in r["p"] for r in rows)
 
 
+async def test_an_admin_command_runs_on_the_server_after_approval_and_the_password_goes_only_to_sudo(hub, app, tmp_path,
+                                                                                                    monkeypatch):
+    from krewd_server import sudo_runs
+
+    # A stand-in for sudo: checks its options, that the password is its first input line, then runs the command.
+    seen = tmp_path / "seen"
+    fake = tmp_path / "sudo"
+    fake.write_text(f"""#!/bin/sh
+[ "$1 $2 $3 $4 $5" = "-S -k -p  --" ] || {{ echo bad options; exit 9; }}
+shift 5
+read pw
+printf %s "$pw" > {seen}
+exec "$@"
+""")
+    fake.chmod(0o700)
+    monkeypatch.setattr(sudo_runs, "SUDO", str(fake))
+    pin = tls.pin(hub.settings.tls_cert)
+    key, phone = FakeKey(), FakePhone()
+    async with lan(app, SETUP) as c:
+        sess = (await pair(c, phone, key, pin, first=True)).json()["session"]
+    token = hub.settings.token_file.read_text().strip()
+    chat = await hub.create_session("install a tool", "fake")
+    async with local(app, token) as agent:
+        assert (await agent.post("/api/secrets", json={"sudo": True, "argv": ["-i"], "session_id": chat["id"]})).status_code == 422
+        asked = await agent.post("/api/secrets", json={"sudo": True, "argv": ["sudo", "sh", "-c", "echo hi; pwd; exit 3"],
+                                                        "cwd": str(tmp_path), "reason": "test", "session_id": chat["id"]})
+        assert asked.status_code == 201, asked.text
+        req = asked.json()
+        claim = req.pop("claim")
+        assert req["sudo"] and req["command"] == "sh -c 'echo hi; pwd; exit 3'" and req["cwd"] == str(tmp_path)
+        assert req["warnings"] and "sh" in req["warnings"][0]
+        assert [f["kind"] for f in req["fields"]] == ["password"]
+        # Not run before the owner approves, and never handed out like a command secret.
+        assert (await agent.post(f"/api/secrets/{req['id']}/output", json={"claim": claim})).status_code == 409
+        assert (await agent.post(f"/api/secrets/{req['id']}/take", json={"claim": claim})).status_code == 404
+    password = "machine-pass-123"
+    body = json.dumps({"values": {"password": password}}).encode()
+    path = f"/api/secrets/{req['id']}/fill"
+    async with lan(app, sess) as c:
+        finger = await presence(c, phone, "POST", path, body)
+        filled = await c.post(path, content=body, headers={"Content-Type": "application/json", "X-Krewd-Presence": finger})
+        assert filled.status_code == 200 and filled.json()["status"] == "filled", filled.text
+        assert (await c.post(f"/api/secrets/{req['id']}/output", json={"claim": claim})).status_code == 403
+    async with local(app, token) as agent:
+        assert (await agent.post(f"/api/secrets/{req['id']}/output", json={"claim": "wrong"})).status_code == 404
+        text, after = "", 0
+        for _ in range(50):
+            out = (await agent.post(f"/api/secrets/{req['id']}/output", json={"claim": claim, "after": after, "wait": 2})).json()
+            text, after = text + out["text"], out["next"]
+            if out["finished"]:
+                break
+        assert out["finished"] and out["returncode"] == 3 and text == f"hi\n{tmp_path}\n"
+    assert seen.read_text() == password
+    rows = await hub.pool.fetch("select payload::text as p from events where kind = 'secret'")
+    assert rows and not any(password in r["p"] or claim in r["p"] for r in rows)
+
+
 async def test_questions_are_answered_from_a_paired_phone_and_kept_in_the_chat(hub, app):
     pin = tls.pin(hub.settings.tls_cert)
     key, phone = FakeKey(), FakePhone()

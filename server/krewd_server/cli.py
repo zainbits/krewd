@@ -22,6 +22,7 @@
     krewd alert test [--level action|urgent]             the owner's end-to-end test of a notification level
     krewd secret request [--field KIND[:LABEL[:SELECTOR]]]... [--submit enter|none|SELECTOR] --reason TEXT [--tab ID]
     krewd secret run [--field KIND[:LABEL]]... [--env NAME]... --reason TEXT -- COMMAND [ARG]...
+    krewd sudo --reason TEXT [--chat-id CHAT] -- COMMAND [ARG]...   an admin command the owner approves on the phone
     krewd ask --text QUESTION [--placeholder TEXT] [--multiline] [--timeout S]   a normal answer from the owner
     krewd security status | revoke PHONE | remove-key ID | reset   the owner's phones, browsers and keys (this machine only)
     krewd browser tabs                       the agents' Brave tabs with their view (vertical or horizontal)
@@ -47,7 +48,13 @@ otp or text (default: username and password); the fields are found by themselves
 A secret for a command (`krewd secret run`) asks the owner on the phone the same way, then runs COMMAND with the
 values: on its standard input, one per line (default), or in the environment variables named by --env (one per
 field, in order). The values never reach you, the chat or any file, and nothing is kept: each run asks again.
-Commands that read a password from the terminal itself (ssh, sudo) cannot take it this way.
+Commands that read a password from the terminal itself (ssh) cannot take it this way; for sudo use `krewd sudo`.
+
+An admin command (`krewd sudo -- COMMAND`) asks the owner on the phone every time: they see the exact command,
+the folder and your reason, and approve it with the machine's password and their fingerprint. Krewd then runs
+exactly that command with sudo itself (the password never reaches you) and this prints its output and ends with
+its exit code. Nothing is blocked, but every command asks again, so put related steps in one command where you
+can (one `apt install` for several packages). The command gets no input: use non-interactive flags (`-y`).
 
 A question (`krewd ask`) asks the owner for a normal answer (a name, a choice, a value that is not a secret):
 the app shows it with a reply box and a notification, and the answer is printed and stays in the chat, so
@@ -586,6 +593,9 @@ def _secret_run(args: argparse.Namespace) -> int:
         command = command[1:]
     if not command:
         raise CliError("name the command after --: krewd secret run --reason ... -- COMMAND [ARG]...")
+    if os.path.basename(command[0]) in ("sudo", "su", "doas", "pkexec"):
+        raise CliError("for admin commands use: krewd sudo --reason ... -- COMMAND [ARG]... (the owner approves each "
+                       "one and Krewd runs it; the password never goes through your command)")
     fields = []
     for spec in args.field or []:
         kind, _, label = spec.partition(":")
@@ -632,6 +642,55 @@ def _secret_run(args: argparse.Namespace) -> int:
     if done.returncode:
         print(f"The command ended with code {done.returncode}. Running it again asks the owner again.", file=sys.stderr)
     return done.returncode
+
+
+def _sudo(args: argparse.Namespace) -> int:
+    import time
+
+    command = list(args.command or [])
+    if command and command[0] == "--":
+        command = command[1:]
+    if command and command[0] == "sudo":
+        command = command[1:]
+    if not command:
+        raise CliError("name the command after --: krewd sudo --reason ... -- COMMAND [ARG]...")
+    req = call("POST", "/api/secrets", _asker(args, {"sudo": True, "argv": command, "cwd": os.getcwd(),
+                                                     "reason": args.reason}))
+    claim = req.pop("claim")
+    print(f"Asked the owner on the phone to approve: sudo {req['command']}. Waiting...", file=sys.stderr, flush=True)
+    deadline = time.time() + args.timeout
+    try:
+        while req["status"] == "pending" and time.time() < deadline:
+            req = call("GET", f"/api/secrets/{req['id']}/wait?timeout=25")
+    except KeyboardInterrupt:
+        req = call("POST", f"/api/secrets/{req['id']}/cancel")
+    if req["status"] == "pending":
+        req = call("POST", f"/api/secrets/{req['id']}/cancel")
+    if req["status"] != "filled":
+        print(f"Not approved: {req['status']}. Do not ask for the password in the chat or work around sudo; tell the "
+              "owner what you need, or ask again if they want to.", file=sys.stderr)
+        return 1
+    print("Approved. Running it as root:", file=sys.stderr, flush=True)
+    after = 0
+    while True:
+        out = call("POST", f"/api/secrets/{req['id']}/output", {"claim": claim, "after": after, "wait": 20}, timeout=40)
+        if out["skipped"]:
+            print(f"[{out['skipped']} bytes of output not kept]", flush=True)
+        if out["text"]:
+            sys.stdout.write(out["text"])
+            sys.stdout.flush()
+        after = out["next"]
+        if out["finished"]:
+            break
+    if out.get("error"):
+        print(f"The command did not finish: {out['error']}.", file=sys.stderr)
+    code = out["returncode"]
+    if code is None:
+        return 1
+    if code:
+        print(f"Ended with code {code}. If sudo said the password was wrong, ask again; each try asks the owner.",
+              file=sys.stderr)
+    return code if code >= 0 else 1  # killed by a signal: a plain failure
 
 
 def _ask(args: argparse.Namespace) -> int:
@@ -802,6 +861,12 @@ def main(argv: list[str] | None = None) -> int:
     run.add_argument("--timeout", type=int, default=600, help="seconds to wait for the owner (default 600)")
     run.add_argument("--chat-id", dest="from_chat", help="your chat's id (default: your agent session's chat)")
     run.add_argument("command", nargs=argparse.REMAINDER, help="-- then the command and its arguments")
+
+    su = sub.add_parser("sudo", help="run an admin command once the owner approves it on the phone (asks every time)")
+    su.add_argument("--reason", required=True, help="one line for the owner: what the command does and why")
+    su.add_argument("--timeout", type=int, default=600, help="seconds to wait for the approval (default 600, the most)")
+    su.add_argument("--chat-id", dest="from_chat", help="your chat's id (default: your agent session's chat)")
+    su.add_argument("command", nargs=argparse.REMAINDER, help="-- then the command and its arguments")
 
     q = sub.add_parser("ask", help="ask the owner for a normal answer (not a secret) and print it")
     q.add_argument("--text", required=True, help="the question")
@@ -979,6 +1044,8 @@ def main(argv: list[str] | None = None) -> int:
             return _secret_run(args) if args.secret_action == "run" else _secret(args)
         if args.cmd == "ask":
             return _ask(args)
+        if args.cmd == "sudo":
+            return _sudo(args)
         if args.cmd == "browser":
             return _browser(args)
         if args.cmd == "security":

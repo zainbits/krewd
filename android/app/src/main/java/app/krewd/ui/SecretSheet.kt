@@ -5,6 +5,8 @@ import app.krewd.BuildConfig
 import android.view.WindowManager
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -41,12 +43,16 @@ import app.krewd.data.SecretAsk
 fun SecretCard(ask: SecretAsk, engineName: String, shape: RoundedCornerShape, onFill: () -> Unit, onOpen: () -> Unit) {
     Surface(onClick = onOpen, shape = shape, color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(start = 18.dp, end = 16.dp, top = 15.dp, bottom = 13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(if (ask.command != null) "$engineName needs a secret for a command" else "$engineName needs you to sign in",
-                style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (ask.command != null) CommandText(ask.command) else Text(ask.site, style = MaterialTheme.typography.titleMedium)
+            Text(when {
+                ask.sudo -> "$engineName asks to run an admin command"
+                ask.command != null -> "$engineName needs a secret for a command"
+                else -> "$engineName needs you to sign in"
+            }, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (ask.command != null) CommandText(ask.command, sudo = ask.sudo) else Text(ask.site, style = MaterialTheme.typography.titleMedium)
             if (ask.reason.isNotBlank()) Text(ask.reason, style = MaterialTheme.typography.bodyMedium)
+            SudoWarnings(ask.warnings)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                Button(onClick = onFill) { Text("Fill in") }
+                Button(onClick = onFill) { Text(if (ask.sudo) "Review" else "Fill in") }
             }
         }
     }
@@ -81,15 +87,26 @@ fun SecretSheet(ask: SecretAsk, viewModel: KrewdViewModel, onDismiss: () -> Unit
         properties = ModalBottomSheetProperties(securePolicy = if (secure) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit),
     ) {
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 16.dp).imePadding().navigationBarsPadding(),
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 16.dp)
+                .imePadding().navigationBarsPadding(),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(if (ask.command != null) "Secret for a command" else "Sign in on ${ask.site}", style = MaterialTheme.typography.titleLarge)
+            Text(when {
+                ask.sudo -> "Run as admin (sudo)?"
+                ask.command != null -> "Secret for a command"
+                else -> "Sign in on ${ask.site}"
+            }, style = MaterialTheme.typography.titleLarge)
             if (ask.reason.isNotBlank()) Text(ask.reason, style = MaterialTheme.typography.bodyMedium)
-            ask.command?.let { CommandText(it) }
+            ask.command?.let { CommandText(it, sudo = ask.sudo, full = ask.sudo) }
+            if (ask.sudo && ask.cwd != null) Text("In ${ask.cwd}", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            SudoWarnings(ask.warnings)
             Text(
-                if (ask.command != null) "Only this phone sees what you type. After your fingerprint, Krewd hands it to this one command, once; it is never shown to the agent, put in the chat or kept."
-                else "Only this phone sees what you type. Krewd types it into the page and submits it; the agent never sees it.",
+                when {
+                    ask.sudo -> "Approving runs exactly this command as root, once. Type this computer's password: it goes only to sudo, never to the agent, the chat or a file. Every admin command asks again."
+                    ask.command != null -> "Only this phone sees what you type. After your fingerprint, Krewd hands it to this one command, once; it is never shown to the agent, put in the chat or kept."
+                    else -> "Only this phone sees what you type. Krewd types it into the page and submits it; the agent never sees it."
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -120,15 +137,25 @@ fun SecretSheet(ask: SecretAsk, viewModel: KrewdViewModel, onDismiss: () -> Unit
                             if (problem == null) onDismiss() else error = problem
                         }
                     },
-                ) { Text(if (sending) "Sending…" else "Send") }
+                ) { Text(if (sending) "Sending…" else if (ask.sudo) "Approve and run" else "Send") }
             }
         }
     }
 }
 
-/** The command a secret goes to, as the agent will run it. */
+/** The command a secret goes to, as the agent will run it; an admin command shows whole in the sheet, with `sudo`. */
 @Composable
-private fun CommandText(command: String) {
-    Text(command, style = MaterialTheme.typography.bodyMedium, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-        color = app.krewd.LocalKrewdColors.current.needs, maxLines = 4, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+private fun CommandText(command: String, sudo: Boolean = false, full: Boolean = false) {
+    Text(if (sudo) "sudo $command" else command, style = MaterialTheme.typography.bodyMedium,
+        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+        color = app.krewd.LocalKrewdColors.current.needs, maxLines = if (full) Int.MAX_VALUE else 4,
+        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+}
+
+/** What to read twice before approving an admin command. Only a warning: the owner decides. */
+@Composable
+private fun SudoWarnings(warnings: List<String>) {
+    warnings.forEach { warning ->
+        Text("⚠ $warning", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
+    }
 }

@@ -127,6 +127,12 @@ export interface SecretAsk {
   error?: string | null
   /** `krewd secret run`: the command the values go to (no page). */
   command?: string | null
+  /** `krewd sudo`: an admin command Krewd runs with sudo once approved; `command` is exactly what runs. */
+  sudo?: boolean
+  /** What to read twice before approving an admin command (never a block). */
+  warnings?: string[]
+  /** The folder an admin command runs in. */
+  cwd?: string | null
 }
 
 /** A question an agent asks the owner (`krewd ask`): a normal answer, kept in the chat. */

@@ -630,6 +630,12 @@ data class SecretAsk(
     val error: String?,
     /** `krewd secret run`: the command the values go to (no page). */
     val command: String? = null,
+    /** `krewd sudo`: an admin command Krewd runs with sudo once approved; [command] is exactly what runs. */
+    val sudo: Boolean = false,
+    /** What the owner should read twice before approving an admin command (never a block). */
+    val warnings: List<String> = emptyList(),
+    /** The folder an admin command runs in. */
+    val cwd: String? = null,
 ) {
     val pending: Boolean get() = status == "pending"
 
@@ -644,6 +650,9 @@ data class SecretAsk(
             status = o.optString("status"),
             error = o.optStringOrNull("error"),
             command = o.optStringOrNull("command"),
+            sudo = o.optBoolean("sudo"),
+            warnings = o.optJSONArray("warnings")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty(),
+            cwd = o.optStringOrNull("cwd"),
         )
     }
 }

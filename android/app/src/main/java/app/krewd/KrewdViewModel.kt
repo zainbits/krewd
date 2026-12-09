@@ -731,7 +731,7 @@ class KrewdViewModel(private val app: Application) {
                 }
                 live[sid]?.let {
                     it.waiting = ask.pending
-                    it.activity = if (!ask.pending) "Continuing" else if (ask.command != null) "Needs you: a secret for a command" else "Needs you: sign in on ${ask.site}"
+                    it.activity = if (!ask.pending) "Continuing" else if (ask.sudo) "Needs you: approve an admin command" else if (ask.command != null) "Needs you: a secret for a command" else "Needs you: sign in on ${ask.site}"
                     pushLive()
                 }
             }
@@ -3199,7 +3199,8 @@ class KrewdViewModel(private val app: Application) {
                 if (!client.secure) throw java.io.IOException("Not on an encrypted connection")
                 val path = "/api/secrets/${ask.id}/fill"
                 val text = JSONObject().put("values", JSONObject(values)).toString()
-                val header = if (ask.command != null) presence(client, "POST", path, text, "Secret for a command", ask.reason.ifBlank { "Krewd hands it to the command once" })
+                val header = if (ask.sudo) presence(client, "POST", path, text, "Run as admin (sudo)", "sudo ${ask.command}".take(200))
+                else if (ask.command != null) presence(client, "POST", path, text, "Secret for a command", ask.reason.ifBlank { "Krewd hands it to the command once" })
                 else presence(client, "POST", path, text, "Sign in on ${ask.site}", ask.reason.ifBlank { "Krewd types it into the page" })
                 val result = SecretAsk.from(JSONObject(withContext(Dispatchers.IO) {
                     client.send("POST", path, text, mapOf("X-Krewd-Presence" to header))

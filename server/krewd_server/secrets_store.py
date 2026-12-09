@@ -9,6 +9,9 @@ expires.
 A request for a command (`krewd secret run`) has no page: after the fingerprint the server holds the values in
 memory until the `krewd` process that asked takes them, once, with the claim only it was given
 (`TAKE_SECONDS`), and runs its command with them. They are never kept for a retry: each run asks again.
+
+An admin command (`krewd sudo`, see `sudo_runs.py`) is a command request whose values never leave the server:
+the server runs the exact command it showed with sudo itself, and the asking process only reads the output.
 """
 
 from __future__ import annotations
@@ -50,6 +53,8 @@ class SecretRequest:
     claim: str = ""  # only the asking `krewd` process knows it; never in json()
     values: dict[str, str] | None = field(default=None, repr=False)  # a filled command request's, until taken
     filled_at: float | None = None
+    sudo: Any = None  # `krewd sudo`: the SudoRun (argv, folder, output); the password goes only to sudo
+    warnings: list[str] = field(default_factory=list)  # what the owner should read twice (never a block)
 
     def take(self) -> dict[str, str] | None:
         """The values, once; then they are gone."""
@@ -70,7 +75,8 @@ class SecretRequest:
             "site": urlsplit(self.url).netloc, "origin": self.origin, "title": self.title, "reason": self.reason,
             "fields": [{"name": f["name"], "label": f["label"], "kind": f["kind"]} for f in self.fields],
             "status": self.status, "expires_at": self.expires, "url": self.result_url, "error": self.error,
-            "command": self.command,
+            "command": self.command, "sudo": self.sudo is not None, "warnings": self.warnings,
+            "cwd": self.sudo.cwd if self.sudo is not None else None,
         }
 
 
@@ -110,7 +116,9 @@ class Secrets:
             if req.values is not None and req.filled_at is not None and req.filled_at + TAKE_SECONDS < now:
                 req.values = None  # the asking process never came for them
             if req.status in TERMINAL and req.created + REQUEST_SECONDS + 600 < now:
-                del self.requests[req.id]
+                run = req.sudo
+                if run is None or run.task is None or (run.done.is_set() and (run.ended or 0) + 600 < now):
+                    del self.requests[req.id]  # an admin command is kept while it runs and 10 min after
         return expired
 
     def pending(self) -> list[SecretRequest]:

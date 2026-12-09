@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import mimetypes
+import os
 import time
 import hmac
 import secrets as tokens
@@ -22,6 +23,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from . import __version__, tls
 from .asks import DEFAULT_SECONDS as ASK_SECONDS, MAX_SECONDS as ASK_MAX_SECONDS, Ask, Asks
 from .secrets_store import SecretRequest, Secrets, origin as url_origin, parse_fields
+from . import sudo_runs
 from .security import Principal, Security, SecurityError
 from . import files as shared_files
 from .attachments import TooLarge
@@ -402,10 +404,20 @@ class SecretAsk(BaseModel):
     command: str | None = Field(default=None, max_length=300)
     session_id: uuid.UUID | None = None
     agent_session: str | None = Field(default=None, max_length=200)
+    # `krewd sudo`: the exact arguments the server itself runs with sudo once the owner approves, and the folder
+    sudo: bool = False
+    argv: list[str] | None = Field(default=None, max_length=sudo_runs.MAX_ARGS)
+    cwd: str | None = Field(default=None, max_length=4000)
 
 
 class SecretTake(BaseModel):
     claim: str = Field(max_length=100)
+
+
+class SudoOutput(BaseModel):
+    claim: str = Field(max_length=100)
+    after: int = Field(default=0, ge=0)
+    wait: float = Field(default=20, ge=0, le=30)
 
 
 class AskNew(BaseModel):
@@ -712,6 +724,25 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
 
     @app.post("/api/secrets", dependencies=auth, status_code=201)
     async def ask_secret(body: SecretAsk) -> dict[str, Any]:
+        if body.sudo:
+            try:
+                argv, shown, folder = sudo_runs.check(body.argv or [], body.cwd)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from None
+            session_id = await asking_chat(body.session_id, body.agent_session)
+            claim = tokens.token_urlsafe(32)
+            user = os.environ.get("USER") or "this machine"
+            req = secrets_.add(SecretRequest(
+                id=uuid.uuid4(), session_id=session_id, tab_id="", url="", title="", reason=body.reason.strip(),
+                fields=[{"name": "password", "kind": "password", "label": f"Password for {user}", "selector": None}],
+                submit="none", command=shown, claim=claim, sudo=sudo_runs.SudoRun(argv=argv, cwd=folder),
+                warnings=sudo_runs.warnings(argv),
+            ))
+            await emit_secret(req)
+            await hub._alert_chat(session_id, "secret", "action", "Admin (sudo) command in {title}",
+                                  (req.reason + "\n" if req.reason else "") + shown
+                                  + ("\n" + " ".join(req.warnings) if req.warnings else ""), ref_id=str(req.id))
+            return {**req.json(), "claim": claim}
         if body.command is not None:
             command = body.command.strip()
             if not command:
@@ -800,6 +831,14 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
         values = body.get("values")
         if not isinstance(values, dict) or not all(isinstance(values.get(f["name"]), str) and values.get(f["name"]) for f in req.fields):
             raise HTTPException(422, "every field needs a value")
+        if req.sudo is not None:
+            # An admin command: the server runs the command it showed; the password goes only to sudo's input.
+            req.status, req.filled_at = "filled", time.time()
+            sudo_runs.start(req.sudo, values["password"])
+            values = body = None  # noqa: F841 - drop the other references to the password
+            req.done.set()
+            await emit_secret(req)
+            return req.json()
         if req.command is not None:
             # No page: the values wait in memory for the asking `krewd` process, which takes them once.
             req.values = {f["name"]: values[f["name"]] for f in req.fields}
@@ -834,12 +873,32 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
         if principal.kind not in ("local", "setup") or krewd_tls(request):
             raise HTTPException(403, "only the krewd command on this machine takes a secret")
         req = secrets_.get(request_id)
-        if req is None or req.command is None or not req.claim or not hmac.compare_digest(body.claim, req.claim):
+        if req is None or req.command is None or req.sudo is not None or not req.claim \
+                or not hmac.compare_digest(body.claim, req.claim):
             raise HTTPException(404, "no such request")
         values = req.take() if req.status == "filled" else None
         if values is None:
             raise HTTPException(409, f"nothing to take: the request is {req.status}" + (" and was taken already" if req.status == "filled" else ""))
         return {"values": values}
+
+    @app.post("/api/secrets/{request_id}/output")
+    async def sudo_output(request_id: uuid.UUID, body: SudoOutput, request: Request,
+                          principal: Principal = Depends(require_token)) -> dict[str, Any]:
+        """An approved admin command's output after byte `after`, waiting up to `wait` s for more or for its end.
+        Only for the `krewd sudo` process on this machine that asked (it holds the claim)."""
+        if principal.kind not in ("local", "setup") or krewd_tls(request):
+            raise HTTPException(403, "only the krewd command on this machine reads an admin command's output")
+        req = secrets_.get(request_id)
+        if req is None or req.sudo is None or not hmac.compare_digest(body.claim, req.claim):
+            raise HTTPException(404, "no such request")
+        run = req.sudo
+        if run.task is None:
+            raise HTTPException(409, f"the command has not run: the request is {req.status}")
+        if run.total <= body.after and not run.done.is_set() and body.wait:
+            deadline = time.time() + body.wait
+            while run.total <= body.after and not run.done.is_set() and time.time() < deadline:
+                await asyncio.sleep(0.2)
+        return run.read(body.after)
 
     # questions to the owner (`krewd ask`): the answer is normal text, back to the agent and kept in the chat
 
