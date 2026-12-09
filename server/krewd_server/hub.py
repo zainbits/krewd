@@ -34,6 +34,7 @@ from .attachments import Attachments, UnknownUpload, prompt_blocks
 from . import storage as store
 from .config import Profile, Settings
 from .logins import LoginError, Logins
+from .plan_usage import PlanUsage
 from .profiles import (PRESETS, Gateways, ProfileError, check_gateway, set_key, slug, valid_url,
                        write_claude_settings, write_profiles)
 from .routines import Invalid
@@ -364,6 +365,8 @@ class Hub(RemindersMixin):
         self.listed_on: dict[str, str] = {}  # agent -> the profile ("" its sign-in account) its options were listed on
         self.profiles_lock = asyncio.Lock()  # one profile change at a time
         self.logins = Logins()
+        # Plan usage (Settings > Plan usage): each agent's own usage command, in a short-lived process of its own.
+        self.plan_usage = PlanUsage(settings.state_dir / "usage", settings.state_dir)
         self.checking: set[str] = set()  # agents whose sign-in status is being checked
         self.voice = Voice(self, settings.voice)  # voice input: the phone listening in a chat (voice.py)
 
@@ -410,6 +413,7 @@ class Hub(RemindersMixin):
             if task:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
+        await self.plan_usage.close()
         for task in list(self.probe_tasks):
             task.cancel()
         await asyncio.gather(*self.probe_tasks, return_exceptions=True)
@@ -638,6 +642,26 @@ class Hub(RemindersMixin):
             })
         return {"agents": agents}
 
+    async def usage(self, refresh: bool = False) -> dict[str, Any]:
+        """Plan usage of every agent (Settings > Plan usage). Only an agent on its sign-in account has plan limits:
+        one on a profile is billed by its gateway and is not asked, nor is one that is not signed in. The agents
+        are asked at the same time; see plan_usage.py for how and how often."""
+
+        async def one(engine: Any) -> dict[str, Any]:
+            entry: dict[str, Any] = {"engine": engine.id, "name": engine.name}
+            profile = self._profile_of(engine)
+            if profile:
+                return {**entry, "state": "profile", "profile": profile.name}
+            if self._signed_in(engine) is False:
+                return {**entry, "state": "signed_out"}
+            env = dict(engine.env)
+            env.setdefault("BH_AGENT_WORKSPACE", str(self.harness_workspace))
+            return {**entry, **await self.plan_usage.get(engine, env, refresh)}
+
+        if self.closing:
+            raise Conflict("Krewd is shutting down")
+        return {"agents": list(await asyncio.gather(*(one(e) for e in self.settings.engines.values())))}
+
     def _agent(self, engine_id: str) -> Any:
         engine = self.settings.engines.get(engine_id)
         if engine is None or not engine.gateway:
@@ -719,6 +743,7 @@ class Hub(RemindersMixin):
         options. A running turn finishes first on the old settings; the process restarts after it."""
         # Probed again: the models differ between gateways and sign-ins. Until then the app shows no stale choices.
         self.listed_on.pop(engine_id, None)
+        self.plan_usage.forget(engine_id)  # another account or profile: its limits are not the old ones
         info = self.engine_info.get(engine_id)
         if info is not None:
             info["config_options"] = []

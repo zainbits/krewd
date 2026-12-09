@@ -212,6 +212,12 @@ export function Settings() {
           <p className="small muted">Sign-ins and profiles are changed in the phone app for now.</p>
         </div>
 
+        <SectionTitle text="Plan usage" />
+        <div className="card">
+          <p className="small muted">How much of each agent's subscription limits is used (5-hour, weekly), for agents on their sign-in account.</p>
+          <Button onClick={() => navigate('/settings/usage')}>Plan usage</Button>
+        </div>
+
         <SectionTitle text="Keyboard" />
         <div className="card keys">
           <div><kbd>Ctrl</kbd> <kbd>K</kbd> Find a chat or a page</div>

@@ -58,6 +58,7 @@ class Engine:
     command: list[str]
     env: dict[str, str] = field(default_factory=dict)
     gateway: str | None = None  # see GATEWAYS
+    usage_command: str | None = None  # the slash command that reports plan usage (plan_usage.py); None: found by itself
 
 
 @dataclass(frozen=True)
@@ -140,6 +141,9 @@ def _default_engines() -> dict[str, Engine]:
     }
 
 
+USAGE_COMMAND = re.compile(r"^/?[A-Za-z0-9][A-Za-z0-9_:.-]{0,63}$")
+
+
 def load_engines(path: Path) -> tuple[dict[str, Engine], str]:
     if not path.is_file():
         engines = _default_engines()
@@ -154,12 +158,16 @@ def load_engines(path: Path) -> tuple[dict[str, Engine], str]:
         gateway = spec.get("gateway")
         if gateway is not None and gateway not in GATEWAYS:
             raise ValueError(f"{path}: engine {engine_id} has gateway {gateway!r}; use one of {', '.join(GATEWAYS)}")
+        usage_command = spec.get("usage_command")
+        if usage_command is not None and (not isinstance(usage_command, str) or not USAGE_COMMAND.match(usage_command)):
+            raise ValueError(f"{path}: engine {engine_id} has usage_command {usage_command!r}; name one slash command, such as \"/usage\"")
         engines[engine_id] = Engine(
             id=engine_id,
             name=spec.get("name", engine_id),
             command=[os.path.expanduser(part) for part in command],
             env={k: str(v) for k, v in spec.get("env", {}).items()},
             gateway=gateway,
+            usage_command=usage_command,
         )
     if not engines:
         raise ValueError(f"{path} defines no engines")

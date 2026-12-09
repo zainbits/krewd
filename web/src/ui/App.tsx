@@ -14,6 +14,7 @@ import { Rail } from './Rail'
 import { RoutineList, RoutinePage } from './Routines'
 import { Settings, useThemeChoice } from './Settings'
 import { ChatsStorage } from './ChatsStorage'
+import { PlanUsage } from './PlanUsage'
 import { useRoute } from './nav'
 import { CrewFace } from './CrewFace'
 import { Button } from './kit'
@@ -94,7 +95,7 @@ export function App() {
         {route.page === 'home' && (route.chat ? <Chat id={route.chat} /> : <NewTask />)}
         {route.page === 'routines' && (route.routine ? <RoutinePage id={route.routine} /> : <div className="center-empty muted">Pick a routine to see its schedule, instructions and runs.</div>)}
         {route.page === 'browser' && <BrowserPage tab={route.tab} />}
-        {route.page === 'settings' && (route.sub === 'chats' ? <ChatsStorage /> : <Settings />)}
+        {route.page === 'settings' && (route.sub === 'chats' ? <ChatsStorage /> : route.sub === 'usage' ? <PlanUsage /> : <Settings />)}
       </main>
       {palette && <Palette onClose={() => setPalette(false)} />}
       <Lightbox />

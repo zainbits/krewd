@@ -9,6 +9,9 @@ command = ["~/.local/bin/claude-agent-acp"]
 # How this engine is pointed at a gateway from profiles.toml ("claude" or "codex"). Without it the engine
 # only runs on its own login.
 gateway = "claude"
+# Settings > Plan usage asks the agent with its own usage command: /usage, else /status, if it offers one.
+# Name another slash command here if the agent reports its plan limits elsewhere.
+# usage_command = "/usage"
 
 [engines.claude.env]
 # browser-harness attaches to the agents' Brave (krewd-browser.service) instead of launching one.

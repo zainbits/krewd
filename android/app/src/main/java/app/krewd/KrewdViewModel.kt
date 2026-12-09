@@ -10,6 +10,8 @@ import android.provider.MediaStore
 import androidx.compose.ui.graphics.asImageBitmap
 import app.krewd.constants.Timing
 import app.krewd.data.pipTabOf
+import app.krewd.data.PlanUsage
+import app.krewd.data.planUsage
 import app.krewd.data.deleteArchived
 import app.krewd.data.FileLoad
 import app.krewd.data.FilePreview
@@ -164,8 +166,12 @@ data class UiState(
     val proposals: List<Proposal> = emptyList(),
     /** Archived chats, loaded when @ or the Krewd tab's Archived link needs them (null: not loaded). */
     val archived: List<SessionInfo>? = null,
-    /** A page inside the Settings tab ([SETTINGS_CHATS]), or null for Settings itself. */
+    /** A page inside the Settings tab ([SETTINGS_CHATS], [SETTINGS_USAGE]), or null for Settings itself. */
     val settingsPage: String? = null,
+    /** Settings > Plan usage: each agent's last answer (null: not asked yet), while asking, and what went wrong. */
+    val planUsage: List<PlanUsage>? = null,
+    val planUsageLoading: Boolean = false,
+    val planUsageError: String? = null,
     val outbox: List<OutgoingMessage> = emptyList(),
     /** Picture-in-picture picked by hand from the Browser screen, per session: stays until closed or the tab closes. */
     val pipTabs: Map<String, String> = emptyMap(),
@@ -253,6 +259,9 @@ const val MAX_SHARE_FILES = 30
 
 /** Settings > Chats & storage (storage, archived chats, deleting old chats). */
 const val SETTINGS_CHATS = "chats"
+
+/** Settings > Plan usage (each agent's subscription limits, from its own usage command). */
+const val SETTINGS_USAGE = "usage"
 
 /** At most this many chats attached with @ to one message. */
 const val MAX_DRAFT_CHATS = 5
@@ -1030,6 +1039,27 @@ class KrewdViewModel(private val app: Application) {
     fun openChatsStorage() = _state.update { it.copy(navTab = NavTab.SETTINGS, settingsPage = SETTINGS_CHATS) }
 
     fun closeSettingsPage() = _state.update { it.copy(settingsPage = null) }
+
+    /** Opens Settings > Plan usage and asks the server for it (the last answer shows meanwhile). */
+    fun openPlanUsage() {
+        _state.update { it.copy(navTab = NavTab.SETTINGS, settingsPage = SETTINGS_USAGE) }
+        loadPlanUsage(refresh = false)
+    }
+
+    /**
+     * Asks every agent for its plan usage. The server keeps answers a minute and checks again at most every 10 s,
+     * so [refresh] (the page's Refresh) is cheap to repeat. One request at a time; the last answer stays on screen.
+     */
+    fun loadPlanUsage(refresh: Boolean) {
+        if (_state.value.planUsageLoading) return
+        _state.update { it.copy(planUsageLoading = true) }
+        request({ it.planUsage(refresh) }) { result, problem ->
+            _state.update {
+                if (result != null) it.copy(planUsage = result, planUsageLoading = false, planUsageError = null)
+                else it.copy(planUsageLoading = false, planUsageError = problem)
+            }
+        }
+    }
 
     // routines
 

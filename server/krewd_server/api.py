@@ -917,6 +917,10 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
         await hub.delete_profile(profile_id)
         return {"ok": True}
 
+    @app.get("/api/usage", dependencies=auth)
+    async def usage(refresh: bool = False) -> dict[str, Any]:
+        return await hub.usage(refresh)
+
     @app.get("/api/agents", dependencies=auth)
     async def agents() -> dict[str, Any]:
         return hub.agents()

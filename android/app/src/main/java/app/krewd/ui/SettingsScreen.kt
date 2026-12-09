@@ -91,9 +91,10 @@ fun SettingsScreen(state: UiState, viewModel: KrewdViewModel, padding: PaddingVa
 
     if (locationSheet) LocationSheet(viewModel) { locationSheet = false }
 
-    if (state.settingsPage == app.krewd.SETTINGS_CHATS) {
-        ChatsStorageScreen(state, viewModel, padding)
-        return
+    // Pages of their own, opened from here: KrewdApp hides the nav bar and the title over them (Back returns here).
+    when (state.settingsPage) {
+        app.krewd.SETTINGS_CHATS -> { ChatsStorageScreen(state, viewModel, padding); return }
+        app.krewd.SETTINGS_USAGE -> { PlanUsageScreen(state, viewModel, padding); return }
     }
 
     val permissions = rememberAlertPermissions()
@@ -177,6 +178,17 @@ fun SettingsScreen(state: UiState, viewModel: KrewdViewModel, padding: PaddingVa
         if (permissions.complete) alerts()
         item { SecurityCard(state, viewModel) }
         item { SignInsCard(state, viewModel) }
+        item {
+            SectionCard {
+                Text("Plan usage", style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "How much of each agent's subscription limits is used (5-hour, weekly), for agents on their sign-in account.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedButton(onClick = { viewModel.openPlanUsage() }, enabled = online, modifier = Modifier.fillMaxWidth()) { Text("Plan usage") }
+            }
+        }
         item { ProfilesCard(state, viewModel) }
         item {
             SectionCard {

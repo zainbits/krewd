@@ -173,7 +173,14 @@ fun KrewdApp(viewModel: KrewdViewModel) {
             Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
                 // The Krewd tab's page starts level with the title (its connection status sits at the top right of
                 // the page, beside the title) and has the Ask Krewd bar above the nav bar.
-                val padding = if (tab == Tab.Tasks) shellContentPadding(titlePill = false, extraBottom = ASK_BAR_HEIGHT + ASK_BAR_GAP) else shellContentPadding()
+                // A page opened from Settings (Chats & storage, Plan usage) is a screen of its own: no nav bar and no
+                // title pill over it (its own header has Back), so its content uses that room.
+                val settingsPage = tab == Tab.Settings && state.settingsPage != null
+                val padding = when {
+                    tab == Tab.Tasks -> shellContentPadding(titlePill = false, extraBottom = ASK_BAR_HEIGHT + ASK_BAR_GAP)
+                    settingsPage -> shellContentPadding(titlePill = false, navBar = false)
+                    else -> shellContentPadding()
+                }
                 // The glass (nav bar, title) shows the tab screens. Not the browser: its page never passes under the
                 // glass and changes with every video frame, so it is drawn outside the recording, which then holds
                 // only the plain background (the same look for the nav bar, at no cost).
@@ -188,7 +195,7 @@ fun KrewdApp(viewModel: KrewdViewModel) {
                 if (tab == Tab.Browser) BrowserScreen(state, viewModel, landscape)
                 // Outside the glass source, so it can be glass over the tasks.
                 if (tab == Tab.Tasks) HomeAskBar(state, viewModel, homeAsk)
-                if (tab != Tab.Browser) TitlePill(
+                if (tab != Tab.Browser && !settingsPage) TitlePill(
                     title = if (tab == Tab.Tasks) "Krewd" else tab.title,
                     wordmark = tab == Tab.Tasks,
                     modifier = Modifier
@@ -199,7 +206,7 @@ fun KrewdApp(viewModel: KrewdViewModel) {
                         )
                         .padding(start = ShellDimensions.TITLE_PILL_START_MARGIN, top = ShellDimensions.TITLE_PILL_TOP_GAP),
                 )
-                if (!(tab == Tab.Browser && landscape)) MeniscusNavBar(
+                if (!(tab == Tab.Browser && landscape) && !settingsPage) MeniscusNavBar(
                     items = navItems,
                     selectedIndex = tabIndex,
                     onSelect = { viewModel.navigate(it) },
@@ -298,7 +305,11 @@ private fun RestartingPill(glass: Boolean, modifier: Modifier = Modifier) {
 
 /** Content scrolls edge to edge behind the title pill and the nav bar, with room to clear both. */
 @Composable
-private fun shellContentPadding(titlePill: Boolean = true, extraBottom: androidx.compose.ui.unit.Dp = 0.dp): PaddingValues {
+private fun shellContentPadding(
+    titlePill: Boolean = true,
+    navBar: Boolean = true,
+    extraBottom: androidx.compose.ui.unit.Dp = 0.dp,
+): PaddingValues {
     val bars = WindowInsets.systemBars.union(WindowInsets.displayCutout).asPaddingValues()
     val dir = LocalLayoutDirection.current
     return PaddingValues(
@@ -306,7 +317,8 @@ private fun shellContentPadding(titlePill: Boolean = true, extraBottom: androidx
         end = bars.calculateEndPadding(dir) + ShellDimensions.CONTENT_HORIZONTAL_PADDING,
         top = bars.calculateTopPadding() + ShellDimensions.TITLE_PILL_TOP_GAP +
             (if (titlePill) ShellDimensions.TITLE_PILL_HEIGHT + ShellDimensions.CONTENT_CLEARANCE else 0.dp),
-        bottom = bars.calculateBottomPadding() + MeniscusNavBarDefaults.BottomGap +
-            MeniscusNavBarDefaults.Height + ShellDimensions.CONTENT_CLEARANCE + extraBottom,
+        bottom = bars.calculateBottomPadding() + extraBottom +
+            if (navBar) MeniscusNavBarDefaults.BottomGap + MeniscusNavBarDefaults.Height + ShellDimensions.CONTENT_CLEARANCE
+            else ShellDimensions.CONTENT_CLEARANCE,
     )
 }

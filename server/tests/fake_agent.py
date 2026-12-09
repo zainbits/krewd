@@ -82,6 +82,11 @@ async def run_prompt(request_id: int, sid: str, text: str, params: dict) -> None
         update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "e1", "content": {"type": "text", "text": value}})
         send({"jsonrpc": "2.0", "id": request_id, "result": {"stopReason": "end_turn"}})
         return
+    if text in ("/usage", "/status") and text[1:] in COMMANDS:  # plan usage (plan_usage.py), in two chunks
+        for part in (f"## Usage from {text}\n\n", "**5-hour limit** — **4%**"):
+            update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "u1", "content": {"type": "text", "text": part}})
+        send({"jsonrpc": "2.0", "id": request_id, "result": {"stopReason": "end_turn"}})
+        return
     if text == "/compact":
         update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "c1",
                      "content": {"type": "text", "text": "Compacted."}})
@@ -243,6 +248,9 @@ async def main() -> None:
             send({"jsonrpc": "2.0", "id": rid, "result": {"configOptions": config_options(sid)}})
         elif method == "session/delete":
             deleted.add(params["sessionId"])
+            if os.environ.get("FAKE_DELETE_LOG"):  # tests see which sessions were deleted
+                with open(os.environ["FAKE_DELETE_LOG"], "a") as log:
+                    log.write(params["sessionId"] + "\n")
             send({"jsonrpc": "2.0", "id": rid, "result": {}})
         elif method in ("session/resume", "session/load"):
             send({"jsonrpc": "2.0", "id": rid, "result": {}})
