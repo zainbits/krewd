@@ -139,12 +139,14 @@ fun TasksScreen(
     var reviewing by rememberSaveable { mutableStateOf<String?>(null) }
     val running = sessions.filter { it.status == "running" || it.status == "waiting" }
         .filter { s -> pending.none { it.sessionId == s.id } }
-    // In each section unread chats come first, then the newest (the list is newest first; the sort keeps that order).
-    val rest = sessions.filter { s -> s !in running && pending.none { it.sessionId == s.id } }.sortedByDescending { it.unread }
-    val pinned = rest.filter { it.pinned }
+    // Unread chats (pinned ones too) have their own section on top, above Pinned; the rest are newest first.
+    val rest = sessions.filter { s -> s !in running && pending.none { it.sessionId == s.id } }
+    val unread = rest.filter { it.unread }
+    val read = rest.filter { !it.unread }
+    val pinned = read.filter { it.pinned }
     val today = LocalDate.now()
-    val todays = rest.filter { !it.pinned && localDate(it.updatedAt) == today }
-    val earlier = rest.filter { !it.pinned && localDate(it.updatedAt) != today }
+    val todays = read.filter { !it.pinned && localDate(it.updatedAt) == today }
+    val earlier = read.filter { !it.pinned && localDate(it.updatedAt) != today }
     val upcoming = state.routines.filter { it.enabled && it.nextLiveAt != null }.sortedBy { it.nextLiveAt }.take(4)
     val members = crewMembers(state)
     // Needs you cards with a live countdown (a tick every 30 s); what is due soon comes first.
@@ -361,7 +363,7 @@ fun TasksScreen(
                     )
                 }
             }
-            listOf("Pinned" to pinned, "Today" to todays).forEach { (title, list) ->
+            listOf("Unread" to unread, "Pinned" to pinned, "Today" to todays).forEach { (title, list) ->
                 if (list.isNotEmpty()) {
                     item(key = "title-$title") { SectionTitle(title, null) }
                     items(list, key = { "row-" + it.id }) { TaskRowItem(it, state, viewModel) }
@@ -815,7 +817,7 @@ fun BoxScope.HomeAskBar(state: UiState, viewModel: KrewdViewModel, home: HomeAsk
     }
 }
 
-/** A finished or idle task, with swipe left for Pin and Delete. */
+/** A finished or idle task, with swipe left for Pin and Delete and swipe right for Mark read (or unread). */
 @Composable
 private fun TaskRowItem(session: SessionInfo, state: UiState, viewModel: KrewdViewModel) {
     Box(Modifier.padding(vertical = 2.dp)) {
@@ -832,6 +834,7 @@ private fun TaskRowItem(session: SessionInfo, state: UiState, viewModel: KrewdVi
 /**
  * Swipe left for Pin and Delete on idle rows; on working cards the second drop is Stop instead (no confirm, the
  * chat stays). A working task pinned now stays in Working while it runs and shows under Pinned once it stops.
+ * Idle rows also swipe right for one drop: Mark read on an unread chat (it moves out of Unread), else Mark unread.
  */
 @Composable
 private fun SwipeToPinOrDelete(session: SessionInfo, viewModel: KrewdViewModel, corner: Dp = ShellDimensions.CARD_CORNER, content: @Composable () -> Unit) {
@@ -848,6 +851,16 @@ private fun SwipeToPinOrDelete(session: SessionInfo, viewModel: KrewdViewModel, 
         deleteIcon = if (working) R.drawable.ic_stop_24 else R.drawable.ic_delete_24,
         deleteLabel = if (working) "Stop" else "Delete",
         cardCorner = corner,
+        startActions = if (working) emptyList() else listOf(
+            SwipeAction(
+                if (session.unread) "Mark read" else "Mark unread",
+                if (session.unread) R.drawable.ic_mark_read_24 else R.drawable.ic_mark_unread_24,
+                MaterialTheme.colorScheme.primary,
+            ) { closeReveal ->
+                closeReveal()
+                if (session.unread) viewModel.markRead(session.id) else viewModel.markUnread(session.id)
+            },
+        ),
         content = content,
     )
     if (confirm) {

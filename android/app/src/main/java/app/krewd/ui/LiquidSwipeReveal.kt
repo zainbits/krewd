@@ -108,7 +108,7 @@ internal class SwipeAction(
     val onClick: (close: () -> Unit) -> Unit,
 )
 
-/** Task rows: Delete (or Stop) at the right edge, then Pin. See [LiquidSwipeActions]. */
+/** Task rows: Delete (or Stop) at the right edge, then Pin; [startActions] come out of the left end on a swipe right. See [LiquidSwipeActions]. */
 @Composable
 internal fun LiquidSwipeReveal(
     pinned: Boolean,
@@ -119,6 +119,7 @@ internal fun LiquidSwipeReveal(
     deleteLabel: String = "Delete",
     cardColor: Color = MaterialTheme.colorScheme.surfaceContainer,
     cardCorner: Dp = ShellDimensions.CARD_CORNER,
+    startActions: List<SwipeAction> = emptyList(),
     content: @Composable () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -127,6 +128,7 @@ internal fun LiquidSwipeReveal(
             SwipeAction(deleteLabel, deleteIcon, colors.error, onDelete),
             SwipeAction(if (pinned) "Unpin" else "Pin", pinIcon, colors.primary, onPin),
         ),
+        startActions = startActions,
         cardColor = cardColor,
         cardCorner = cardCorner,
     ) { _, _ -> content() }
@@ -143,7 +145,10 @@ internal fun LiquidSwipeReveal(
  * Releasing past half the reveal keeps them out; a long fling never runs an action. TalkBack gets every action as
  * a custom action on the row.
  *
+ * The same drops come out of the card's left end on a swipe right when there are [startActions] (mirrored).
+ *
  * @param actions right to left.
+ * @param startActions left to right, shown by sliding the row right; none: the row only slides left.
  * @param cardCorner the card's largest right-hand corner, so the shape behind it never shows past its edge.
  * @param showLabels each tile's label under its icon (rows tall enough for it).
  * @param shut slides the row back when it turns true (another row opened).
@@ -154,6 +159,7 @@ internal fun LiquidSwipeReveal(
 @Composable
 internal fun LiquidSwipeActions(
     actions: List<SwipeAction>,
+    startActions: List<SwipeAction> = emptyList(),
     cardColor: Color = MaterialTheme.colorScheme.surfaceContainer,
     cardCorner: Dp = ShellDimensions.CARD_CORNER,
     showLabels: Boolean = false,
@@ -171,8 +177,11 @@ internal fun LiquidSwipeActions(
     var offset by remember { mutableFloatStateOf(0f) }
     val settling = remember { arrayOfNulls<Job>(1) }
     val drops = remember(actions.size) { SwipeDrops(actions.size) }
+    // The left end's drops, mirrored: their slide is the card's offset to the right.
+    val startDrops = remember(startActions.size) { SwipeDrops(startActions.size) }
     val frame = remember { mutableLongStateOf(0L) }
     var revealPx by remember { mutableFloatStateOf(0f) }
+    var startRevealPx by remember { mutableFloatStateOf(0f) }
     val scope = rememberCoroutineScope()
     val settle = spring<Float>(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow)
     val shutSpring = spring<Float>(dampingRatio = 0.85f, stiffness = 700f)
@@ -181,9 +190,13 @@ internal fun LiquidSwipeActions(
         settling[0] = scope.launch { animate(offset, target, velocity, spec) { value, _ -> offset = value } }
     }
     val close: () -> Unit = { settleTo(0f, shutSpring) }
-    val isOpen by remember(revealPx) { derivedStateOf { revealPx > 0f && offset < -revealPx / 2f } }
+    val endOpen by remember(revealPx) { derivedStateOf { revealPx > 0f && offset < -revealPx / 2f } }
+    val startOpen by remember(startRevealPx) { derivedStateOf { startRevealPx > 0f && offset > startRevealPx / 2f } }
+    val isOpen = endOpen || startOpen
     // At rest the row is only its card: no tiles and no shape behind it, so a still list draws nothing extra.
     val active by remember { derivedStateOf { offset != 0f } }
+    val endActive by remember { derivedStateOf { offset < 0f } }
+    val startActive by remember { derivedStateOf { offset > 0f } }
     val group = rememberGlassGroup()
     val style = remember(cardColor) { GlassStyle(solidColor = cardColor) }
 
@@ -210,7 +223,7 @@ internal fun LiquidSwipeActions(
     LaunchedEffect(drops) {
         var last = -1L
         while (true) {
-            if (offset == 0f && drops.isAtRest) {
+            if (offset == 0f && drops.isAtRest && startDrops.isAtRest) {
                 snapshotFlow { offset }.first { it != 0f }
                 last = -1L
             }
@@ -218,7 +231,10 @@ internal fun LiquidSwipeActions(
             withFrameNanos { now ->
                 val dt = if (last < 0L || scale == 0f) 0f else ((now - last) / 1e9f / scale).coerceAtMost(0.05f)
                 last = now
-                val pops = if (scale == 0f) drops.snap(-offset) else drops.step(dt, -offset)
+                val left = (-offset).coerceAtLeast(0f)
+                val right = offset.coerceAtLeast(0f)
+                val pops = if (scale == 0f) drops.snap(left) + startDrops.snap(right)
+                else drops.step(dt, left) + startDrops.step(dt, right)
                 if (pops > 0) view.performHapticFeedback(HapticFeedbackConstants.SEGMENT_TICK)
                 frame.longValue = now
             }
@@ -231,7 +247,7 @@ internal fun LiquidSwipeActions(
             .height(IntrinsicSize.Min)
             .onSizeChanged { size ->
                 with(density) {
-                    drops.configure(
+                    for (d in listOf(drops, startDrops)) d.configure(
                         width = size.width.toFloat(),
                         tile = min(TILE_MAX_WIDTH.toPx(), size.height.toFloat()),
                         gap = TILE_GAP.toPx(),
@@ -242,15 +258,25 @@ internal fun LiquidSwipeActions(
                     )
                 }
                 revealPx = drops.reveal
+                startRevealPx = startDrops.reveal
             }
             .glassGroup(backdrop = null, group = group, style = style, mode = GlassMode.Solid, merge = TILE_MERGE),
     ) {
-        if (active) {
+        if (endActive) {
             actions.forEachIndexed { i, action ->
                 SwipeTile(
                     index = i, drops = drops, frame = frame, group = group, stretchy = stretchy, corner = cardCorner,
-                    icon = action.icon, label = action.label, showLabel = showLabels, tint = action.tint, enabled = isOpen,
+                    icon = action.icon, label = action.label, showLabel = showLabels, tint = action.tint, enabled = endOpen,
                     onClick = { action.onClick(close) },
+                )
+            }
+        }
+        if (startActive) {
+            startActions.forEachIndexed { i, action ->
+                SwipeTile(
+                    index = i, drops = startDrops, frame = frame, group = group, stretchy = stretchy, corner = cardCorner,
+                    icon = action.icon, label = action.label, showLabel = showLabels, tint = action.tint, enabled = startOpen,
+                    onClick = { action.onClick(close) }, mirrored = true,
                 )
             }
         }
@@ -258,7 +284,7 @@ internal fun LiquidSwipeActions(
             Modifier
                 .offset { IntOffset(offset.roundToInt(), 0) }
                 .semantics {
-                    customActions = actions.reversed().map { action ->
+                    customActions = (startActions + actions.reversed()).map { action ->
                         CustomAccessibilityAction(action.label) { action.onClick(close); true }
                     }
                 }
@@ -266,18 +292,33 @@ internal fun LiquidSwipeActions(
                     orientation = Orientation.Horizontal,
                     state = rememberDraggableState { delta ->
                         // Past the full reveal the card pulls like a rubber band: heavier the further it goes.
-                        val limit = drops.maxSlide
-                        val over = (-offset - revealPx).coerceAtLeast(0f)
-                        val room = (limit - revealPx).coerceAtLeast(1f)
-                        val give = if (delta < 0f && over > 0f) OVERDRAG_RESISTANCE * (1f - over / room).coerceIn(0f, 1f) else 1f
-                        offset = (offset + delta * give).coerceIn(-limit, 0f)
+                        val limit = if (actions.isEmpty()) 0f else drops.maxSlide
+                        val startLimit = if (startActions.isEmpty()) 0f else startDrops.maxSlide
+                        val give = if (offset > 0f || (offset == 0f && delta > 0f)) {
+                            val over = (offset - startRevealPx).coerceAtLeast(0f)
+                            val room = (startLimit - startRevealPx).coerceAtLeast(1f)
+                            if (delta > 0f && over > 0f) OVERDRAG_RESISTANCE * (1f - over / room).coerceIn(0f, 1f) else 1f
+                        } else {
+                            val over = (-offset - revealPx).coerceAtLeast(0f)
+                            val room = (limit - revealPx).coerceAtLeast(1f)
+                            if (delta < 0f && over > 0f) OVERDRAG_RESISTANCE * (1f - over / room).coerceIn(0f, 1f) else 1f
+                        }
+                        offset = (offset + delta * give).coerceIn(-limit, startLimit)
                     },
                     onDragStarted = { settling[0]?.cancel() },
                     onDragStopped = { velocity ->
-                        val open = velocity < -FLING_VELOCITY || (offset < -revealPx / 2f && velocity < FLING_VELOCITY)
-                        // Kept open: any drop still held by the card pops now and springs to its spot.
-                        if (open && drops.popAll() > 0) view.performHapticFeedback(HapticFeedbackConstants.SEGMENT_TICK)
-                        settleTo(if (open) -revealPx else 0f, if (open) settle else shutSpring, velocity)
+                        if (offset > 0f) {
+                            // Slid right: the left end's drops, mirrored.
+                            val open = velocity > FLING_VELOCITY || (offset > startRevealPx / 2f && velocity > -FLING_VELOCITY)
+                            if (open && startDrops.popAll() > 0) view.performHapticFeedback(HapticFeedbackConstants.SEGMENT_TICK)
+                            settleTo(if (open) startRevealPx else 0f, if (open) settle else shutSpring, velocity)
+                        } else {
+                            val open = actions.isNotEmpty() &&
+                                (velocity < -FLING_VELOCITY || (offset < -revealPx / 2f && velocity < FLING_VELOCITY))
+                            // Kept open: any drop still held by the card pops now and springs to its spot.
+                            if (open && drops.popAll() > 0) view.performHapticFeedback(HapticFeedbackConstants.SEGMENT_TICK)
+                            settleTo(if (open) -revealPx else 0f, if (open) settle else shutSpring, velocity)
+                        }
                     },
                 )
                 // Last in the chain, so switching it on and off never disturbs the drag above.
@@ -301,6 +342,7 @@ private fun BoxScope.SwipeTile(
     tint: Color,
     enabled: Boolean,
     onClick: () -> Unit,
+    mirrored: Boolean = false,
 ) {
     val pull = rememberGlassPullState(TILE_PULL)
     // The card's own corner, so a drop hidden in its end never pokes out at a corner.
@@ -318,7 +360,9 @@ private fun BoxScope.SwipeTile(
                 val h = (rowH - squash * 0.6f).roundToInt().coerceIn(0, rowH)
                 val placeable = measurable.measure(Constraints.fixed(w, h))
                 layout(rowW, rowH) {
-                    placeable.place((drops.center(index) - w / 2f).roundToInt(), (rowH - h) / 2)
+                    // Mirrored drops come out of the card's left end: the same springs, measured from the left edge.
+                    val center = if (mirrored) rowW - drops.center(index) else drops.center(index)
+                    placeable.place((center - w / 2f).roundToInt(), (rowH - h) / 2)
                 }
             }
             .glassPart(group, GlassShape.rounded(corner), if (stretchy) pull else null)

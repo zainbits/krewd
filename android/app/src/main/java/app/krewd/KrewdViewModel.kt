@@ -813,6 +813,18 @@ class KrewdViewModel(private val app: Application) {
         }
     }
 
+    /** From Home's swipe right: the chat counts as seen up to its newest reply, without opening it. */
+    fun markRead(id: String) = act { client ->
+        _state.update { st -> st.copy(sessions = st.sessions.map { if (it.id == id) it.copy(unread = false) else it }) }
+        try {
+            val session = client.markRead(id, null)
+            _state.update { it.copy(sessions = upsert(it.sessions, session)) }
+        } catch (e: Exception) {
+            _state.update { st -> st.copy(sessions = st.sessions.map { if (it.id == id) it.copy(unread = true) else it }) }
+            throw e
+        }
+    }
+
     /** From a chat's menu: its newest reply shows as unread on Home again. */
     fun markUnread(id: String) = act { client ->
         readSent.remove(id)
