@@ -21,6 +21,8 @@ import android.text.style.ForegroundColorSpan
 import android.text.style.ReplacementSpan
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import androidx.compose.runtime.Composable
@@ -30,6 +32,8 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.viewinterop.AndroidView
+import app.krewd.data.ImageRef
+import app.krewd.data.PendingFile
 import app.krewd.data.Refs
 
 /** How one ref in the composer's text looks: a chat (its agent's face and title), a file, or a picture. */
@@ -58,6 +62,9 @@ class RefEditText(context: Context) : EditText(context) {
     var colors = RefColors(0x33000000, 0xFF000000.toInt(), 0x99000000.toInt(), 0xFFFFDAD6.toInt(), 0xFF410002.toInt())
     /** The text (refs written out) and the caret in it, after each change the owner makes. */
     var onChange: (String, Int, Int) -> Unit = { _, _, _ -> }
+    /** A picture in the text was tapped: its key. */
+    var onOpenPicture: (String) -> Unit = {}
+    private var tapped: RefChip? = null
     private var applying = false
     private val density = resources.displayMetrics.density
     /** False while EditText's own constructor runs: it calls [onSelectionChanged] before these fields are set. */
@@ -93,6 +100,38 @@ class RefEditText(context: Context) : EditText(context) {
             }
         })
         ready = true
+    }
+
+    /**
+     * A tap on a picture opens it (as the tiles above the text did); anything else, a drag or a long press on it
+     * included, is the text field's own (the caret, selecting).
+     */
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> tapped = pictureAt(event.x, event.y)
+            MotionEvent.ACTION_MOVE -> if (tapped != null && pictureAt(event.x, event.y) !== tapped) tapped = null
+            MotionEvent.ACTION_CANCEL -> tapped = null
+            MotionEvent.ACTION_UP -> {
+                val chip = tapped
+                tapped = null
+                if (chip != null && event.eventTime - event.downTime < ViewConfiguration.getLongPressTimeout() && pictureAt(event.x, event.y) === chip) {
+                    val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+                    super.onTouchEvent(cancel)
+                    cancel.recycle()
+                    onOpenPicture(chip.key)
+                    return true
+                }
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+
+    private fun pictureAt(x: Float, y: Float): RefChip? {
+        val s = text as? Spanned ?: return null
+        val lx = x - totalPaddingLeft + scrollX
+        val ly = y - totalPaddingTop + scrollY
+        return s.getSpans(0, s.length, RefChip::class.java).firstOrNull { it.picture?.contains(lx, ly) == true }
     }
 
     /** The text with every chip written out as its ref. */
@@ -208,6 +247,9 @@ class RefEditText(context: Context) : EditText(context) {
     /** One ref drawn over its object character: a pill (chat, file) or a picture. */
     inner class RefChip(val token: String, val kind: String, val key: String) : ReplacementSpan() {
         private val look = looks(kind, key)
+        /** Where a picture was last drawn, in the text's layout (for taps); null for a pill. */
+        var picture: RectF? = null
+            private set
         private val label = TextPaint(Paint.ANTI_ALIAS_FLAG)
         private fun dp(v: Float) = v * density
 
@@ -265,6 +307,7 @@ class RefEditText(context: Context) : EditText(context) {
                 is RefLook.Picture -> {
                     val (w, h) = pictureSize()
                     val rect = RectF(left, y + font.descent - h, left + w, y + font.descent)
+                    picture = rect
                     val radius = dp(10f)
                     val bmp = look.bitmap
                     val fill = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -351,7 +394,16 @@ fun RefField(
     minLines: Int = 1,
     /** Focus and the keyboard as soon as it is shown (the new-task sheet). */
     autoFocus: Boolean = false,
+    /** The draft's files: a tapped picture opens in the viewer with the others, in the order the text places them. */
+    files: List<PendingFile> = emptyList(),
 ) {
+    val viewer = LocalImageViewer.current
+    val openPicture: (String) -> Unit = { key ->
+        val shown = Refs.draftRefs(value.text).filter { it.kind == "file" }.map { it.key }.distinct()
+            .mapNotNull { k -> files.firstOrNull { "L${it.localId}" == k && it.isImage && it.uri != null } }
+        val at = shown.indexOfFirst { "L${it.localId}" == key }
+        if (at >= 0) viewer?.open?.invoke(shown.map { ImageRef.Local(it.uri!!, it.name, it.mime) }, at)
+    }
     AndroidView(
         factory = { context ->
             RefEditText(context).apply {
@@ -368,6 +420,7 @@ fun RefField(
         modifier = modifier,
         update = { e ->
             e.onChange = { text, a, b -> onValueChange(TextFieldValue(text, TextRange(a, b))) }
+            e.onOpenPicture = openPicture
             e.colors = colors
             val looksChanged = e.tag != looksKey
             e.looks = looks

@@ -298,6 +298,7 @@ fun NewTaskSheet(
                     ),
                     commandRanges = ranges,
                     maxHeightDp = 260,
+                    files = files,
                     textSizeSp = 22f,
                     lineHeightSp = 30f,
                     medium = true,

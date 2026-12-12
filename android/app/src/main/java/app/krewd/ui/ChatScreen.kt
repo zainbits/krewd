@@ -921,6 +921,7 @@ private fun Composer(
                 ),
                 commandRanges = ranges,
                 maxHeightDp = 200,
+                files = files,
                 modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 8.dp),
             )
             Row(verticalAlignment = Alignment.CenterVertically) {

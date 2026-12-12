@@ -167,7 +167,8 @@ fun PlacedText(
                 while (true) {
                     val event = awaitPointerEvent(PointerEventPass.Initial)
                     val change = event.changes.firstOrNull { it.id == down.id } ?: return@awaitEachGesture
-                    if ((change.position - down.position).getDistance() > viewConfiguration.touchSlop) return@awaitEachGesture
+                    // Like a button: the finger may wander, as long as it stays on the picture or chip.
+                    if (rects[hit]?.inflate(viewConfiguration.touchSlop)?.contains(change.position) != true) return@awaitEachGesture
                     if (change.uptimeMillis - down.uptimeMillis > viewConfiguration.longPressTimeoutMillis) return@awaitEachGesture
                     if (!change.pressed) {
                         change.consume()
