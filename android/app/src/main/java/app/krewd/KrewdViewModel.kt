@@ -1,5 +1,8 @@
 package app.krewd
 
+import app.krewd.data.ConnLog
+import app.krewd.data.LiveSocket
+import app.krewd.data.StateCache
 import app.krewd.ui.whenText
 import app.krewd.ui.chatLinkId
 import android.app.Application
@@ -102,9 +105,15 @@ import androidx.compose.ui.graphics.toArgb
 
 sealed interface Connection {
     data object NotSetUp : Connection
+    /** The first connection since the app started (kept lists may already show). */
     data object Connecting : Connection
     /** [route]: which address answered ("Home", "Tailscale", a host); [secure]: checked HTTPS. */
     data class Online(val route: String, val version: String, val secure: Boolean = false) : Connection
+    /** Was online and is trying again; under [Timing.OFFLINE_AFTER_MS] so far. Chats stay usable, sends wait. */
+    data class Reconnecting(val reason: String? = null) : Connection
+    /** The phone itself has no network. */
+    data object NoNetwork : Connection
+    /** Not connected for [Timing.OFFLINE_AFTER_MS] or more, or refused (token, certificate): [reason] says why. */
     data class Offline(val reason: String) : Connection
 }
 
@@ -342,10 +351,18 @@ class KrewdViewModel(private val app: Application) {
             field = value
             front.value = value
             if (value != was) streamVisibility(value)
-            // Back in front: the long poll may have died while the app was away, so check it now.
+            if (value != was) {
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (value) connLog.add("front", "away_s" to (if (leftAt > 0) (now - leftAt) / 1000 else null),
+                    "connection" to _state.value.connection.javaClass.simpleName, "service" to keepLiveFlow.value)
+                else { leftAt = now; connLog.add("back", "service" to keepLiveFlow.value) }
+            }
+            // Back in front: a failure from while the app was away does not count; check the connection now.
+            if (value && !was) freshStart()
             if (value && !was) kick(Kick.Resume)
             if (value && !was) markSeen()  // the open chat is on screen again
         }
+    private var leftAt = 0L
 
     /**
      * The live view stops while the app is in the background and starts fresh when it comes back: the old
@@ -376,6 +393,8 @@ class KrewdViewModel(private val app: Application) {
     }
 
     fun saveSettings(settings: ConnectionSettings) {
+        // Another server (a new token): nothing kept from the old one shows.
+        if (settings.token != prefs.load().token) cache.clear()
         prefs.save(settings)
         _state.update { it.copy(settings = prefs.load()) }
         connect()
@@ -468,7 +487,14 @@ class KrewdViewModel(private val app: Application) {
         wake.trySend(Unit)
         if (reason == Kick.Resume) homeWake.trySend(Unit)
         // Closing a TLS socket may write to the network: never on the main thread.
-        api?.let { client -> scope.launch(Dispatchers.IO) { client.abortPoll() } }
+        scope.launch(Dispatchers.IO) {
+            when (reason) {
+                // The live connection is kept if it was heard from just now; otherwise it must answer at once.
+                Kick.Resume -> checkLive()
+                Kick.Network, Kick.Home -> closeLive(if (reason == Kick.Network) "network changed" else "home route found")
+            }
+            api?.abortPoll()
+        }
     }
 
     private var networkKick: Job? = null
@@ -526,93 +552,251 @@ class KrewdViewModel(private val app: Application) {
 
     private var sawDown = false
 
+    // The live connection (see /api/live in docs/api.md)
+
+    /** The connection service runs (Krewd is in Recents): the live connection stays while the app is away. */
+    private val keepLiveFlow = MutableStateFlow(false)
+    /** The live connection is wanted: the app is on screen, or the connection service keeps it. */
+    private val wantLive = kotlinx.coroutines.flow.combine(front, keepLiveFlow) { f, k -> f || k }
+    @Volatile private var liveSocket: LiveSocket? = null
+    /** Why the live connection was closed on purpose (null: it was not). */
+    @Volatile private var liveCloseReason: String? = null
+    private val lastHeard = java.util.concurrent.atomic.AtomicLong(0)
+    /** The newest event seen, where a new live connection continues from. */
+    @Volatile private var lastSeq = 0L
+    /** When the connection was lost (0: it is not), for Reconnecting vs Offline. */
+    @Volatile private var downSince = 0L
+    /** The last failure was a refusal (the token or the certificate): Offline at once, and not cleared on return. */
+    @Volatile private var refused = false
+    /** When the lists were last loaded, to load them again (instead of replaying events) after a long time away. */
+    @Volatile private var loadedAt = 0L
+    /** False for a server without /api/live: the long poll it knows. */
+    @Volatile private var useLive = true
+    private var offlineFlip: Job? = null
+    val connLog = ConnLog(app)
+    private val cache = StateCache(app)
+
+    /** From [LiveService]: whether the live connection may stay while the app is away. */
+    fun keepLive(on: Boolean, why: String) {
+        if (keepLiveFlow.value == on) return
+        keepLiveFlow.value = on
+        connLog.add(if (on) "service-on" else "service-off", "why" to why)
+        if (!on && !inForeground) scope.launch(Dispatchers.IO) { closeLive("resting ($why)") }
+    }
+
+    /** Ends the live connection on purpose; the loop then connects again at once (or rests, when it is not wanted). */
+    private fun closeLive(why: String) {
+        val socket = liveSocket ?: return
+        liveCloseReason = why
+        connLog.add("close", "why" to why)
+        socket.close()
+    }
+
+    /**
+     * Back in front: a live connection heard from in the last [Timing.RESUME_FRESH_MS] is kept; otherwise it is sent a
+     * ping and must answer within [Timing.RESUME_CHECK_MS], or it is replaced at once. Call off the main thread.
+     */
+    private suspend fun checkLive() {
+        val socket = liveSocket ?: return
+        val heard = lastHeard.get()
+        if (android.os.SystemClock.elapsedRealtime() - heard < Timing.RESUME_FRESH_MS) return
+        try {
+            socket.send(ping())
+        } catch (e: Exception) {
+            connLog.add("resume-check", "ok" to false, "error" to e.toString())
+            closeLive("resume check failed to send")
+            return
+        }
+        val answered = withTimeoutOrNull(Timing.RESUME_CHECK_MS) {
+            while (lastHeard.get() == heard) delay(50)
+            true
+        } == true
+        connLog.add("resume-check", "ok" to answered)
+        if (!answered && liveSocket === socket) closeLive("no answer on return")
+    }
+
+    private fun ping() = JSONObject().put("type", "ping").put("id", System.currentTimeMillis()).toString()
+
+    /** Back in front while not connected: the failures from while the app was away do not count toward Offline. */
+    private fun freshStart() {
+        val c = _state.value.connection
+        if (refused || (c !is Connection.Offline && c !is Connection.Reconnecting && c !is Connection.NoNetwork)) return
+        downSince = android.os.SystemClock.elapsedRealtime()
+        _state.update { it.copy(connection = if (network.hasNetwork) Connection.Reconnecting() else Connection.NoNetwork) }
+    }
+
+    /** Connected (again): the state says so, the clock of [downSince] stops, and the connection log goes to the server. */
+    private fun markOnline(client: KrewdApi, version: String, why: String) {
+        offlineFlip?.cancel()
+        refused = false
+        val now = android.os.SystemClock.elapsedRealtime()
+        val downFor = if (downSince > 0) now - downSince else 0L
+        downSince = 0L
+        val wasRestarting = _state.value.restarting && sawDown
+        val before = _state.value.connection
+        _state.update {
+            it.copy(
+                connection = Connection.Online(client.label, version.ifBlank { (it.connection as? Connection.Online)?.version.orEmpty() }, client.secure),
+                restarting = if (wasRestarting) false else it.restarting,
+                message = if (wasRestarting) "Krewd is back" else it.message,
+            )
+        }
+        if (wasRestarting) sawDown = false
+        if (before !is Connection.Online || downFor > 0) {
+            connLog.add("online", "why" to why, "route" to client.label, "down_ms" to downFor, "live" to useLive, "front" to inForeground)
+        }
+        scope.launch(Dispatchers.IO) {
+            runCatching { connLog.send { client.clientLog(it) } }
+                .onFailure { android.util.Log.i("Krewd", "connection log not sent yet: $it") }
+        }
+    }
+
+    /**
+     * Not connected: Reconnecting (Connecting before the first connection) while it retries, No network when the phone
+     * has none, Offline with [reason] after [Timing.OFFLINE_AFTER_MS] of failing or at once when [refusal].
+     */
+    private fun markDown(reason: String, refusal: Boolean) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (downSince == 0L) downSince = now
+        refused = refusal
+        val connection = when {
+            refusal -> Connection.Offline(reason)
+            !network.hasNetwork -> Connection.NoNetwork
+            now - downSince >= Timing.OFFLINE_AFTER_MS -> Connection.Offline(reason)
+            loadedAt > 0 -> Connection.Reconnecting(reason)
+            else -> Connection.Connecting
+        }
+        _state.update { it.copy(connection = connection) }
+        connLog.add("down", "reason" to reason, "down_ms" to now - downSince, "network" to network.hasNetwork, "front" to inForeground)
+        offlineFlip?.cancel()
+        val left = Timing.OFFLINE_AFTER_MS - (now - downSince)
+        if (!refusal && left > 0) offlineFlip = scope.launch {
+            delay(left + 50)
+            if (downSince > 0 && _state.value.connection.let { it is Connection.Reconnecting || it is Connection.Connecting }) {
+                _state.update { it.copy(connection = Connection.Offline(reason)) }
+            }
+        }
+    }
+
+    /** The lists Krewd kept from last time, shown at once while the first connection is made (once per process). */
+    private fun restoreCache() {
+        if (_state.value.sessions.isNotEmpty()) return
+        val kept = cache.readState() ?: return
+        val client = KrewdApi("https://kept.invalid", creds, "")
+        val snap = runCatching { client.parseSnapshot(kept) }.getOrNull() ?: return
+        _state.update {
+            it.copy(
+                engines = snap.state.engines, sessions = snap.sessions, routines = snap.routines,
+                reminders = snap.reminders, needs = snap.needs,
+            )
+        }
+        rawSessions.clear()
+        kept.optJSONArray("sessions").objects().forEach { o -> o.optString("id").takeIf { it.isNotEmpty() }?.let { rawSessions[it] = o } }
+        connLog.add("restored", "sessions" to snap.sessions.size)
+        _state.value.openSessionId?.let { id -> scope.launch(Dispatchers.IO) { showKeptChat(id) } }
+    }
+
+    /** The sessions as the server sent them (snapshot, then `session` events), for the copy kept on the phone. */
+    private val rawSessions = java.util.concurrent.ConcurrentHashMap<String, JSONObject>()
+    @Volatile private var keptSnapshot: JSONObject? = null
+
+    /** Keeps the lists for the next start (the snapshot with the sessions as they are now). Off the main thread. */
+    private fun saveCache() {
+        val base = keptSnapshot ?: return
+        val copy = JSONObject(base.toString())
+        val order = _state.value.sessions.mapNotNull { rawSessions[it.id] }
+        copy.put("sessions", org.json.JSONArray(order))
+        cache.saveState(copy)
+    }
+
+    /** Everything at once (one snapshot); a server without it gets the lists one call each. Returns the version. */
+    private fun load(client: KrewdApi): String {
+        val snap = client.snapshot()
+        if (snap == null) {
+            useLive = false
+            return loadOneByOne(client)
+        }
+        useLive = true
+        lastSeq = snap.state.lastSeq
+        keptSnapshot = snap.raw
+        rawSessions.clear()
+        snap.raw.optJSONArray("sessions").objects().forEach { o -> o.optString("id").takeIf { it.isNotEmpty() }?.let { rawSessions[it] = o } }
+        syncPrefs(client, snap.prefs)
+        val sessions = snap.sessions.filterNot { it.id == _state.value.pendingDelete?.id }
+        _state.update {
+            it.copy(
+                engines = snap.state.engines, sessions = sessions, approvals = snap.approvals, secrets = snap.secrets,
+                asks = snap.asks, proposals = snap.proposals, archived = null, routines = snap.routines,
+                reminders = snap.reminders, needs = snap.needs,
+            )
+        }
+        afterLoad(client, sessions)
+        scope.launch(Dispatchers.IO) { saveCache() }
+        return snap.version
+    }
+
+    private fun loadOneByOne(client: KrewdApi): String {
+        val version = (client.health ?: client.health()).optString("version")
+        val server = client.state()
+        lastSeq = server.lastSeq
+        val sessions = client.sessions().filterNot { it.id == _state.value.pendingDelete?.id }
+        val approvals = client.approvals()
+        val secrets = runCatching { client.secrets() }.getOrDefault(emptyList())
+        val asks = runCatching { client.asks() }.getOrDefault(emptyList())
+        val proposals = runCatching { client.proposals() }.getOrDefault(emptyList())
+        syncPrefs(client, null)
+        val routines = runCatching { client.routines() }.getOrDefault(_state.value.routines)
+        val reminders = runCatching { client.reminders() }.getOrDefault(_state.value.reminders)
+        val needs = runCatching { client.needs() }.getOrDefault(_state.value.needs)
+        _state.update {
+            it.copy(
+                engines = server.engines, sessions = sessions, approvals = approvals, secrets = secrets, asks = asks,
+                proposals = proposals, archived = null, routines = routines, reminders = reminders, needs = needs,
+            )
+        }
+        afterLoad(client, sessions)
+        return version
+    }
+
+    private fun afterLoad(client: KrewdApi, sessions: List<SessionInfo>) {
+        loadedAt = android.os.SystemClock.elapsedRealtime()
+        syncLive(sessions)
+        _state.value.openSessionId?.let { loadTimeline(client, it) }
+        _state.value.openRoutineId?.let { loadRoutine(client, it) }
+    }
+
     private suspend fun runLoop(settings: ConnectionSettings) {
         var attempt = 0
-        var downSince = 0L // when the connection was lost (0: it is not)
-        _state.update { it.copy(connection = Connection.Connecting) }
+        restoreCache()
+        if (_state.value.connection !is Connection.Online) _state.update { it.copy(connection = Connection.Connecting) }
+        var reuse: KrewdApi? = null
         while (true) {
             try {
                 kickReason.set(null)
+                // Not wanted (the app is away and the connection service is off): rest until it is.
+                if (!(front.value || keepLiveFlow.value)) {
+                    connLog.add("rest")
+                    wantLive.first { it }
+                }
+                val t0 = android.os.SystemClock.elapsedRealtime()
                 // Settings learned while connecting (a pin, a found address) count; a new token restarts the loop.
-                val client = homeApi?.also { homeApi = null } ?: reach(prefs.load().takeIf { it.token == settings.token } ?: settings)
-                val version = (client.health ?: client.health()).optString("version")
+                val client = homeApi?.also { homeApi = null } ?: reuse
+                    ?: reach(prefs.load().takeIf { it.token == settings.token } ?: settings)
+                reuse = null
                 learnPin(client)
-                val server = client.state()
+                val stale = loadedAt == 0L || android.os.SystemClock.elapsedRealtime() - loadedAt > Timing.RELOAD_AFTER_MS ||
+                    api == null && downSince > 0 && android.os.SystemClock.elapsedRealtime() - downSince > Timing.RELOAD_AFTER_MS
+                val version = if (stale || !useLive) load(client) else ""
                 api = client
                 // A live view asked for while offline, or still on the last connection's address, starts on this one.
                 launchMain { watched?.let { if (inForeground && api === client) startStream(client, it, keepFrame = true) } }
-                val sessions = client.sessions().filterNot { it.id == _state.value.pendingDelete?.id }
-                val approvals = client.approvals()
-                val secrets = runCatching { client.secrets() }.getOrDefault(emptyList())
-                // Older servers have no questions.
-                val asks = runCatching { client.asks() }.getOrDefault(emptyList())
-                // Older servers have no proposals.
-                val proposals = runCatching { client.proposals() }.getOrDefault(emptyList())
-                syncPrefs(client)
-                val routines = runCatching { client.routines() }.getOrDefault(_state.value.routines)
-                // Older servers have no reminders.
-                val reminders = runCatching { client.reminders() }.getOrDefault(_state.value.reminders)
-                // Older servers have no Needs you cards.
-                val needs = runCatching { client.needs() }.getOrDefault(_state.value.needs)
-                val wasRestarting = _state.value.restarting && sawDown
-                _state.update {
-                    it.copy(
-                        connection = Connection.Online(client.label, version, client.secure),
-                        engines = server.engines,
-                        sessions = sessions,
-                        approvals = approvals,
-                        secrets = secrets,
-                        asks = asks,
-                        proposals = proposals,
-                        archived = null,
-                        routines = routines,
-                        reminders = reminders,
-                        needs = needs,
-                        restarting = if (wasRestarting) false else it.restarting,
-                        message = if (wasRestarting) "Krewd is back" else it.message,
-                    )
-                }
-                if (wasRestarting) sawDown = false
-                syncLive(sessions)
-                _state.value.openSessionId?.let { loadTimeline(client, it) }
-                _state.value.openRoutineId?.let { loadRoutine(client, it) }
                 wakeOutbox()
                 registerPush(client)
-                attempt = 0
-                downSince = 0L
+                if (version.isNotEmpty() || !useLive) markOnline(client, version.ifEmpty { (client.health?.optString("version")).orEmpty() }, "loaded")
+                connLog.add("connect", "route" to client.label, "ms" to android.os.SystemClock.elapsedRealtime() - t0, "reloaded" to version.isNotEmpty())
                 val home = watchHome(client)
                 try {
-                    var after = server.lastSeq
-                    while (true) {
-                        // A kick that came between two polls: reconnect, or (Resume) this new poll is the check.
-                        when (kickReason.get()) {
-                            Kick.Network, Kick.Home -> {
-                                kickReason.set(null)
-                                throw Reconnect()
-                            }
-                            Kick.Resume -> kickReason.compareAndSet(Kick.Resume, null)
-                            null -> {}
-                        }
-                        if (!front.value) {
-                            // Away from the app: the live connection rests after a short grace (an app switch);
-                            // alerts come by push. Back in front, this poll picks up where it stopped.
-                            if (withTimeoutOrNull(Timing.BACKGROUND_GRACE_MS) { front.first { it } } == null) front.first { it }
-                        }
-                        val (events, last) = try {
-                            client.events(after)
-                        } catch (e: Exception) {
-                            // A replaced loop stops here.
-                            currentCoroutineContext().ensureActive()
-                            when (kickReason.getAndSet(null)) {
-                                Kick.Resume -> continue // poll again on this route: if it is dead, that one fails
-                                Kick.Network, Kick.Home -> throw Reconnect()
-                                null -> throw e
-                            }
-                        }
-                        currentCoroutineContext().ensureActive()
-                        events.forEach(::handle)
-                        after = last
-                    }
+                    if (useLive) runLive(client) { attempt = 0 } else runPoll(client) { attempt = 0 }
                 } finally {
                     home?.cancel()
                 }
@@ -623,22 +807,39 @@ class KrewdViewModel(private val app: Application) {
                 // one answers; if none does, the failure below says so.
                 attempt = 0
             } catch (e: Exception) {
+                currentCoroutineContext().ensureActive() // a replaced loop stops here
+                val onPurpose = liveCloseReason
+                liveCloseReason = null
+                if (onPurpose != null) {
+                    // Resting keeps the route; a network change, a better route or a dead link races the addresses again.
+                    if (onPurpose.startsWith("resting")) reuse = api
+                    attempt = 0
+                    continue
+                }
+                if (e is LiveSocket.Refused && e.status == 404) {
+                    connLog.add("no-live", "why" to "server without /api/live")
+                    useLive = false
+                    reuse = api
+                    continue
+                }
+                if (e is SessionEnded) {
+                    reuse = api
+                    continue
+                }
                 api = null
+                val refusal = (e is ApiException && e.code == 401) || e is javax.net.ssl.SSLPeerUnverifiedException ||
+                    e.cause is java.security.cert.CertificateException
                 val reason = when {
                     e is ApiException && e.code == 401 -> "The server did not accept this phone's token. $RECONNECT_HINT"
                     // Only a certificate check that failed: other TLS errors are a connection that broke.
                     e is javax.net.ssl.SSLPeerUnverifiedException || e.cause is java.security.cert.CertificateException ->
                         "The server's certificate is not the one this app trusts. $RECONNECT_HINT"
+                    e is java.net.SocketTimeoutException -> "Krewd did not answer in time"
+                    e is java.net.UnknownHostException -> "The server's name was not found (${e.message})"
                     else -> e.message ?: e.javaClass.simpleName
                 }
                 if (_state.value.restarting) sawDown = true
-                val now = android.os.SystemClock.elapsedRealtime()
-                if (downSince == 0L) downSince = now
-                // A short drop (a network switch, the app waking up) shows as Connecting while it retries quickly.
-                val refused = (e is ApiException && e.code == 401) || e is javax.net.ssl.SSLPeerUnverifiedException ||
-                    e.cause is java.security.cert.CertificateException
-                val quiet = !refused && now - downSince < Timing.QUIET_RECONNECT_MS
-                _state.update { it.copy(connection = if (quiet) Connection.Connecting else Connection.Offline(reason)) }
+                markDown(reason, refusal)
                 if (e is ApiException && e.code == 401) {
                     if (!creds.paired) return
                     creds.session = null
@@ -656,11 +857,134 @@ class KrewdViewModel(private val app: Application) {
         }
     }
 
+    /** The live connection said its session ran out: a new one, then connect again at once. */
+    private class SessionEnded : Exception()
+
+    /**
+     * One live connection on [client] until it ends (it only returns by throwing). Events are handled as they come;
+     * a ping goes every [Timing.LIVE_PING_FRONT_MS] on screen ([Timing.LIVE_PING_BACK_MS] in Recents), and nothing
+     * heard for that plus [Timing.LIVE_PONG_MS] ends it. Away from the app without the connection service it closes
+     * after [Timing.BACKGROUND_GRACE_MS] (an app switch) and the loop rests.
+     */
+    private suspend fun runLive(client: KrewdApi, onReady: () -> Unit) = kotlinx.coroutines.coroutineScope {
+        val t0 = android.os.SystemClock.elapsedRealtime()
+        val socket = client.openLive(lastSeq, Timing.LIVE_HELLO_MS)
+        liveSocket = socket
+        liveCloseReason = null
+        lastHeard.set(android.os.SystemClock.elapsedRealtime())
+        val helpers = ArrayList<Job>()
+        // The read below blocks its thread: a cancelled loop (new settings, a new connect) closes the socket to end it.
+        helpers += launch {
+            try {
+                kotlinx.coroutines.awaitCancellation()
+            } finally {
+                socket.close()
+            }
+        }
+        try {
+            var ready = false
+            while (true) {
+                val text = socket.read()
+                lastHeard.set(android.os.SystemClock.elapsedRealtime())
+                val m = JSONObject(text)
+                when (m.optString("type")) {
+                    "ready" -> {
+                        ready = true
+                        onReady()
+                        connLog.add("live", "ms" to android.os.SystemClock.elapsedRealtime() - t0, "route" to client.label)
+                        markOnline(client, m.optString("version"), "live")
+                        // The checks: a ping every so often, more often on screen; a dead link times the read out.
+                        helpers += launch(Dispatchers.IO) {
+                            while (true) {
+                                val interval = if (front.value) Timing.LIVE_PING_FRONT_MS else Timing.LIVE_PING_BACK_MS
+                                socket.readTimeout((interval + Timing.LIVE_PONG_MS).toInt())
+                                val changed = withTimeoutOrNull(interval) { front.first { it != (interval == Timing.LIVE_PING_FRONT_MS) } }
+                                if (changed != null) {
+                                    // On or off screen: a ping now, so the read waiting on the old timeout returns
+                                    // and the next one waits on the new schedule.
+                                    runCatching { socket.send(ping()) }.onFailure { socket.close() }
+                                    continue
+                                }
+                                runCatching { socket.send(ping()) }.onFailure { socket.close() }
+                            }
+                        }
+                        // Away without the connection service: rest after a short grace (an app switch).
+                        helpers += launch {
+                            while (true) {
+                                wantLive.first { !it }
+                                if (withTimeoutOrNull(Timing.BACKGROUND_GRACE_MS) { wantLive.first { it } } == null) {
+                                    withContext(Dispatchers.IO) { closeLive("resting (away, no service)") }
+                                }
+                            }
+                        }
+                    }
+                    "events" -> {
+                        val events = m.optJSONArray("events").objects().map(Event::from)
+                        events.forEach(::handle)
+                        lastSeq = maxOf(lastSeq, m.optLong("last_seq", lastSeq))
+                    }
+                    "pong" -> {}
+                    "error" -> {
+                        val status = m.optInt("status")
+                        connLog.add("live-error", "status" to status, "detail" to m.optString("detail"))
+                        if (status == 401 && creds.paired && ready) {
+                            client.dropSession()
+                            throw SessionEnded()
+                        }
+                        throw ApiException(status, m.optString("detail").ifBlank { "Krewd refused the live connection" })
+                    }
+                }
+            }
+            @Suppress("UNREACHABLE_CODE") Unit
+        } catch (e: Exception) {
+            if (e !is CancellationException) connLog.add("live-end", "error" to e.toString(), "why" to liveCloseReason)
+            throw e
+        } finally {
+            helpers.forEach { it.cancel() }
+            socket.close()
+            if (liveSocket === socket) liveSocket = null
+        }
+    }
+
+    /** A server without /api/live: its long poll, until it fails or the app comes back (then it reconnects). */
+    private suspend fun runPoll(client: KrewdApi, onAnswer: () -> Unit) {
+        while (true) {
+            when (kickReason.getAndSet(null)) {
+                Kick.Network, Kick.Home, Kick.Resume -> throw Reconnect()
+                null -> {}
+            }
+            if (!front.value && !keepLiveFlow.value) {
+                if (withTimeoutOrNull(Timing.BACKGROUND_GRACE_MS) { wantLive.first { it } } == null) wantLive.first { it }
+            }
+            val (events, last) = try {
+                client.events(lastSeq)
+            } catch (e: Exception) {
+                currentCoroutineContext().ensureActive()
+                if (kickReason.getAndSet(null) != null) throw Reconnect()
+                throw e
+            }
+            currentCoroutineContext().ensureActive()
+            onAnswer()
+            events.forEach(::handle)
+            lastSeq = maxOf(lastSeq, last)
+        }
+    }
+
+    /** Away from the screen or short of memory: drop what loads again (pictures in memory, the browser's last frame). */
+    fun trimMemory(level: Int) {
+        images.evictAll()
+        imageFiles.evictAll()
+        if (!inForeground) _frame.value = null
+        connLog.add("trim", "level" to level)
+        scope.launch(Dispatchers.IO) { saveCache() }
+    }
+
     private fun handle(event: Event) {
         val sid = event.sessionId
         when (event.kind) {
             "session" -> {
                 val session = SessionInfo.from(event.payload)
+                rawSessions[session.id] = event.payload
                 _state.update { s ->
                     // Archived on another device: the archived list follows, so the Archived link and page stay right.
                     val archived = s.archived?.filterNot { it.id == session.id }?.let { if (session.archived) listOf(session) + it else it }
@@ -770,6 +1094,7 @@ class KrewdViewModel(private val app: Application) {
                     pendingLive.add(event)
                     null
                 } else if (current.apply(event)) {
+                    chatEvents.add(event)
                     current.snapshot()
                 } else {
                     null
@@ -778,6 +1103,7 @@ class KrewdViewModel(private val app: Application) {
             if (snapshot != null) {
                 _state.update { it.copy(timeline = snapshot) }
                 dropStored()
+                saveChatSoon(sid)
             }
             markSeen()
         }
@@ -1270,11 +1596,13 @@ class KrewdViewModel(private val app: Application) {
         synchronized(pendingLive) {
             timeline = null
             pendingLive.clear()
+            chatEvents.clear()
         }
         _state.update { it.copy(openSessionId = id, lastSessionId = id, timeline = emptyList(), timelineLoading = true) }
         AlertCenter.clearChat(app, id)
-        val client = api ?: return
-        scope.launch(Dispatchers.IO) { loadTimeline(client, id) }
+        val client = api
+        // Offline: the copy kept on the phone shows; the connection loads the rest once it is back.
+        scope.launch(Dispatchers.IO) { if (client != null) loadTimeline(client, id) else showKeptChat(id) }
     }
 
     fun closeSession() {
@@ -1295,20 +1623,66 @@ class KrewdViewModel(private val app: Application) {
         if (stop) act { it.cancel(id) }
     }
 
+    /** The open chat's events as received (kept copy plus new ones), for the copy kept on the phone. */
+    private val chatEvents = ArrayList<Event>()
+    private var chatSave: Job? = null
+
+    /** Keeps the open chat's events on the phone a couple of seconds after they last changed. */
+    private fun saveChatSoon(id: String) {
+        chatSave?.cancel()
+        chatSave = scope.launch(Dispatchers.IO) {
+            delay(2_000)
+            val events = synchronized(pendingLive) { if (_state.value.openSessionId == id) chatEvents.toList() else null } ?: return@launch
+            cache.saveChat(id, events)
+        }
+    }
+
+    /** Shows the copy of a chat kept on the phone at once (before or without the server). Returns the copy's last seq. */
+    private fun showKeptChat(id: String): Long {
+        val kept = cache.readChat(id) ?: return 0L
+        val fresh = Timeline()
+        kept.forEach { fresh.apply(it) }
+        synchronized(pendingLive) {
+            if (_state.value.openSessionId != id || timeline != null) return timeline?.lastSeq ?: 0L
+            timeline = fresh
+            chatEvents.clear()
+            chatEvents.addAll(kept)
+        }
+        _state.update { it.copy(timeline = fresh.snapshot(), timelineLoading = false) }
+        return fresh.lastSeq
+    }
+
+    /**
+     * The open chat's timeline: the copy kept on the phone first (shown at once), then only the events after it from
+     * the server (the whole chat when there is no copy). Without the server, the copy stays on screen.
+     */
     private fun loadTimeline(client: KrewdApi, id: String) {
+        val keptSeq = showKeptChat(id)
         try {
             val fresh = Timeline()
-            client.sessionEvents(id, 0).forEach { fresh.apply(it) }
+            val all = ArrayList<Event>()
+            synchronized(pendingLive) { if (_state.value.openSessionId == id && timeline != null) all.addAll(chatEvents) }
+            all.forEach { fresh.apply(it) }
+            client.sessionEvents(id, keptSeq).forEach { if (fresh.apply(it)) all.add(it) }
             if (_state.value.openSessionId != id) return
             synchronized(pendingLive) {
-                pendingLive.forEach { fresh.apply(it) }
+                pendingLive.forEach { if (fresh.apply(it)) all.add(it) }
                 pendingLive.clear()
+                // Live events that reached the shown copy meanwhile.
+                chatEvents.filter { it.seq > fresh.lastSeq }.forEach { if (fresh.apply(it)) all.add(it) }
                 timeline = fresh
+                chatEvents.clear()
+                chatEvents.addAll(all)
             }
             _state.update { it.copy(timeline = fresh.snapshot(), timelineLoading = false) }
+            saveChatSoon(id)
             dropStored()
             markSeen()
         } catch (e: Exception) {
+            if (keptSeq > 0) {
+                connLog.add("chat-from-copy", "error" to e.toString())
+                return
+            }
             _state.update { it.copy(timelineLoading = false, message = "Could not load the task: ${e.message}") }
         }
     }
@@ -2125,10 +2499,17 @@ class KrewdViewModel(private val app: Application) {
     }
 
     /** Deletes a chat on the server at once (Settings > Storage confirms first, so there is no Undo). */
+    /** A deleted chat leaves the copy kept on the phone too. */
+    private fun forgetKept(id: String) {
+        rawSessions.remove(id)
+        scope.launch(Dispatchers.IO) { cache.forgetChat(id) }
+    }
+
     /** A chat deleted on the server (a routine's earlier run chat, removed when its next run starts). */
     private fun chatGone(id: String) {
         if (id.isBlank() || _state.value.sessions.none { it.id == id }) return
         _state.update { s -> s.copy(sessions = s.sessions.filterNot { it.id == id }) }
+        forgetKept(id)
         live.remove(id)
         pushLive()
         AlertCenter.clearChat(app, id)
@@ -2146,6 +2527,7 @@ class KrewdViewModel(private val app: Application) {
         val gone = ids.toSet()
         _state.update { s -> s.copy(sessions = s.sessions.filterNot { it.id in gone }, archived = s.archived?.filterNot { it.id in gone }) }
         gone.forEach { id ->
+            forgetKept(id)
             live.remove(id)
             AlertCenter.clearChat(app, id)
             prefs.setTextDraft(id, "")
@@ -2159,6 +2541,7 @@ class KrewdViewModel(private val app: Application) {
         request({ it.deleteSession(id) }) { _, problem ->
             if (problem == null) {
                 _state.update { s -> s.copy(sessions = s.sessions.filterNot { it.id == id }, archived = s.archived?.filterNot { it.id == id }) }
+                forgetKept(id)
                 live.remove(id)
                 pushLive()
                 AlertCenter.clearChat(app, id)
@@ -3141,8 +3524,8 @@ class KrewdViewModel(private val app: Application) {
 
     // the app's own settings on the server
 
-    private fun syncPrefs(client: KrewdApi) {
-        val server = runCatching { client.serverPrefs() }.getOrNull() ?: return
+    private fun syncPrefs(client: KrewdApi, fromSnapshot: JSONObject?) {
+        val server = fromSnapshot ?: runCatching { client.serverPrefs() }.getOrNull() ?: return
         shareColors(client, server)
         if (server.length() == 0) {
             prefs.syncedValues().forEach { (k, v) -> runCatching { client.setPref(k, v) } }  // first time: this phone's picks

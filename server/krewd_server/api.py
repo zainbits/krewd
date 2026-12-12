@@ -8,6 +8,7 @@ import mimetypes
 import os
 import time
 import hmac
+import json
 import secrets as tokens
 import logging
 import uuid
@@ -16,7 +17,7 @@ from datetime import datetime
 from contextlib import asynccontextmanager, suppress
 from typing import Any, Literal
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -38,6 +39,22 @@ from .routines import Invalid
 from .voice import ENROLL_MAX_BYTES, LIVE_MAX_BYTES, VoiceError
 
 LONG_POLL_MAX_SECONDS = 30
+# The live connection (/api/live): the first message must come within LIVE_HELLO_SECONDS; a client pings at least
+# every 4 minutes (15 s while on screen), so one silent for LIVE_IDLE_SECONDS is gone. A send that cannot finish in
+# LIVE_SEND_SECONDS means the other end is gone too.
+LIVE_HELLO_SECONDS = 10
+LIVE_IDLE_SECONDS = 600
+LIVE_SEND_SECONDS = 20
+LIVE_WAIT_SECONDS = 300
+# The clients' connection logs (temporary, for debugging reconnects): one line per entry, the file kept small.
+CLIENT_LOG_MAX_BYTES = 2_000_000
+CLIENT_LOG_MAX_ENTRIES = 500
+
+
+class ClientLog(BaseModel):
+    """A client's connection log entries (POST /api/client-log)."""
+    client: str = Field(max_length=40)
+    entries: list[dict[str, Any]] = Field(max_length=CLIENT_LOG_MAX_ENTRIES)
 log = logging.getLogger("krewd.api")
 
 
@@ -1310,6 +1327,127 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
     async def events(after: int = 0, wait: float = Query(default=25, ge=0, le=LONG_POLL_MAX_SECONDS)) -> dict[str, Any]:
         found = await hub.wait_events(after, wait)
         return {"events": found, "last_seq": found[-1]["seq"] if found else max(after, 0)}
+
+    @app.get("/api/snapshot", dependencies=auth)
+    async def snapshot() -> dict[str, Any]:
+        """Everything a client loads when it connects, in one call. `last_seq` is read first, so the events after it
+        (on /api/live or /api/events) cover anything that changed while the lists were read."""
+        last = hub.last_seq
+        (sessions_, approvals_, proposals_, routines_, reminders_, needs_, prefs_) = await asyncio.gather(
+            hub.list_sessions(False), hub.approvals("pending"), hub.list_proposals("pending", None), hub.list_routines(),
+            hub.list_reminders(), hub.alerts.needs(False, 100), hub.pool.fetch("select key, value from app_prefs"),
+        )
+        for req in secrets_.expire():
+            await emit_secret(req)
+        for ask in asks_.expire():
+            await emit_ask(ask)
+        return {
+            "version": __version__, "last_seq": last, "engines": hub.engines(), "workdir": str(hub.settings.workdir),
+            "sessions": sessions_, "approvals": approvals_, "proposals": proposals_, "routines": routines_,
+            "reminders": reminders_, "needs": needs_, "prefs": {r["key"]: r["value"] for r in prefs_},
+            "secrets": [r.json() for r in secrets_.pending()], "asks": [a.json() for a in asks_.pending()],
+        }
+
+    @app.websocket("/api/live")
+    async def live(ws: WebSocket) -> None:
+        """The live connection: one WebSocket that carries every new event, instead of a long poll per event.
+
+        The client's first message is `{"type": "hello", "token": <bearer>, "after": <seq>}` (a browser cannot set
+        headers on a WebSocket). Then the server sends `{"type": "events", "events": [...], "last_seq": n}` whenever
+        there are new events, and answers each `{"type": "ping", "id": x}` with `{"type": "pong", "id": x}`. Each ping
+        checks the token again, so a session that ran out or a removed device ends with an `error` message and close
+        code 4401. No protocol-level pings: the client decides how often to check (rarely in the background).
+        """
+        await ws.accept()
+        host = ws.client.host if ws.client else None
+        tls_ = bool(ws.scope.get("krewd_tls"))
+        send_lock = asyncio.Lock()
+
+        async def send(message: dict[str, Any]) -> None:
+            async with send_lock:
+                await asyncio.wait_for(ws.send_json(message), LIVE_SEND_SECONDS)
+
+        async def refuse(exc: SecurityError) -> None:
+            with suppress(Exception):
+                await send({"type": "error", "status": exc.status, "detail": str(exc)})
+                await ws.close(4000 + exc.status if exc.status < 1000 else 4401)
+
+        try:
+            hello = await asyncio.wait_for(ws.receive_json(), LIVE_HELLO_SECONDS)
+            if not isinstance(hello, dict) or hello.get("type") != "hello":
+                await ws.close(4400)
+                return
+            token = str(hello.get("token") or "")
+            try:
+                security.authenticate(token, host, tls_)
+            except SecurityError as exc:
+                await refuse(exc)
+                return
+            try:
+                after = max(int(hello.get("after") or 0), 0)
+            except (TypeError, ValueError):
+                after = 0
+            await send({"type": "ready", "last_seq": hub.last_seq, "version": __version__})
+
+            async def pump() -> None:
+                nonlocal after
+                while True:
+                    found = await hub.wait_events(after, LIVE_WAIT_SECONDS)
+                    if found:
+                        after = found[-1]["seq"]
+                        await send({"type": "events", "events": found, "last_seq": after})
+
+            async def listen() -> None:
+                while True:
+                    message = await asyncio.wait_for(ws.receive_json(), LIVE_IDLE_SECONDS)
+                    if isinstance(message, dict) and message.get("type") == "ping":
+                        try:
+                            security.authenticate(token, host, tls_)
+                        except SecurityError as exc:
+                            await refuse(exc)
+                            return
+                        await send({"type": "pong", "id": message.get("id"), "last_seq": hub.last_seq})
+
+            tasks = [asyncio.create_task(pump()), asyncio.create_task(listen())]
+            try:
+                done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+            for task in done:
+                exc = task.exception()
+                if exc and not isinstance(exc, (WebSocketDisconnect, TimeoutError, ConnectionError)):
+                    log.warning("live connection from %s ended: %r", host, exc)
+        except (WebSocketDisconnect, TimeoutError, ConnectionError):
+            pass
+        except ValueError:  # not JSON
+            with suppress(Exception):
+                await ws.close(4400)
+        finally:
+            with suppress(Exception):
+                await ws.close()
+
+    @app.post("/api/client-log", dependencies=auth)
+    async def client_log(body: ClientLog, request: Request) -> dict[str, Any]:
+        """A client's connection log (temporary, for debugging reconnects): appended to client-connection.log in the
+        state folder, which is cut in half when it grows past CLIENT_LOG_MAX_BYTES."""
+        path = hub.settings.state_dir / "client-connection.log"
+        principal = getattr(request.state, "principal", None)
+        who = f"{body.client}/{getattr(principal, 'device_id', None) or getattr(principal, 'kind', '?')}"
+        lines = "".join(json.dumps({"from": who, **e}, default=str)[:2000] + "\n" for e in body.entries)
+
+        def write() -> None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as f:
+                f.write(lines)
+            if path.stat().st_size > CLIENT_LOG_MAX_BYTES:
+                data = path.read_bytes()
+                cut = data.find(b"\n", len(data) // 2) + 1
+                path.write_bytes(data[cut:])
+
+        await asyncio.to_thread(write)
+        return {"ok": True, "written": len(body.entries)}
 
     @app.post("/api/uploads", dependencies=auth, status_code=201)
     async def upload(request: Request, name: str = Query(min_length=1, max_length=255)) -> dict[str, Any]:

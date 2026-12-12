@@ -90,6 +90,16 @@
         <receiver
             android:name=".push.AlertActions"
             android:exported="false" />
+        <!-- Keeps the live connection while Krewd is in Recents; swiping it away ends the service (stopWithTask). -->
+        <service
+            android:name=".LiveService"
+            android:exported="false"
+            android:stopWithTask="true"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps the owner's connection to their own home server open while the app is in Recents, so agents' replies and approval requests are on screen at once when they switch back. Ends when the app is swiped away." />
+        </service>
         <service
             android:name=".voice.VoiceService"
             android:exported="false"

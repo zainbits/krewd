@@ -80,6 +80,9 @@ Krewd's certificate is self-signed; clients trust it by its pin, `sha256/` + bas
 | `POST /api/admin/restart` | | `{ok}`; emergency: stops every agent process and exits, so systemd starts the server again (about 10 to 15 s). Interrupted turns end with an error; queued messages run after the restart. The browser is not touched. |
 | `GET /api/sessions/{id}/events?after=0` | | `{events, last_seq}`: the task's whole timeline |
 | `GET /api/events?after=N&wait=25` | | long-poll across all tasks: returns once there is an event after N |
+| `GET /api/snapshot` | | everything a client loads on connect in one call: `version`, `last_seq` (read first), `engines`, `workdir`, `sessions`, `approvals`, `proposals`, `routines`, `reminders`, `needs`, `prefs`, `secrets`, `asks` |
+| `WS /api/live` | | the live connection (see Live connection below); replaces the long poll for clients that have it |
+| `POST /api/client-log` | `{client, entries: [...]}` | temporary: a client's connection log, appended to `client-connection.log` in the state folder (kept under 2 MB) |
 | `GET /api/approvals?status=pending` | | approvals |
 | `POST /api/approvals/{id}` | `{option_id}` | the decided approval; 409 if it is no longer waiting |
 
@@ -114,7 +117,17 @@ Every message is stored before anything else happens, so it survives the phone g
 - `client_id`: the phone's own id for the message. Sending the same `client_id` again returns the stored message instead of a second copy, so "tap to resend" is safe.
 - `tabs`: browser tabs from "Add to chat". The agent's prompt lists them with their DevTools target ids.
 
-Clients replay a task with `/sessions/{id}/events`, then follow `/api/events` from `last_seq`. Events are durable, so a client can disconnect at any time and continue from the last seq it saw.
+Clients replay a task with `/sessions/{id}/events`, then follow `/api/live` (or the long poll `/api/events`) from `last_seq`. Events are durable, so a client can disconnect at any time and continue from the last seq it saw.
+
+## Live connection
+
+`/api/live` is a WebSocket that carries every new event as it happens, instead of one long poll per event. A browser cannot set headers on a WebSocket, so the token goes in the first message:
+
+1. The client sends `{"type": "hello", "token": "<bearer>", "after": <last seq seen>}` within 10 s (else close 4400).
+2. The server answers `{"type": "ready", "last_seq": n, "version": "..."}`, then sends `{"type": "events", "events": [...], "last_seq": n}` whenever there are events after `after` (first the ones the client missed).
+3. The client sends `{"type": "ping", "id": x}` whenever it wants to know the link is alive; the server answers `{"type": "pong", "id": x, "last_seq": n}`. Each ping checks the token again: a session that ran out or a removed device gets `{"type": "error", "status": 401, "detail": "..."}` and close code 4401 (a new session, then connect again).
+
+The server sends no protocol-level pings (`ws_ping_interval` off), so a client in the background is not woken: the clients check every 15 s while on screen, and the Android app every 4 minutes while it is in Recents (its connection service); a client silent for 10 minutes is dropped. A client back on screen keeps a connection heard from in the last 5 s, else pings it and replaces it unless it answers within 2.5 s. The apps show Online, Reconnecting (was online, trying again), No network, and Offline only after 15 s of failing (or at once when the token or certificate is refused). A server without `/api/live` answers the upgrade with 404 (and `/api/snapshot` with 404): the apps then use the long poll.
 
 
 ## Voice input

@@ -10,7 +10,7 @@ import { NewTask, askWith } from './NewTask'
 import { Pairing } from './Pairing'
 import { Palette } from './Palette'
 import { PreviewHost } from './Preview'
-import { Rail } from './Rail'
+import { Rail, connectionText } from './Rail'
 import { RoutineList, RoutinePage } from './Routines'
 import { Settings, useThemeChoice } from './Settings'
 import { ChatsStorage } from './ChatsStorage'
@@ -67,12 +67,17 @@ export function App() {
       if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); setPalette((p) => !p) }
       if (mod && e.shiftKey && e.key.toLowerCase() === 'o') { e.preventDefault(); askWith(null) }
     }
-    const back = () => { if (document.visibilityState === 'visible') { store.kick(); store.refreshPrefs() } }
-    const online = () => store.kick()
+    const back = () => { if (document.visibilityState === 'visible') { store.kick('visible'); store.refreshPrefs() } }
+    // The network came or went: the live connection may be on a route that is gone, so connect again.
+    const network = () => store.kick('network')
     window.addEventListener('keydown', key)
     document.addEventListener('visibilitychange', back)
-    window.addEventListener('online', online)
-    return () => { window.removeEventListener('keydown', key); document.removeEventListener('visibilitychange', back); window.removeEventListener('online', online) }
+    window.addEventListener('online', network)
+    window.addEventListener('offline', network)
+    return () => {
+      window.removeEventListener('keydown', key); document.removeEventListener('visibilitychange', back)
+      window.removeEventListener('online', network); window.removeEventListener('offline', network)
+    }
   }, [])
 
   if (phase === 'unpaired') return <><Pairing /><Toasts /></>
@@ -80,7 +85,7 @@ export function App() {
     return (
       <div className="splash">
         <CrewFace look={{ body: 'square', color: '#8fd9c0' }} state="thinking" size={72} />
-        <p className="muted">{store.state.connection.kind === 'offline' ? `Cannot reach Krewd: ${store.state.connection.reason}. Trying again…` : 'Connecting to Krewd…'}</p>
+        <p className="muted">{connectionText(store.state.connection)}</p>
       </div>
     )
   }

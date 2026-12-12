@@ -1,14 +1,14 @@
 /** The left rail: Krewd, Routines, Browser, Settings (the phone's nav bar), and the connection. */
 import { ChatsCircle, Clock, Globe, SlidersHorizontal } from '@phosphor-icons/react'
-import { useStore } from '../lib/store'
+import { useStore, type Connection } from '../lib/store'
 import { navigate, type Route } from './nav'
 import { CrewFace } from './CrewFace'
 
 export function ConnectionPill() {
   const c = useStore((s) => s.connection)
-  const label = c.kind === 'online' ? 'Online' : c.kind === 'connecting' ? 'Connecting…' : 'Offline'
+  const label = { online: 'Online', connecting: 'Connecting…', reconnecting: 'Reconnecting…', offline: 'Offline', nonetwork: 'No network' }[c.kind]
   return (
-    <span className={`conn conn-${c.kind}`} title={c.kind === 'offline' ? c.reason : label}>
+    <span className={`conn conn-${c.kind}`} title={connectionText(c)}>
       <span className="dot" />{label}
     </span>
   )
@@ -37,4 +37,15 @@ export function Rail({ route, needs }: { route: Route; needs: number }) {
       })}
     </nav>
   )
+}
+
+/** The connection in words, for a tooltip or the loading screen. */
+export function connectionText(c: Connection): string {
+  switch (c.kind) {
+    case 'online': return 'Connected to Krewd'
+    case 'connecting': return 'Connecting to Krewd…'
+    case 'reconnecting': return c.reason ? `Reconnecting… (${c.reason})` : 'Reconnecting…'
+    case 'nonetwork': return 'This computer has no network. Krewd connects again when it is back.'
+    case 'offline': return `Cannot reach Krewd: ${c.reason}. Trying again…`
+  }
 }

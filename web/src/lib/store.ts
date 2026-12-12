@@ -1,7 +1,9 @@
 /**
- * The web app's state and everything it does with the server: the first load, the live connection (a long poll on
- * /api/events from the last event seen; events are durable, so a drop loses nothing), the open chat's timeline, and
- * an outbox that keeps unsent messages in this browser until the server has them (a client id makes a resend safe).
+ * The web app's state and everything it does with the server: the first load (/api/snapshot, one call), the live
+ * connection (a WebSocket on /api/live from the last event seen; events are durable, so a drop loses nothing; an older
+ * server gets the long poll on /api/events), the open chat's timeline, a copy of the lists and recent chats in this
+ * browser (lib/cache.ts) so a reload shows them at once, and an outbox that keeps unsent messages in this browser until
+ * the server has them (a client id makes a resend safe).
  */
 import { useSyncExternalStore } from 'react'
 import { Api, ApiError, Unpaired, backoff } from './api'
@@ -9,9 +11,45 @@ import { forgetDevice, loadDevice, type BrowserDevice } from './keys'
 import type { Approval, Ask, EngineInfo, KrewdEvent, NeedItem, Proposal, Reminder, Routine, SecretAsk, Session, ChatRef } from './models'
 import { isBusy } from './models'
 import { Timeline, type ChatItem, type Note } from './timeline'
+import { clearAll as clearCache, forgetChat, readChat, readState, saveChat, saveState } from './cache'
+import { connLog, sendConnLog } from './connlog'
+
+/** Not connected for this long: "Offline" with the reason (before it, "Reconnecting"). */
+const OFFLINE_AFTER_MS = 15_000
+/** How often the live connection is checked while the tab is in front, and behind it. */
+const PING_VISIBLE_MS = 15_000
+const PING_HIDDEN_MS = 60_000
+/** A ping not answered within this means the connection is dead. */
+const PONG_TIMEOUT_MS = 5_000
+/** Back in front: a connection silent this long is checked, and must answer within RESUME_CHECK_MS. */
+const FRESH_MS = 5_000
+const RESUME_CHECK_MS = 2_500
+/** The live connection must say it is ready within this. */
+const HELLO_TIMEOUT_MS = 8_000
+
+/** The live connection was ended on purpose (a network change): connect again at once. */
+class Kicked extends Error {}
+
+interface Snapshot {
+  version: string; last_seq: number; engines: EngineInfo[]; workdir: string; sessions: Session[]; approvals: Approval[]
+  needs: NeedItem[]; proposals: Proposal[]; secrets: SecretAsk[]; asks: Ask[]; routines: Routine[]; reminders: Reminder[]
+  prefs: Record<string, any>
+}
+
+/** What is kept of the lists between loads (requests that need an answer now are not: they come fresh). */
+interface CachedState {
+  device: string; saved: string; engines: EngineInfo[]; workdir: string; sessions: Session[]; needs: NeedItem[]
+  routines: Routine[]; reminders: Reminder[]; prefs: Record<string, any>; version: string
+}
+
+/** Which of State's fields are kept by [CachedState]: a change to one saves the copy again. */
+const CACHED_KEYS = ['sessions', 'needs', 'routines', 'reminders', 'prefs', 'engines'] as const
 
 export interface LiveInfo { activity: string; since: number; kind: 'think' | 'read' | 'write' | 'needs'; steps: number }
-export type Connection = { kind: 'online' } | { kind: 'connecting' } | { kind: 'offline'; reason: string }
+/** online; connecting (the first time); reconnecting (was online, trying again); offline (OFFLINE_AFTER_MS of failing); nonetwork. */
+export type Connection =
+  | { kind: 'online' } | { kind: 'connecting' } | { kind: 'reconnecting'; reason?: string }
+  | { kind: 'offline'; reason: string } | { kind: 'nonetwork' }
 export interface Upload { id: string; name: string; size: number; mime?: string | null }
 export interface OutboxMsg {
   clientId: string
@@ -132,6 +170,19 @@ export class Store {
   private lastSeq = 0
   private poll: AbortController | null = null
   private wake: (() => void) | null = null
+  private ws: WebSocket | null = null
+  /** Set while the live connection is up: pings now and ends it unless answered within the deadline. */
+  private checkLive: ((deadlineMs: number) => void) | null = null
+  /** Why the live connection is being closed on purpose (null: it was not). */
+  private closeReason: string | null = null
+  private lastHeard = 0
+  private downSince = 0
+  private offlineTimer: ReturnType<typeof setTimeout> | undefined
+  private cacheTimer: ReturnType<typeof setTimeout> | undefined
+  private chatSaveTimer: ReturnType<typeof setTimeout> | undefined
+  /** The open chat's events as received, for the copy kept in this browser. */
+  private chatEvents: KrewdEvent[] = []
+  private useLive = true
   private running = false
   private flushing = false
   private readSent = new Map<string, number>()
@@ -148,6 +199,7 @@ export class Store {
     this.state = { ...this.state, ...next }
     if ('outbox' in next) localStorage.setItem(OUTBOX_KEY, JSON.stringify(this.state.outbox))
     if ('notes' in next) localStorage.setItem(NOTES_KEY, JSON.stringify(this.state.notes))
+    if (CACHED_KEYS.some((k) => k in next)) this.saveCacheSoon()
     this.listeners.forEach((fn) => fn())
   }
 
@@ -191,6 +243,7 @@ export class Store {
   async unpair(reason?: string) {
     this.halt()
     await forgetDevice().catch(() => undefined)
+    await clearCache()
     this.api = new Api(null)
     this.set({ phase: 'unpaired', device: null, chat: null, sessions: [], connection: reason ? { kind: 'offline', reason } : { kind: 'connecting' } })
   }
@@ -198,12 +251,27 @@ export class Store {
   private halt() {
     this.running = false
     this.poll?.abort()
+    this.closeLive('stopped')
   }
 
-  /** Look again now (back in front, network back): ends a wait or a poll that may be dead. */
-  kick() {
+  /**
+   * Check the connection now (the tab is back in front, the network is back). A live connection heard from in the
+   * last few seconds is kept; otherwise it must answer a ping within RESUME_CHECK_MS or it is replaced at once. A
+   * network change always reconnects (the old socket may be on a route that is gone).
+   */
+  kick(why: 'visible' | 'network' = 'visible') {
+    connLog('kick', { why, ws: this.ws?.readyState ?? null, heard_ms: this.lastHeard ? Date.now() - this.lastHeard : null })
     this.wake?.()
-    this.poll?.abort()
+    if (why === 'network') {
+      this.closeLive('network')
+      this.poll?.abort()
+      return
+    }
+    if (this.ws?.readyState === WebSocket.OPEN) {
+      if (Date.now() - this.lastHeard >= FRESH_MS) this.checkLive?.(RESUME_CHECK_MS)
+    } else {
+      this.poll?.abort()
+    }
   }
 
   private async connect() {
@@ -211,35 +279,42 @@ export class Store {
     this.running = true
     let attempt = 0
     let loaded = false
+    await this.restoreCache()
     while (this.running) {
       try {
         if (!loaded) {
+          const t0 = Date.now()
           await this.loadAll()
           loaded = true
-          this.set({ phase: 'ready', connection: { kind: 'online' } })
-          this.flush()
+          this.online('loaded', t0)
+          void this.loadArchived()
         }
-        this.poll = new AbortController()
-        const r = await this.api.call<{ events: KrewdEvent[]; last_seq: number }>('GET', `/api/events?after=${this.lastSeq}&wait=25`,
-          { timeoutMs: 40_000, signal: this.poll.signal, retry: false })
-        if (this.state.connection.kind !== 'online') {
-          this.set({ connection: { kind: 'online' } })
-          this.flush()
-        }
-        attempt = 0
-        r.events.forEach((e) => this.handle(e))
-        this.lastSeq = Math.max(this.lastSeq, r.last_seq)
+        const reset = () => { attempt = 0 }
+        if (this.useLive) await this.runLive(reset)
+        else await this.pollOnce(reset)
       } catch (e) {
         if (!this.running) return
         if (e instanceof Unpaired) {
           await this.unpair('This browser was removed from Krewd (or Krewd was set up again). Pair it again.')
           return
         }
+        if (e instanceof Kicked) continue // on purpose: connect again at once
+        if (e instanceof ApiError && e.status === 401) {
+          // The session ran out (or the server restarted): a new one from the device key, then at once again.
+          try {
+            await this.api.bearer(true)
+            continue
+          } catch (again) {
+            if (again instanceof Unpaired) {
+              await this.unpair('This browser was removed from Krewd (or Krewd was set up again). Pair it again.')
+              return
+            }
+          }
+        }
         if ((e as Error).name === 'AbortError' && this.poll?.signal.aborted) continue // kicked: poll again at once
-        const reason = (e as Error).message || 'Cannot reach Krewd'
-        this.set({ connection: attempt < 2 ? { kind: 'connecting' } : { kind: 'offline', reason } })
+        this.down((e as Error).message || 'Cannot reach Krewd')
         await new Promise<void>((resolve) => {
-          const t = setTimeout(resolve, backoff(attempt, 1000, 30_000))
+          const t = setTimeout(resolve, backoff(attempt, 500, 15_000))
           this.wake = () => { clearTimeout(t); resolve() }
         })
         this.wake = null
@@ -248,7 +323,155 @@ export class Store {
     }
   }
 
+  /** Connected (again): the state says so at once, unsent messages go, and the log goes to the server. */
+  private online(why: string, since?: number) {
+    clearTimeout(this.offlineTimer)
+    const downFor = this.downSince ? Date.now() - this.downSince : 0
+    this.downSince = 0
+    if (this.state.connection.kind !== 'online') {
+      connLog('online', { why, down_ms: downFor, took_ms: since ? Date.now() - since : undefined, live: this.useLive })
+      this.set({ phase: 'ready', connection: { kind: 'online' } })
+    }
+    this.flush()
+    void sendConnLog((entries) => this.api.call('POST', '/api/client-log', { body: { client: 'web', entries }, retry: false }))
+      .catch(() => undefined) // kept here and sent with the next connection
+  }
+
+  /**
+   * Not connected: "Reconnecting" (or "Connecting" before the first load) while it retries, "No network" when the
+   * computer has none, and "Offline" with the reason only after OFFLINE_AFTER_MS of failing.
+   */
+  private down(reason: string) {
+    if (!this.downSince) this.downSince = Date.now()
+    connLog('down', { reason, down_ms: Date.now() - this.downSince, online: navigator.onLine })
+    const show = () => {
+      const long = Date.now() - this.downSince >= OFFLINE_AFTER_MS
+      const loaded = this.state.phase === 'ready'
+      const connection: Connection = !navigator.onLine ? { kind: 'nonetwork' }
+        : long ? { kind: 'offline', reason } : loaded ? { kind: 'reconnecting', reason } : { kind: 'connecting' }
+      if (JSON.stringify(connection) !== JSON.stringify(this.state.connection)) this.set({ connection })
+    }
+    show()
+    clearTimeout(this.offlineTimer)
+    const left = OFFLINE_AFTER_MS - (Date.now() - this.downSince)
+    if (left > 0) this.offlineTimer = setTimeout(() => { if (this.downSince) show() }, left + 50)
+  }
+
+  /**
+   * The live connection: one WebSocket (see /api/live in docs/api.md) that brings every new event as it happens.
+   * Pings every PING_VISIBLE_MS while the tab is in front (PING_HIDDEN_MS behind), and a ping not answered within
+   * PONG_TIMEOUT_MS ends it. Resolves never; rejects when it ends ([Kicked] when ended on purpose).
+   */
+  private runLive(onReady: () => void): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      void resolve
+      let done = false
+      let pingTimer: ReturnType<typeof setTimeout> | undefined
+      let pongTimer: ReturnType<typeof setTimeout> | undefined
+      let helloTimer: ReturnType<typeof setTimeout> | undefined
+      let ws: WebSocket
+      const finish = (e: Error) => {
+        if (done) return
+        done = true
+        clearTimeout(pingTimer); clearTimeout(pongTimer); clearTimeout(helloTimer)
+        if (this.ws === ws) { this.ws = null; this.checkLive = null; this.closeReason = null }
+        try { ws.close() } catch { /* already closed */ }
+        reject(e)
+      }
+      const ping = (deadline: number) => {
+        if (done || ws.readyState !== WebSocket.OPEN) return
+        clearTimeout(pingTimer)
+        ws.send(JSON.stringify({ type: 'ping', id: Date.now() }))
+        if (!pongTimer) {
+          const sent = Date.now()
+          pongTimer = setTimeout(() => {
+            connLog('ping-timeout', { waited_ms: Date.now() - sent })
+            finish(new Error('Krewd stopped answering'))
+          }, deadline)
+        }
+        pingTimer = setTimeout(() => ping(PONG_TIMEOUT_MS), document.visibilityState === 'visible' ? PING_VISIBLE_MS : PING_HIDDEN_MS)
+      }
+      this.api.bearer().then((token) => {
+        if (done) return
+        const t0 = Date.now()
+        ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/live`)
+        this.ws = ws
+        this.closeReason = null
+        helloTimer = setTimeout(() => finish(new Error('Krewd did not answer in time')), HELLO_TIMEOUT_MS)
+        ws.onopen = () => ws.send(JSON.stringify({ type: 'hello', token, after: this.lastSeq }))
+        ws.onmessage = (m) => {
+          this.lastHeard = Date.now()
+          let msg: any
+          try { msg = JSON.parse(String(m.data)) } catch { return }
+          if (msg.type === 'ready') {
+            clearTimeout(helloTimer)
+            onReady()
+            connLog('live', { took_ms: Date.now() - t0 })
+            this.checkLive = (deadline: number) => ping(deadline)
+            this.online('live')
+            pingTimer = setTimeout(() => ping(PONG_TIMEOUT_MS), PING_VISIBLE_MS)
+          } else if (msg.type === 'events') {
+            ;(msg.events as KrewdEvent[]).forEach((e) => this.handle(e))
+            this.lastSeq = Math.max(this.lastSeq, msg.last_seq ?? 0)
+          } else if (msg.type === 'pong') {
+            clearTimeout(pongTimer)
+            pongTimer = undefined
+          } else if (msg.type === 'error') {
+            finish(new ApiError(msg.status ?? 0, msg.detail ?? 'Krewd refused the connection'))
+          }
+        }
+        ws.onerror = () => { /* onclose follows with the code */ }
+        ws.onclose = (ev) => {
+          const why = this.ws === ws ? this.closeReason : null
+          connLog('closed', { code: ev.code, why })
+          finish(why ? new Kicked() : new Error(ev.code === 1006 || ev.code === 1001 ? 'Cannot reach Krewd' : `The connection closed (${ev.code})`))
+        }
+      }, (e) => finish(e as Error))
+    })
+  }
+
+  /** Ends the live connection on purpose; the loop connects again at once. */
+  private closeLive(why: string) {
+    if (!this.ws) return
+    this.closeReason = why
+    try { this.ws.close() } catch { /* already closed */ }
+  }
+
+  /** An older server without /api/live: the long poll it knows. */
+  private async pollOnce(onAnswer: () => void) {
+    this.poll = new AbortController()
+    const r = await this.api.call<{ events: KrewdEvent[]; last_seq: number }>('GET', `/api/events?after=${this.lastSeq}&wait=25`,
+      { timeoutMs: 40_000, signal: this.poll.signal, retry: false })
+    onAnswer()
+    this.online('poll')
+    r.events.forEach((e) => this.handle(e))
+    this.lastSeq = Math.max(this.lastSeq, r.last_seq)
+  }
+
+  /** Everything at once (/api/snapshot); an older server gets the lists one call each. */
   private async loadAll() {
+    let snap: Snapshot
+    try {
+      snap = await this.api.call<Snapshot>('GET', '/api/snapshot', { timeoutMs: 15_000 })
+      this.useLive = true
+    } catch (e) {
+      if (!(e instanceof ApiError && e.status === 404)) throw e
+      this.useLive = false
+      snap = await this.loadOneByOne()
+    }
+    this.lastSeq = snap.last_seq
+    this.liveTasks.clear()
+    for (const s of snap.sessions) if (isBusy(s)) this.liveTask(s)
+    this.set({
+      engines: snap.engines, workdir: snap.workdir, sessions: sortSessions(snap.sessions), approvals: snap.approvals, needs: snap.needs,
+      proposals: snap.proposals, secrets: snap.secrets.filter((x) => x.status === 'pending'), asks: snap.asks.filter((x) => x.status === 'pending'),
+      routines: snap.routines, reminders: snap.reminders, prefs: snap.prefs, version: snap.version,
+    })
+    this.pushLive()
+    if (this.state.chat) await this.loadChat(this.state.chat.id)
+  }
+
+  private async loadOneByOne(): Promise<Snapshot> {
     const st = await this.api.call<{ last_seq: number; engines: EngineInfo[]; workdir: string }>('GET', '/api/state')
     const [sessions, approvals, needs, proposals, secrets, asks, routines, reminders, prefs, health] = await Promise.all([
       this.api.call<Session[]>('GET', '/api/sessions'),
@@ -256,24 +479,41 @@ export class Store {
       this.api.call<NeedItem[]>('GET', '/api/needs'),
       this.api.call<Proposal[]>('GET', '/api/proposals?status=pending'),
       this.api.call<SecretAsk[]>('GET', '/api/secrets'),
-      // An older server has no questions yet.
       this.api.call<Ask[]>('GET', '/api/asks').catch(() => [] as Ask[]),
       this.api.call<Routine[]>('GET', '/api/routines'),
-      // An older server has no reminders yet.
       this.api.call<Reminder[]>('GET', '/api/reminders').catch(() => [] as Reminder[]),
       this.api.call<Record<string, any>>('GET', '/api/prefs'),
       this.api.call<{ version: string }>('GET', '/api/health', { auth: false }),
     ])
-    this.lastSeq = st.last_seq
-    this.liveTasks.clear()
-    for (const s of sessions) if (isBusy(s)) this.liveTask(s)
+    return { ...st, sessions, approvals, needs, proposals, secrets, asks, routines, reminders, prefs, version: health.version }
+  }
+
+  /** The lists this browser kept from last time, shown at once while the first connection is made. */
+  private async restoreCache() {
+    const kept = await readState<CachedState>()
+    if (!kept || kept.device !== this.state.device?.id || this.state.phase !== 'loading') return
+    for (const s of kept.sessions) if (isBusy(s)) this.liveTask(s)
     this.set({
-      engines: st.engines, workdir: st.workdir, sessions: sortSessions(sessions), approvals, needs, proposals,
-      secrets: secrets.filter((x) => x.status === 'pending'), asks: asks.filter((x) => x.status === 'pending'), routines, reminders, prefs, version: health.version,
+      phase: 'ready', engines: kept.engines, workdir: kept.workdir, sessions: sortSessions(kept.sessions), needs: kept.needs,
+      routines: kept.routines, reminders: kept.reminders, prefs: kept.prefs, version: kept.version,
     })
-    void this.loadArchived()
     this.pushLive()
-    if (this.state.chat) await this.loadChat(this.state.chat.id)
+    connLog('restored', { sessions: kept.sessions.length, saved: kept.saved })
+    if (this.state.chat) void this.loadChat(this.state.chat.id)
+  }
+
+  /** Keeps the lists for the next load, a few seconds after they last changed. */
+  private saveCacheSoon() {
+    clearTimeout(this.cacheTimer)
+    this.cacheTimer = setTimeout(() => {
+      const s = this.state
+      if (s.phase !== 'ready' || !s.device) return
+      const kept: CachedState = {
+        device: s.device.id, saved: new Date().toISOString(), engines: s.engines, workdir: s.workdir, sessions: s.sessions,
+        needs: s.needs, routines: s.routines, reminders: s.reminders, prefs: s.prefs, version: s.version,
+      }
+      void saveState(kept)
+    }, 3000)
   }
 
   /** The agents' list again (their models fill in after a probe). */
@@ -383,6 +623,8 @@ export class Store {
     if (chat && sid === chat.id) {
       if (!this.timeline) this.pending.push(e)
       else if (this.timeline.apply(e)) {
+        this.chatEvents.push(e)
+        this.saveChatSoon(chat.id)
         this.set({ chat: { ...chat, items: this.timeline.snapshot() } })
         this.dropDelivered()
         this.markSeen()
@@ -391,6 +633,7 @@ export class Store {
   }
 
   private chatGone(id: string) {
+    void forgetChat(id)
     this.liveTasks.delete(id)
     this.set((st) => ({ sessions: st.sessions.filter((s) => s.id !== id), outbox: st.outbox.filter((m) => m.sessionId !== id) }))
     this.pushLive()
@@ -402,6 +645,7 @@ export class Store {
     if (this.state.chat?.id === id) return
     this.timeline = null
     this.pending = []
+    this.chatEvents = []
     if (!id) {
       this.set({ chat: null })
       return
@@ -410,28 +654,52 @@ export class Store {
     if (this.state.phase === 'ready') await this.loadChat(id)
   }
 
+  /**
+   * The open chat's timeline: first the copy kept in this browser (shown at once), then only the events after it from
+   * the server (the whole chat when there is no copy), a page at a time. Without the server the copy stays on screen.
+   */
   private async loadChat(id: string) {
     const timeline = new Timeline()
+    const kept = await readChat(id)
+    if (this.state.chat?.id !== id) return
+    const events: KrewdEvent[] = kept?.events.slice() ?? []
+    if (kept) {
+      events.forEach((e) => timeline.apply(e))
+      this.timeline = timeline
+      this.chatEvents = events
+      this.set({ chat: { id, items: timeline.snapshot(), loading: false } })
+    }
     try {
-      // The whole timeline, a page at a time (the server caps a page).
-      let after = 0
+      let after = kept?.lastSeq ?? 0
       for (let page = 0; page < 20; page++) {
         const r = await this.api.call<{ events: KrewdEvent[]; last_seq: number }>('GET', `/api/sessions/${id}/events?after=${after}&limit=5000`)
-        r.events.forEach((e) => timeline.apply(e))
+        r.events.forEach((e) => { if (timeline.apply(e)) events.push(e) })
         if (r.events.length < 5000) break
         after = r.last_seq
       }
     } catch (e) {
-      if (this.state.chat?.id === id) this.set({ chat: { id, items: [], loading: false, error: (e as Error).message } })
+      if (this.state.chat?.id !== id) return
+      if (kept) return // the copy stays; the live connection brings what is new once it is back
+      this.set({ chat: { id, items: [], loading: false, error: (e as Error).message } })
       return
     }
     if (this.state.chat?.id !== id) return
-    this.pending.forEach((e) => { if (e.session_id === id) timeline.apply(e) })
+    this.pending.forEach((e) => { if (e.session_id === id && timeline.apply(e)) events.push(e) })
     this.pending = []
     this.timeline = timeline
+    this.chatEvents = events
     this.set({ chat: { id, items: timeline.snapshot(), loading: false } })
+    this.saveChatSoon(id)
     this.dropDelivered()
     this.markSeen()
+  }
+
+  private saveChatSoon(id: string) {
+    clearTimeout(this.chatSaveTimer)
+    this.chatSaveTimer = setTimeout(() => {
+      if (this.state.chat?.id !== id || !this.timeline) return
+      void saveChat(id, { events: this.chatEvents, lastSeq: this.timeline.lastSeq })
+    }, 2000)
   }
 
   /** The open chat is on screen: tell the server it was seen up to the newest event (the unread dot goes, everywhere). */
@@ -517,7 +785,7 @@ export class Store {
   }
 
   private async flush() {
-    if (this.flushing || this.state.phase !== 'ready') return
+    if (this.flushing || this.state.phase !== 'ready' || this.state.connection.kind !== 'online') return
     this.flushing = true
     try {
       for (let attempt = 0; ; ) {

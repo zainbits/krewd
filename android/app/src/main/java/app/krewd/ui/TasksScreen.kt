@@ -459,9 +459,9 @@ private fun HomeHeader(connection: Connection, onOpenSettings: () -> Unit) {
             Box(Modifier.padding(horizontal = 12.dp)) { ConnectionDot(connection) }
         }
     }
-    if (connection is Connection.Offline) {
+    if (connection is Connection.Offline || connection is Connection.NoNetwork) {
         Text(
-            "Can't reach Krewd: ${connection.reason}",
+            if (connection is Connection.Offline) "Can't reach Krewd: ${connection.reason}" else "This phone has no network",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.error,
             modifier = Modifier.padding(start = 6.dp, top = 6.dp),

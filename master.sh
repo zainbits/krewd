@@ -398,7 +398,12 @@ status() {
   for u in "${UNITS[@]}"; do printf '%-22s %s\n' "$u" "$(systemctl --user is-active "$u" 2>/dev/null)"; done
   curl -fsS -m 3 "http://127.0.0.1:$(port)/api/health" 2>/dev/null && echo || say "server: not answering on $(port)"
   local ip; ip="$(hostname -I 2>/dev/null | awk '{print $1}')"
-  [[ "$(conf KREWD_TLS auto)" == off ]] && say "Home network: http://${ip:-<this machine>}:$(port)" || say "Home network: https://${ip:-<this machine>}:$(port)"
+  # Only when Krewd listens beyond loopback: with KREWD_HOST=127.0.0.1 the app reaches it through a proxy (KREWD_URLS).
+  local hosts; hosts="$(conf KREWD_HOST 127.0.0.1,lan)"
+  if [[ ",${hosts// /}," =~ ,(lan|0\.0\.0\.0|::|[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+), ]] && [[ ! ",${hosts// /}," =~ ^,(127\.0\.0\.1|::1|localhost)(,(127\.0\.0\.1|::1|localhost))*,$ ]]; then
+    [[ "$(conf KREWD_TLS auto)" == off ]] && say "Home network: http://${ip:-<this machine>}:$(port)" || say "Home network: https://${ip:-<this machine>}:$(port)"
+  fi
+  local url; for url in $(conf KREWD_URLS "" | tr ',' ' '); do say "Address:      $url"; done
   if has tailscale; then
     local dns; dns="$(tailscale status --json 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["Self"]["DNSName"].rstrip("."))' 2>/dev/null)"
     [[ -n "$dns" ]] && say "Tailscale:    https://$dns:$(port)"

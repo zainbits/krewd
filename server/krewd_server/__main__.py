@@ -137,11 +137,14 @@ async def serve() -> None:
     if plain:
         servers.append((_Server(uvicorn.Config(
             peer_marked(app), log_level="info", proxy_headers=False, timeout_keep_alive=KEEP_ALIVE_SECONDS,
+            ws_ping_interval=None, ws_ping_timeout=None,
         )), plain))
     if https:
         config = uvicorn.Config(
             tls_marked(app), log_level="info", proxy_headers=False, lifespan="on" if not plain else "off",
             ssl_certfile=str(settings.tls_cert), ssl_keyfile=str(settings.tls_key), timeout_keep_alive=KEEP_ALIVE_SECONDS,
+            # The live connection's clients ping on their own schedule (rarely in the background, to save battery).
+            ws_ping_interval=None, ws_ping_timeout=None,
         )
         servers.append((_Server(config), https))
     for address, _ in sockets:

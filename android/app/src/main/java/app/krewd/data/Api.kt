@@ -425,24 +425,78 @@ class KrewdApi(
     fun send(method: String, path: String, text: String, headers: Map<String, String>, readTimeoutMs: Int = 60_000): String =
         call(method, path, null, readTimeoutMs = readTimeoutMs, text = text, headers = headers)
 
-    fun state(): ServerState {
-        val o = obj("GET", "/api/state")
-        return ServerState(
-            lastSeq = o.optLong("last_seq"),
-            engines = o.optJSONArray("engines").objects().map {
-                EngineInfo(
-                    id = it.optString("id"),
-                    name = it.optString("name"),
-                    isDefault = it.optBoolean("default"),
-                    agent = AgentInfo.from(it.optJSONObject("agent")),
-                    config = ConfigOption.list(it.optJSONArray("config_options")),
-                    steering = it.optBoolean("steering"),
-                    problem = it.optStringOrNull("problem"),
-                    commands = AgentCommand.list(it.optJSONArray("commands")),
-                )
-            },
-            workdir = o.optString("workdir"),
-        )
+    fun state(): ServerState = serverState(obj("GET", "/api/state"))
+
+    private fun serverState(o: JSONObject) = ServerState(
+        lastSeq = o.optLong("last_seq"),
+        engines = o.optJSONArray("engines").objects().map {
+            EngineInfo(
+                id = it.optString("id"),
+                name = it.optString("name"),
+                isDefault = it.optBoolean("default"),
+                agent = AgentInfo.from(it.optJSONObject("agent")),
+                config = ConfigOption.list(it.optJSONArray("config_options")),
+                steering = it.optBoolean("steering"),
+                problem = it.optStringOrNull("problem"),
+                commands = AgentCommand.list(it.optJSONArray("commands")),
+            )
+        },
+        workdir = o.optString("workdir"),
+    )
+
+    /**
+     * Everything the app loads on connect in one call (GET /api/snapshot), or null from a server without it (it then
+     * loads the lists one by one). [Snapshot.raw] is the answer as it came, for the copy kept on the phone.
+     */
+    fun snapshot(timeoutMs: Int = 15_000): Snapshot? {
+        val text = try {
+            call("GET", "/api/snapshot", null, readTimeoutMs = timeoutMs)
+        } catch (e: ApiException) {
+            if (e.code == 404) return null
+            throw e
+        }
+        return parseSnapshot(JSONObject(text))
+    }
+
+    fun parseSnapshot(o: JSONObject) = Snapshot(
+        raw = o,
+        state = serverState(o),
+        version = o.optString("version"),
+        sessions = o.optJSONArray("sessions").objects().map(SessionInfo::from),
+        approvals = o.optJSONArray("approvals").objects().map(Approval::from),
+        secrets = o.optJSONArray("secrets").objects().map(SecretAsk::from),
+        asks = o.optJSONArray("asks").objects().map(AgentAsk::from),
+        proposals = o.optJSONArray("proposals").objects().map(Proposal::from),
+        routines = o.optJSONArray("routines").objects().map(Routine::from),
+        reminders = o.optJSONArray("reminders").objects().map(Reminder::from),
+        needs = o.optJSONArray("needs").objects().map(NeedItem::from),
+        prefs = o.optJSONObject("prefs") ?: JSONObject(),
+    )
+
+    /**
+     * Opens the live connection (/api/live) and says hello with this phone's session and the last event seen. The
+     * caller reads `ready`, `events`, `pong` and `error` messages from it (see docs/api.md).
+     */
+    fun openLive(after: Long, timeoutMs: Int): LiveSocket {
+        val url = baseUrl.trimEnd('/') + "/api/live"
+        val socket = LiveSocket.connect(url, pin, timeoutMs)
+        try {
+            socket.send(JSONObject().put("type", "hello").put("token", bearer()).put("after", after).toString())
+        } catch (e: Exception) {
+            socket.close()
+            throw e
+        }
+        return socket
+    }
+
+    /** The session ran out while the live connection was open (its `error` said 401): the next [openLive] makes a new one. */
+    fun dropSession() {
+        if (creds.paired) creds.session = null
+    }
+
+    /** The connection log entries the server does not have yet (temporary, see ConnLog). */
+    fun clientLog(entries: org.json.JSONArray) {
+        call("POST", "/api/client-log", JSONObject().put("client", "android").put("entries", entries), readTimeoutMs = 15_000)
     }
 
     fun sessions(): List<SessionInfo> = arr("GET", "/api/sessions").objects().map(SessionInfo::from)

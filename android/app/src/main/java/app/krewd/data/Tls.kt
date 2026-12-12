@@ -98,6 +98,14 @@ object Tls {
         return conn
     }
 
+    /** The socket factory for [pin] (or the system's when blank), for the live WebSocket ([LiveSocket]). */
+    fun socketFactory(pin: String): SSLSocketFactory =
+        if (pin.isBlank()) HttpsURLConnection.getDefaultSSLSocketFactory() else factory(pin)
+
+    /** The host name check that goes with [socketFactory]: the pinned certificate, else the normal check. */
+    fun hostnameVerifier(pin: String): HostnameVerifier =
+        if (pin.isBlank()) HttpsURLConnection.getDefaultHostnameVerifier() else verifier(pin)
+
     /** After a request: was the server the pinned one, one an authority vouches for, or plain HTTP? */
     fun verifiedBy(conn: HttpURLConnection, pin: String): Verified {
         if (conn !is HttpsURLConnection) return Verified.Plain

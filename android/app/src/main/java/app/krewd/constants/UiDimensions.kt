@@ -22,7 +22,7 @@ object ShellDimensions {
 
 object Timing {
     const val LONG_POLL_SECONDS = 25
-    /** How long the live connection stays after the app leaves the screen (an app switch), before it rests. */
+    /** Without the connection service (swiped away, Disconnect): how long the live connection stays after the app leaves the screen. */
     const val BACKGROUND_GRACE_MS = 20_000L
     /** How much later than the server's wait a long poll may answer before its connection counts as dead. */
     const val READ_MARGIN_MS = 6_000
@@ -35,10 +35,22 @@ object Timing {
     const val RACE_LIMIT_MS = 8_000L
     /** While on another route in the foreground, how often the home address is tried again. */
     const val HOME_CHECK_MS = 30_000L
-    /** A drop this short shows as Connecting, not Offline. */
-    const val QUIET_RECONNECT_MS = 8_000L
+    /** Not connected for this long shows Offline with the reason; before it, Reconnecting (Connecting the first time). */
+    const val OFFLINE_AFTER_MS = 15_000L
+    /** The live connection is checked this often while the app is on screen, and while it is in Recents. */
+    const val LIVE_PING_FRONT_MS = 15_000L
+    const val LIVE_PING_BACK_MS = 240_000L
+    /** A check not answered within this (on top of the wait) means the connection is dead. */
+    const val LIVE_PONG_MS = 5_000L
+    /** Back in front: a connection silent this long is checked at once and must answer within RESUME_CHECK_MS. */
+    const val RESUME_FRESH_MS = 5_000L
+    const val RESUME_CHECK_MS = 2_500L
+    /** Connect, TLS and the live connection's `ready` each must come within this. */
+    const val LIVE_HELLO_MS = 8_000
+    /** Away longer than this, a reconnect loads everything again (one snapshot) instead of replaying every event. */
+    const val RELOAD_AFTER_MS = 10 * 60_000L
     /** Waits between reconnects (plus up to 25% jitter); the first retry is at once. */
-    val RETRY_DELAYS_MS = longArrayOf(0, 1_000, 2_000, 5_000, 10_000, 20_000)
+    val RETRY_DELAYS_MS = longArrayOf(0, 500, 1_000, 2_000, 5_000, 10_000, 20_000)
     /** Waits between tries of one message or file upload (plus jitter). */
     val SEND_RETRY_MS = longArrayOf(1_000, 2_000, 5_000, 10_000, 30_000)
 

@@ -66,6 +66,8 @@ fun ConnectionDot(connection: Connection) {
     val (color, label) = when (connection) {
         is Connection.Online -> LocalKrewdColors.current.ok to "Online · ${connection.route}"
         Connection.Connecting -> MaterialTheme.colorScheme.outline to "Connecting"
+        is Connection.Reconnecting -> LocalKrewdColors.current.needs to "Reconnecting…"
+        Connection.NoNetwork -> MaterialTheme.colorScheme.outline to "No network"
         Connection.NotSetUp -> MaterialTheme.colorScheme.outline to "Set up"
         is Connection.Offline -> MaterialTheme.colorScheme.error to "Offline"
     }

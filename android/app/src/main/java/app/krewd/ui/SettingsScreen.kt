@@ -122,6 +122,8 @@ fun SettingsScreen(state: UiState, viewModel: KrewdViewModel, padding: PaddingVa
                         is Connection.Online -> "Connected over ${c.route}" + (if (c.secure) " (encrypted)" else "") + ". Krewd ${c.version}" +
                             (state.engines.takeIf { it.isNotEmpty() }?.joinToString(prefix = ". Agents: ") { it.name } ?: "")
                         is Connection.Offline -> "Offline: ${c.reason}"
+                        is Connection.Reconnecting -> "Reconnecting…" + (c.reason?.let { " ($it)" } ?: "")
+                        Connection.NoNetwork -> "This phone has no network. Krewd connects again when it is back."
                         Connection.Connecting -> "Connecting…"
                         Connection.NotSetUp -> if (saved.addresses.isNotEmpty() && saved.token.isBlank())
                             "Set this phone up with your passkey (Security, below)."
@@ -130,6 +132,7 @@ fun SettingsScreen(state: UiState, viewModel: KrewdViewModel, padding: PaddingVa
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                ConnectionLogView(viewModel)
                 // The connect code on this same phone: a QR app or terminal copies the link instead of opening it.
                 val pasteCode = { viewModel.pasteConnectCode(clipboard.getText()?.text) }
                 if (online) OutlinedButton(onClick = { pasteCode() }, modifier = Modifier.fillMaxWidth()) { Text("Paste connect code") }
@@ -343,4 +346,28 @@ private fun NumberField(value: Float, enabled: Boolean, label: String, onChange:
             .onFocusChanged { focused = it.isFocused }
             .semantics { contentDescription = label },
     )
+}
+
+/**
+ * The connection log (temporary, while reconnects are debugged): the newest entries, newest first, with Copy. The
+ * server gets the same entries (client-connection.log) once connected.
+ */
+@Composable
+private fun ConnectionLogView(viewModel: app.krewd.KrewdViewModel) {
+    var open by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    TextButton(onClick = { open = !open }) { Text(if (open) "Hide connection log" else "Connection log") }
+    if (!open) return
+    val entries = remember(open) { viewModel.connLog.all().takeLast(60).reversed() }
+    val lines = entries.joinToString("\n") { e ->
+        val t = e.optString("t").substringAfter('T').substringBefore('.')
+        val rest = e.keys().asSequence().filter { it != "t" && it != "kind" }.joinToString(" ") { k -> "$k=${e.opt(k)}" }
+        "$t ${e.optString("kind")} $rest"
+    }
+    Text(
+        lines.ifEmpty { "Nothing yet" },
+        style = MaterialTheme.typography.bodySmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace),
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    TextButton(onClick = { clipboard.setText(androidx.compose.ui.text.AnnotatedString(lines)) }) { Text("Copy log") }
 }

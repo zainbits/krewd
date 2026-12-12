@@ -41,6 +41,8 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         viewModel.inForeground = true
+        // Keeps the connection while Krewd is in Recents; started here, where a foreground start is allowed.
+        if (viewModel.state.value.settings.configured) LiveService.start(this)
     }
 
     override fun onResume() {

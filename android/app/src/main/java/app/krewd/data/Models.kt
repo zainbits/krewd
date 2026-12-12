@@ -606,6 +606,22 @@ data class AgentLogin(
 
 data class ServerState(val lastSeq: Long, val engines: List<EngineInfo>, val workdir: String)
 
+/** GET /api/snapshot: everything the app loads on connect, and [raw], the answer as it came (kept on the phone). */
+data class Snapshot(
+    val raw: JSONObject,
+    val state: ServerState,
+    val version: String,
+    val sessions: List<SessionInfo>,
+    val approvals: List<Approval>,
+    val secrets: List<SecretAsk>,
+    val asks: List<AgentAsk>,
+    val proposals: List<Proposal>,
+    val routines: List<Routine>,
+    val reminders: List<Reminder>,
+    val needs: List<NeedItem>,
+    val prefs: JSONObject,
+)
+
 fun JSONArray?.objects(): List<JSONObject> =
     if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
 

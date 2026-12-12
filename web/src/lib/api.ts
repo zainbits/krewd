@@ -89,6 +89,12 @@ export class Api {
     this.session = session
   }
 
+  /** The bearer for the live WebSocket (a browser cannot put headers on one); [fresh] makes a new session first. */
+  async bearer(fresh = false): Promise<string> {
+    if (fresh) this.session = null
+    return this.session ?? (await this.renew())
+  }
+
   async call<T = any>(method: string, path: string, o: CallOptions = {}): Promise<T> {
     const res = await this.fetch(method, path, o)
     if (res.status === 204) return undefined as T

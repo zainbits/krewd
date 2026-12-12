@@ -87,7 +87,8 @@ kbd { font-family: var(--mono); font-size: 12px; background: var(--surface-conta
 .conn { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border-radius: 999px; background: var(--surface-container); font-size: 12.5px; color: var(--on-surface-variant); }
 .conn .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--outline); }
 .conn-online .dot { background: var(--ok); }
-.conn-connecting .dot { background: var(--needs); animation: pulse 1.2s infinite; }
+.conn-connecting .dot, .conn-reconnecting .dot { background: var(--needs); animation: pulse 1.2s infinite; }
+.conn-nonetwork .dot { background: var(--outline); }
 .conn-offline .dot { background: var(--error); }
 .conn-offline { color: var(--error); }
 @keyframes pulse { 50% { opacity: 0.3; } }

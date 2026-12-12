@@ -43,10 +43,13 @@ export function Home({ openChat }: { openChat: string | null }) {
     const active = sessions.filter((s) => !s.archived)
     const pending = approvals.filter((a) => a.status === 'pending')
     const running = active.filter((s) => isBusy(s) && !pending.some((a) => a.session_id === s.id))
-    const rest = active.filter((s) => !running.includes(s) && !pending.some((a) => a.session_id === s.id))
+    const others = active.filter((s) => !running.includes(s) && !pending.some((a) => a.session_id === s.id))
+    // Unread chats (pinned ones too) have their own section on top, above Pinned, as on the phone.
+    const unread = others.filter((s) => s.unread)
+    const rest = others.filter((s) => !s.unread)
     const sorted = sortNeeds(needs)
     return {
-      pending, running,
+      pending, running, unread,
       pinned: rest.filter((s) => s.pinned),
       today: rest.filter((s) => !s.pinned && isToday(s.updated_at)),
       earlier: rest.filter((s) => !s.pinned && !isToday(s.updated_at)),
@@ -139,6 +142,7 @@ export function Home({ openChat }: { openChat: string | null }) {
       )}
 
       {sessions.length === 0 && <p className="muted empty">No tasks yet. Write one in the middle: it runs on your server with its terminal and browser.</p>}
+      {v.unread.length > 0 && <><SectionTitle text="Unread" count={v.unread.length} /><div className="rows">{v.unread.map((s) => <TaskRow key={s.id} s={s} open={s.id === openChat} />)}</div></>}
       {v.pinned.length > 0 && <><SectionTitle text="Pinned" /><div className="rows">{v.pinned.map((s) => <TaskRow key={s.id} s={s} open={s.id === openChat} />)}</div></>}
       {v.today.length > 0 && <><SectionTitle text="Today" /><div className="rows">{v.today.map((s) => <TaskRow key={s.id} s={s} open={s.id === openChat} />)}</div></>}
       {v.earlier.length > 0 && (showEarlier ? (

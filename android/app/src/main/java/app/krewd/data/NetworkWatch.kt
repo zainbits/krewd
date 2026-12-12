@@ -16,6 +16,9 @@ class NetworkWatch(context: Context, private val onChange: () -> Unit) {
     @Volatile private var started = false
     @Volatile private var wifi = false
 
+    /** The phone has a network at all (true until the first report, so a slow first callback never shows "No network"). */
+    val hasNetwork: Boolean get() = !started || current != null
+
     /** On Wi-Fi or Ethernet (where a home address and the mDNS search can work), as far as the phone knows. */
     val onLocalNetwork: Boolean get() = wifi
 
