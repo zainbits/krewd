@@ -6,7 +6,9 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
-import android.graphics.drawable.GradientDrawable
+import android.graphics.ColorFilter
+import android.graphics.PixelFormat
+import android.graphics.drawable.Drawable
 import android.text.Editable
 import android.text.InputType
 import android.text.SpannableStringBuilder
@@ -58,6 +60,8 @@ class RefEditText(context: Context) : EditText(context) {
     var onChange: (String, Int, Int) -> Unit = { _, _, _ -> }
     private var applying = false
     private val density = resources.displayMetrics.density
+    /** False while EditText's own constructor runs: it calls [onSelectionChanged] before these fields are set. */
+    private var ready = false
 
     init {
         background = null
@@ -88,6 +92,7 @@ class RefEditText(context: Context) : EditText(context) {
                 report()
             }
         })
+        ready = true
     }
 
     /** The text with every chip written out as its ref. */
@@ -184,7 +189,9 @@ class RefEditText(context: Context) : EditText(context) {
 
     override fun onSelectionChanged(selStart: Int, selEnd: Int) {
         super.onSelectionChanged(selStart, selEnd)
-        if (!applying && text != null) report()
+        // EditText's constructor sets the selection before this class's fields exist (onChange is still null then).
+        if (!ready || applying || text == null) return
+        report()
     }
 
     private fun report() {
@@ -369,13 +376,32 @@ fun RefField(
             e.setHintTextColor(hintColor.toArgb())
             e.hint = hint
             e.maxHeight = (maxHeightDp * e.resources.displayMetrics.density).toInt()
-            e.textCursorDrawable = GradientDrawable().apply {
-                setColor(ink.toArgb())
-                setSize((2 * e.resources.displayMetrics.density).toInt(), 1)
-            }
+            if ((e.textCursorDrawable as? LineCursor)?.color != ink.toArgb()) e.textCursorDrawable = LineCursor(e, ink.toArgb())
             e.show(value.text, value.selection.start, value.selection.end)
             if (looksChanged) e.refreshChips()
             e.highlight(commandRanges, ink.toArgb(), ink.copy(alpha = 0.16f).toArgb())
         },
     )
+}
+
+/**
+ * The caret: one text line tall at most. A line a picture made taller keeps its text at the bottom, and the caret
+ * stays there beside the text instead of running the picture's whole height.
+ */
+private class LineCursor(private val field: EditText, val color: Int) : Drawable() {
+    private val paint = Paint().apply { this.color = this@LineCursor.color }
+    private val width = (2 * field.resources.displayMetrics.density).toInt()
+
+    override fun draw(canvas: Canvas) {
+        val b = bounds
+        val font = field.paint.fontMetricsInt
+        val tall = (font.descent - font.ascent) + font.descent
+        canvas.drawRect(b.left.toFloat(), maxOf(b.top, b.bottom - tall).toFloat(), (b.left + width).toFloat(), b.bottom.toFloat(), paint)
+    }
+
+    override fun getIntrinsicWidth() = width
+    override fun setAlpha(alpha: Int) { paint.alpha = alpha }
+    override fun setColorFilter(colorFilter: ColorFilter?) { paint.colorFilter = colorFilter }
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity() = PixelFormat.TRANSLUCENT
 }
