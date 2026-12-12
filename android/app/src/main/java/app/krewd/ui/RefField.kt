@@ -1,0 +1,381 @@
+package app.krewd.ui
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.drawable.GradientDrawable
+import android.text.Editable
+import android.text.InputType
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.TextPaint
+import android.text.TextUtils
+import android.text.TextWatcher
+import android.text.style.BackgroundColorSpan
+import android.text.style.ForegroundColorSpan
+import android.text.style.ReplacementSpan
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.inputmethod.EditorInfo
+import android.widget.EditText
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.viewinterop.AndroidView
+import app.krewd.data.Refs
+
+/** How one ref in the composer's text looks: a chat (its agent's face and title), a file, or a picture. */
+sealed class RefLook {
+    data class Chat(val title: String, val face: KrewdLook?) : RefLook()
+    data class File(val name: String, val meta: String, val busy: Boolean = false, val failed: Boolean = false) : RefLook()
+    /** [bitmap] null while it loads. */
+    data class Picture(val bitmap: Bitmap?, val busy: Boolean = false, val failed: Boolean = false) : RefLook()
+}
+
+/** The chip colours, from the theme. */
+data class RefColors(val chip: Int, val text: Int, val muted: Int, val failed: Int, val onFailed: Int)
+
+private const val OBJECT = '￼'
+
+/**
+ * The composer's text box with chats, files and pictures inside the text (the web's RefInput): Compose's own text
+ * field cannot hold anything but text, so this is Android's EditText. Each ref is one object character with a
+ * [RefChip] over it, so the keyboard sees one character, Backspace takes a chip out whole and the caret never lands
+ * inside one. Its value outside is the draft's text with the refs written out (`[[file:L3]]`, `[[chat:<id>]]`,
+ * [Refs]); pictures are as tall as [PICTURE_DP] and make their line that tall.
+ */
+@SuppressLint("ViewConstructor")
+class RefEditText(context: Context) : EditText(context) {
+    var looks: (String, String) -> RefLook = { _, key -> RefLook.File(key, "") }
+    var colors = RefColors(0x33000000, 0xFF000000.toInt(), 0x99000000.toInt(), 0xFFFFDAD6.toInt(), 0xFF410002.toInt())
+    /** The text (refs written out) and the caret in it, after each change the owner makes. */
+    var onChange: (String, Int, Int) -> Unit = { _, _, _ -> }
+    private var applying = false
+    private val density = resources.displayMetrics.density
+
+    init {
+        background = null
+        setPadding(0, 0, 0, 0)
+        gravity = Gravity.TOP or Gravity.START
+        inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
+        setHorizontallyScrolling(false)
+        isVerticalScrollBarEnabled = true
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+        lineHeight = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 24f, resources.displayMetrics).toInt()
+        addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable) {
+                if (applying) return
+                applying = true
+                try {
+                    // An object character without its chip (typed, pasted) is not a ref: it goes.
+                    var i = s.length - 1
+                    while (i >= 0) {
+                        if (s[i] == OBJECT && s.getSpans(i, i + 1, RefChip::class.java).none { s.getSpanStart(it) == i }) s.delete(i, i + 1)
+                        i--
+                    }
+                } finally {
+                    applying = false
+                }
+                report()
+            }
+        })
+    }
+
+    /** The text with every chip written out as its ref. */
+    fun tokenText(): String = written(text, text.length)
+
+    private fun written(s: CharSequence, upTo: Int): String {
+        val sp = s as? Spanned ?: return s.substring(0, upTo)
+        val out = StringBuilder()
+        var i = 0
+        while (i < upTo) {
+            val c = s[i]
+            if (c == OBJECT) sp.getSpans(i, i + 1, RefChip::class.java).firstOrNull { sp.getSpanStart(it) == i }?.let { out.append(it.token) }
+            else out.append(c)
+            i++
+        }
+        return out.toString()
+    }
+
+    /** Where offset [at] of the written-out text is in the box. */
+    private fun boxOffset(written: String, at: Int): Int {
+        var box = 0
+        var i = 0
+        val refs = Refs.draftRefs(written)
+        while (i < at) {
+            val ref = refs.firstOrNull { it.range.first == i }
+            if (ref != null && ref.range.last < at) { i = ref.range.last + 1; box++ } else if (ref != null) break else { i++; box++ }
+        }
+        return box
+    }
+
+    /** Shows [value] (refs written out) with its caret, when it is not what the box already shows. */
+    fun show(value: String, selStart: Int, selEnd: Int) {
+        if (value != tokenText()) {
+            applying = true
+            try {
+                setText(build(value), BufferType.EDITABLE)
+            } finally {
+                applying = false
+            }
+        }
+        val a = boxOffset(value, selStart.coerceIn(0, value.length)).coerceIn(0, text.length)
+        val b = boxOffset(value, selEnd.coerceIn(0, value.length)).coerceIn(0, text.length)
+        if (selectionStart != a || selectionEnd != b) setSelection(minOf(a, b), maxOf(a, b))
+    }
+
+    private fun build(value: String): SpannableStringBuilder {
+        val out = SpannableStringBuilder()
+        var at = 0
+        for (ref in Refs.draftRefs(value)) {
+            out.append(value, at, ref.range.first)
+            val start = out.length
+            out.append(OBJECT)
+            out.setSpan(RefChip(value.substring(ref.range), ref.kind, ref.key), start, start + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            at = ref.range.last + 1
+        }
+        out.append(value, at, value.length)
+        return out
+    }
+
+    /** The chips draw again with [looks] (a title, an upload's state or a picture changed). */
+    fun refreshChips() {
+        val s = text
+        val chips = s.getSpans(0, s.length, RefChip::class.java)
+        if (chips.isEmpty()) return
+        applying = true
+        try {
+            chips.forEach { c ->
+                val a = s.getSpanStart(c)
+                val b = s.getSpanEnd(c)
+                s.removeSpan(c)
+                s.setSpan(RefChip(c.token, c.kind, c.key), a, b, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+        } finally {
+            applying = false
+        }
+    }
+
+    /** Colours [ranges] of the written-out text (the agent's commands), in [ink] on a light [wash]. */
+    fun highlight(ranges: List<IntRange>, ink: Int, wash: Int) {
+        val s = text
+        s.getSpans(0, s.length, CommandInk::class.java).forEach { s.removeSpan(it) }
+        s.getSpans(0, s.length, CommandWash::class.java).forEach { s.removeSpan(it) }
+        if (ranges.isEmpty()) return
+        val written = tokenText()
+        for (r in ranges) {
+            val a = boxOffset(written, r.first.coerceIn(0, written.length))
+            val b = boxOffset(written, (r.last + 1).coerceIn(0, written.length))
+            if (b > a && b <= s.length) {
+                s.setSpan(CommandInk(ink), a, b, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                s.setSpan(CommandWash(wash), a, b, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+        }
+    }
+
+    override fun onSelectionChanged(selStart: Int, selEnd: Int) {
+        super.onSelectionChanged(selStart, selEnd)
+        if (!applying && text != null) report()
+    }
+
+    private fun report() {
+        val s = text ?: return
+        val written = written(s, s.length)
+        val a = written(s, selectionStart.coerceIn(0, s.length)).length
+        val b = written(s, selectionEnd.coerceIn(0, s.length)).length
+        onChange(written, a, b)
+    }
+
+    private class CommandInk(color: Int) : ForegroundColorSpan(color)
+    private class CommandWash(color: Int) : BackgroundColorSpan(color)
+
+    /** One ref drawn over its object character: a pill (chat, file) or a picture. */
+    inner class RefChip(val token: String, val kind: String, val key: String) : ReplacementSpan() {
+        private val look = looks(kind, key)
+        private val label = TextPaint(Paint.ANTI_ALIAS_FLAG)
+        private fun dp(v: Float) = v * density
+
+        private fun chipText(paint: Paint): Pair<String, Float> {
+            label.set(paint)
+            label.textSize = paint.textSize * 0.88f
+            val (name, meta) = when (look) {
+                is RefLook.Chat -> look.title to ""
+                is RefLook.File -> look.name to look.meta
+                is RefLook.Picture -> "" to ""
+            }
+            val shown = TextUtils.ellipsize(name, label, dp(170f), TextUtils.TruncateAt.END).toString()
+            val metaWidth = if (meta.isNotEmpty()) dp(6f) + label.measureText(meta) else 0f
+            return shown to label.measureText(shown) + metaWidth
+        }
+
+        private fun pictureSize(): Pair<Float, Float> {
+            val h = dp(PICTURE_DP)
+            val bmp = (look as RefLook.Picture).bitmap ?: return h to h
+            val w = (h * bmp.width / bmp.height.coerceAtLeast(1)).coerceIn(dp(40f), dp(PICTURE_MAX_W_DP))
+            return w to h
+        }
+
+        override fun getSize(paint: Paint, text: CharSequence?, start: Int, end: Int, fm: Paint.FontMetricsInt?): Int {
+            val (w, h) = when (look) {
+                is RefLook.Picture -> pictureSize()
+                else -> {
+                    val (_, textW) = chipText(paint)
+                    val lead = if (look is RefLook.Chat) dp(18f + 6f) else 0f
+                    dp(8f) + lead + textW + dp(10f) to dp(CHIP_DP)
+                }
+            }
+            if (fm != null) {
+                val font = paint.fontMetricsInt
+                val textH = font.descent - font.ascent
+                if (h > textH) {
+                    // Taller than the text: the line grows upwards, the baseline stays at the bottom.
+                    val extra = h.toInt() - textH
+                    val up = if (look is RefLook.Picture) extra else extra / 2
+                    fm.ascent = font.ascent - up
+                    fm.top = minOf(font.top, fm.ascent)
+                    fm.descent = font.descent + (extra - up)
+                    fm.bottom = maxOf(font.bottom, fm.descent)
+                } else {
+                    fm.ascent = font.ascent; fm.top = font.top; fm.descent = font.descent; fm.bottom = font.bottom
+                }
+            }
+            return (w + dp(4f)).toInt()
+        }
+
+        override fun draw(canvas: Canvas, text: CharSequence?, start: Int, end: Int, x: Float, top: Int, y: Int, bottom: Int, paint: Paint) {
+            val left = x + dp(2f)
+            val font = paint.fontMetrics
+            when (look) {
+                is RefLook.Picture -> {
+                    val (w, h) = pictureSize()
+                    val rect = RectF(left, y + font.descent - h, left + w, y + font.descent)
+                    val radius = dp(10f)
+                    val bmp = look.bitmap
+                    val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+                    if (bmp != null) {
+                        val save = canvas.save()
+                        val path = android.graphics.Path().apply { addRoundRect(rect, radius, radius, android.graphics.Path.Direction.CW) }
+                        canvas.clipPath(path)
+                        // Cropped to fill, like the web's object-fit: cover.
+                        val scale = maxOf(w / bmp.width, h / bmp.height)
+                        val sw = w / scale
+                        val sh = h / scale
+                        val src = android.graphics.Rect(((bmp.width - sw) / 2).toInt(), ((bmp.height - sh) / 2).toInt(), ((bmp.width + sw) / 2).toInt(), ((bmp.height + sh) / 2).toInt())
+                        fill.isFilterBitmap = true
+                        if (look.busy) fill.alpha = 140
+                        canvas.drawBitmap(bmp, src, rect, fill)
+                        canvas.restoreToCount(save)
+                    } else {
+                        fill.color = colors.chip
+                        canvas.drawRoundRect(rect, radius, radius, fill)
+                    }
+                    if (look.failed) {
+                        fill.color = colors.failed; fill.alpha = 200
+                        canvas.drawRoundRect(rect, radius, radius, fill)
+                    }
+                }
+                else -> {
+                    val (shown, textW) = chipText(paint)
+                    val failed = look is RefLook.File && look.failed
+                    val lead = if (look is RefLook.Chat) dp(18f + 6f) else 0f
+                    val w = dp(8f) + lead + textW + dp(10f)
+                    val h = dp(CHIP_DP)
+                    val cy = y + (font.ascent + font.descent) / 2
+                    val rect = RectF(left, cy - h / 2, left + w, cy + h / 2)
+                    val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = if (failed) colors.failed else colors.chip }
+                    canvas.drawRoundRect(rect, h / 2, h / 2, fill)
+                    var tx = left + dp(8f)
+                    if (look is RefLook.Chat) {
+                        val face = look.face
+                        val side = dp(18f)
+                        if (face != null) drawStillFace(canvas, face, tx, cy - side / 2, side)
+                        else canvas.drawCircle(tx + side / 2, cy, side / 2, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = colors.muted })
+                        tx += side + dp(6f)
+                    }
+                    label.color = if (failed) colors.onFailed else if (look is RefLook.File && look.busy) colors.muted else colors.text
+                    val base = cy - (label.ascent() + label.descent()) / 2
+                    canvas.drawText(shown, tx, base, label)
+                    if (look is RefLook.File && look.meta.isNotEmpty()) {
+                        label.color = if (failed) colors.onFailed else colors.muted
+                        canvas.drawText(look.meta, tx + label.measureText(shown) + dp(6f), base, label)
+                    }
+                }
+            }
+        }
+    }
+
+    companion object {
+        const val PICTURE_DP = 72f
+        const val PICTURE_MAX_W_DP = 150f
+        const val CHIP_DP = 28f
+    }
+}
+
+/**
+ * [RefEditText] in Compose: [value] holds the draft's text with refs written out; [looks] draws each ref ([looksKey]
+ * changes when one should draw again); [commandRanges] are the agent's commands in the text, shown in [ink].
+ */
+@Composable
+fun RefField(
+    value: TextFieldValue,
+    onValueChange: (TextFieldValue) -> Unit,
+    looks: (String, String) -> RefLook,
+    looksKey: Any,
+    hint: String,
+    textColor: Color,
+    hintColor: Color,
+    ink: Color,
+    colors: RefColors,
+    commandRanges: List<IntRange>,
+    maxHeightDp: Int,
+    modifier: Modifier = Modifier,
+    textSizeSp: Float = 16f,
+    lineHeightSp: Float = 24f,
+    medium: Boolean = false,
+    minLines: Int = 1,
+    /** Focus and the keyboard as soon as it is shown (the new-task sheet). */
+    autoFocus: Boolean = false,
+) {
+    AndroidView(
+        factory = { context ->
+            RefEditText(context).apply {
+                setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, textSizeSp)
+                lineHeight = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, lineHeightSp, resources.displayMetrics).toInt()
+                if (medium) typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, 500, false)
+                this.minLines = minLines
+                if (autoFocus) post {
+                    requestFocus()
+                    context.getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.showSoftInput(this, 0)
+                }
+            }
+        },
+        modifier = modifier,
+        update = { e ->
+            e.onChange = { text, a, b -> onValueChange(TextFieldValue(text, TextRange(a, b))) }
+            e.colors = colors
+            val looksChanged = e.tag != looksKey
+            e.looks = looks
+            e.tag = looksKey
+            e.setTextColor(textColor.toArgb())
+            e.setHintTextColor(hintColor.toArgb())
+            e.hint = hint
+            e.maxHeight = (maxHeightDp * e.resources.displayMetrics.density).toInt()
+            e.textCursorDrawable = GradientDrawable().apply {
+                setColor(ink.toArgb())
+                setSize((2 * e.resources.displayMetrics.density).toInt(), 1)
+            }
+            e.show(value.text, value.selection.start, value.selection.end)
+            if (looksChanged) e.refreshChips()
+            e.highlight(commandRanges, ink.toArgb(), ink.copy(alpha = 0.16f).toArgb())
+        },
+    )
+}

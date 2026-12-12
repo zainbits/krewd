@@ -151,6 +151,20 @@ fun CrewFace(
     }
 }
 
+/** A still, idle face on a plain Android canvas, [sizePx] wide at ([left], [top]): the chat chips inside the
+ *  composer's text (RefField.kt), which an EditText draws. */
+fun drawStillFace(canvas: android.graphics.Canvas, look: KrewdLook, left: Float, top: Float, sizePx: Float) {
+    androidx.compose.ui.graphics.drawscope.CanvasDrawScope().draw(
+        androidx.compose.ui.unit.Density(1f), androidx.compose.ui.unit.LayoutDirection.Ltr,
+        androidx.compose.ui.graphics.Canvas(canvas), Size(sizePx, sizePx),
+    ) {
+        val u = sizePx / 100f
+        withTransform({ translate(left, top); scale(u, u, Offset.Zero) }) {
+            drawFace(look, FaceState.Idle, 0f, 1f, 0f, small = true)
+        }
+    }
+}
+
 @Composable
 private fun InfiniteTransition.loop(period: Int, label: String, seed: Float): State<Float> =
     if (period <= 0) remember { androidx.compose.runtime.mutableFloatStateOf(0f) }

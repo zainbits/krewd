@@ -158,6 +158,9 @@ async def run_prompt(request_id: int, sid: str, text: str, params: dict) -> None
     if links:
         update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "m3",
                      "content": {"type": "text", "text": " links=" + ",".join(links)}})
+    if "say-prompt" in text:  # the prompt's text as the agent got it, for checks of how a message reads
+        update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "m9",
+                     "content": {"type": "text", "text": " prompt<<" + text + ">>"}})
     if running.get(sid):
         update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "m4",
                      "content": {"type": "text", "text": " steered=" + "|".join(running[sid])}})

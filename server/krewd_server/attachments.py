@@ -122,11 +122,13 @@ class Attachments:
 
 
 def prompt_blocks(text: str, files: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """ACP prompt content: the message, a plain list of attached paths, and one resource link per file."""
+    """ACP prompt content: the message, a plain list of the attached paths it does not already name (files the owner
+    placed in the text are there by their path, see refs.inline), and one resource link per file."""
     if not files:
         return [{"type": "text", "text": text}]
-    listing = "\n".join(f"- {f['path']} ({f['mime']}, {f['size']} bytes)" for f in files)
-    body = (text + "\n\n" if text else "") + f"Attached files, saved on this machine:\n{listing}"
+    left = [f for f in files if f["path"] not in text]
+    listing = "\n".join(f"- {f['path']} ({f['mime']}, {f['size']} bytes)" for f in left)
+    body = text if not left else (text + "\n\n" if text else "") + f"Attached files, saved on this machine:\n{listing}"
     blocks: list[dict[str, Any]] = [{"type": "text", "text": body}]
     for f in files:
         blocks.append({

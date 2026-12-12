@@ -11,6 +11,7 @@ import { pipTabOf, store, useStore } from '../lib/store'
 import type { ChatItem } from '../lib/timeline'
 import { AgentOptions, CrewPicker } from './AgentOptions'
 import { Composer } from './Composer'
+import { plainRefs } from '../lib/refs'
 import { CrewFace, faceOf, lookFor } from './CrewFace'
 import { ChatRow } from './Rows'
 import { NoteLayer, NoteTray } from './Notes'
@@ -78,8 +79,8 @@ export function Chat({ id }: { id: string }) {
   const mineWaiting = mine.filter((m) => m.delivery === 'queue' && m.state !== 'failed')
   const mineInChat = mine.filter((m) => !mineWaiting.includes(m))
   const queued = [
-    ...waiting.map((m) => ({ key: m.key, text: m.text, files: m.attachments.length, item: m as typeof m | null })),
-    ...mineWaiting.map((m) => ({ key: `local-${m.clientId}`, text: m.text, files: m.attachments.length, item: null })),
+    ...waiting.map((m) => ({ key: m.key, text: plainRefs(m.text, m.attachments, m.chats), files: m.attachments.length, item: m as typeof m | null })),
+    ...mineWaiting.map((m) => ({ key: `local-${m.clientId}`, text: plainRefs(m.text, m.attachments, m.chats), files: m.attachments.length, item: null })),
   ]
   const lastText = useMemo(() => {
     for (let i = items.length - 1; i >= 0; i--) {
@@ -212,7 +213,7 @@ export function Chat({ id }: { id: string }) {
                   {m?.state === 'queued' && (
                     <>
                       <IconButton size="s" disabled={files > 0} label={files ? 'Has files: remove it and send again instead' : 'Edit (back into the composer)'}
-                        onClick={async () => { await store.withdraw(id, m.messageId!); setInject({ text: m.text, n: Date.now() }) }}><PencilSimple /></IconButton>
+                        onClick={async () => { await store.withdraw(id, m.messageId!); setInject({ text: plainRefs(m.text, m.attachments, m.chats), n: Date.now() }) }}><PencilSimple /></IconButton>
                       <IconButton size="s" label="Remove" onClick={() => store.withdraw(id, m.messageId!)}><X /></IconButton>
                     </>
                   )}

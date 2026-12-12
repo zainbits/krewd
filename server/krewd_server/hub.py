@@ -30,6 +30,7 @@ from . import routines as rtn
 from .alerts import Alerts, run_level
 from .acp import AcpError, AcpProcess, MethodNotFound
 from .tool_images import ToolImages, is_empty, split as split_images
+from . import refs
 from .attachments import Attachments, UnknownUpload, prompt_blocks
 from . import storage as store
 from .config import Profile, Settings
@@ -239,12 +240,16 @@ def _with_tabs(text: str, tabs: list[dict[str, Any]] | None) -> str:
 
 
 def _with_chats(text: str, chats: list[dict[str, Any]] | None) -> str:
-    """The message plus the Krewd chats the owner attached with @: ids to read, not their transcripts."""
+    """The message plus the Krewd chats the owner attached with @: ids to read, not their transcripts. Chats already
+    placed in the text (by their id, see refs.inline) are not listed again: they only get the line on reading one."""
     if not chats:
         return text
+    left = [c for c in chats if str(c.get("id")) not in text]
+    if not left:
+        return text + "\n\n(Read an attached chat only as far as you need, with `krewd chat history <chat id> --last 30`.)"
     lines = ["The owner attached these Krewd chats to this message. Read one only as far as you need, with "
              "`krewd chat history <chat id> --last 30`:"]
-    for c in chats:
+    for c in left:
         about = f", {c['relation']}" if c.get("relation") else ""
         lines.append(f"- \"{c.get('title') or 'Untitled'}\" (chat id {c.get('id')}{about})")
     return (text + "\n\n" if text else "") + "\n".join(lines)
@@ -275,10 +280,11 @@ def _merged(batch: list[Any]) -> tuple[str, list[Any], list[Any], list[Any], dic
     notes in front), all their files, tabs and chats. One message stays as it is."""
     first = batch[0]
     if len(batch) == 1:
-        return first["text"], first["attachments"], first["tabs"], first["chats"], first["meta"]
+        return (refs.inline(first["text"] or "", first["attachments"], first["chats"]), first["attachments"], first["tabs"],
+                first["chats"], first["meta"])
     parts, files, tabs, chats = [], [], [], []
     for m in batch:
-        text = _with_notes(m["text"] or "", (m["meta"] or {}).get("notes"))
+        text = _with_notes(refs.inline(m["text"] or "", m["attachments"], m["chats"]), (m["meta"] or {}).get("notes"))
         if text.strip():
             parts.append(text)
         files += m["attachments"] or []
@@ -298,6 +304,13 @@ def _clean_notes(notes: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
         if quote:
             out.append({"quote": quote, "note": str(n.get("note") or "").strip(), "ref": n.get("ref") or None})
     return out
+
+
+def _uuid_text(value: Any) -> str | None:
+    try:
+        return str(uuid.UUID(str(value)))
+    except ValueError:
+        return None
 
 
 def _short(session_id: Any) -> str:
@@ -999,8 +1012,10 @@ class Hub(RemindersMixin):
             await self.get_session(parent_id)
             if not any(str((c.get("id") if isinstance(c, dict) else c)) == str(parent_id) for c in chats or []):
                 chats = [{"id": str(parent_id)}, *(chats or [])]
+                text = refs.shift_chats(text, 1)
         session_id = await self._insert_session(
-            (title or "").strip()[:200] or _first_line(text, TITLE_MAX) or self._upload_name(attachments) or "New task",
+            (title or "").strip()[:200] or _first_line(refs.strip(text), TITLE_MAX) or self._upload_name(attachments)
+            or "New task",
             engine, mode, auto_approve, config, title_locked=bool((title or "").strip()),
         )
         if parent_id:
@@ -1534,7 +1549,10 @@ class Hub(RemindersMixin):
         except UnknownUpload as exc:
             raise NotFound(f"unknown upload {exc}") from None
         tabs = [{k: str(t.get(k) or "") for k in ("id", "title", "url")} for t in tabs or []]
+        sent_chats = [_uuid_text(c.get("id") if isinstance(c, dict) else c) for c in chats or []]
         chats = await self._chat_refs(session_id, chats)
+        kept = {c["id"]: i for i, c in enumerate(chats)}
+        text = refs.remap(text, len(files), {i: kept[cid] for i, cid in enumerate(sent_chats) if cid in kept})
         notes = _clean_notes(notes)
         if notes:  # kept with the message; the prompt puts them in front of its text
             meta = {**(meta or {}), "notes": notes}
@@ -1583,7 +1601,7 @@ class Hub(RemindersMixin):
         seq = await self.emit(session_id, "user", payload)
         await self.pool.execute("update messages set event_seq = $2 where id = $1", message_id, seq)
         noted = (notes[0]["note"] or notes[0]["quote"]) if notes else ""
-        preview = (preview or text or noted or ", ".join(f["name"] for f in files) or ", ".join(t["title"] or t["url"] for t in tabs)
+        preview = (preview or refs.plain(text, files, chats) or noted or ", ".join(f["name"] for f in files) or ", ".join(t["title"] or t["url"] for t in tabs)
                    or ", ".join(c["title"] for c in chats))
         await self.pool.execute(
             "update sessions set last_text = $2, updated_at = now(), archived = false where id = $1",
@@ -1646,7 +1664,8 @@ class Hub(RemindersMixin):
                 {
                     "sessionId": rt.agent_session,
                     "prompt": prompt_blocks(
-                        _prompt_text(text, row["tabs"], row["chats"], (row["meta"] or {}).get("notes")),
+                        _prompt_text(refs.inline(text, row["attachments"], row["chats"]), row["tabs"], row["chats"],
+                                     (row["meta"] or {}).get("notes")),
                         row["attachments"] or [],
                     ),
                     "_meta": {"steering": {"idleBehavior": "promptRequired"}},
@@ -2842,7 +2861,8 @@ class Hub(RemindersMixin):
                     who = f"Krewd chat \"{(p.get('meta') or {}).get('from_title') or 'another chat'}\""
                 if p.get("purpose") in ("compact", "switch"):
                     continue
-                out.append({"seq": r["seq"], "from": who, "text": _with_notes(p.get("text", ""), p.get("notes"))})
+                text = refs.inline(p.get("text", ""), p.get("attachments"), p.get("chats"))
+                out.append({"seq": r["seq"], "from": who, "text": _with_notes(text, p.get("notes"))})
             elif r["kind"] == "text":
                 if p.get("role") != "assistant":
                     continue
@@ -3079,8 +3099,9 @@ class Hub(RemindersMixin):
         source = row["session_id"]
         try:
             if row["kind"] == "new":
+                # The proposing chat goes first, so the owner's chats placed in the text move one along.
                 session = await self.create_session(
-                    text, engine or row["engine"], mode, False, config, chats=[{"id": str(source)}, *(chats or [])],
+                    refs.shift_chats(text, 1), engine or row["engine"], mode, False, config, chats=[{"id": str(source)}, *(chats or [])],
                     parent_id=source, returns=wants, title=title or None, told=False,
                 )
                 result_id = uuid.UUID(session["id"])

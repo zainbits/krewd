@@ -239,7 +239,7 @@ fun SentChatChips(chats: List<ChatRef>, exists: (String) -> Boolean, color: Colo
  * ripple keeps the shape. A chat this phone has no session for shows the chat icon.
  */
 @Composable
-private fun ChatChip(chat: ChatRef, there: Boolean, color: Color, background: Color, onOpen: (String) -> Unit) {
+internal fun ChatChip(chat: ChatRef, there: Boolean, color: Color, background: Color, onOpen: (String) -> Unit) {
     val shape = CircleShape
     val look = LocalChatLook.current(chat.id)
     Row(

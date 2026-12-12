@@ -129,6 +129,11 @@ import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.delay
 import app.krewd.data.NoticeItem
 import app.krewd.data.PendingFile
+import app.krewd.data.Refs
+import app.krewd.data.humanSize
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.runtime.key
 import app.krewd.data.ImageRef
 import app.krewd.data.PlanItem
 import app.krewd.data.SwitchItem
@@ -438,7 +443,6 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
                     val files = state.draft(session.id)
                     val tabs = state.draftTabs[session.id].orEmpty()
                     val chats = state.chatsOf(session.id)
-                    DraftChatChips(chats, onRemove = { viewModel.removeDraftChat(session.id, it) }, Modifier.padding(start = 4.dp, bottom = 4.dp))
                     if (tabs.isNotEmpty()) {
                         Row(Modifier.padding(start = 4.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             tabs.forEach { tab ->
@@ -523,6 +527,8 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
                         onDeliveryMenu = { deliveryOpen = !deliveryOpen },
                         commands = commands,
                         files = files,
+                        chats = chats,
+                        onRemoveChat = { viewModel.removeDraftChat(session.id, it) },
                         hasTabs = tabs.isNotEmpty() || chats.isNotEmpty() || notes.isNotEmpty(),
                         mentions = { typed ->
                             if (typed.isNotEmpty()) viewModel.loadArchived()
@@ -780,6 +786,9 @@ private fun Composer(
     onDeliveryMenu: () -> Unit,
     commands: List<AgentCommand>,
     files: List<PendingFile>,
+    /** Chats attached with @: like [files], each sits in the text where it was added (RefField). */
+    chats: List<ChatRef>,
+    onRemoveChat: (String) -> Unit,
     hasTabs: Boolean,
     mentions: (String) -> List<MentionCandidate>,
     engines: List<app.krewd.data.EngineInfo>,
@@ -806,8 +815,27 @@ private fun Composer(
         mutableStateOf(TextFieldValue(initialText, TextRange(initialText.length)))
     }
     fun edit(next: TextFieldValue) {
-        if (next.text != value.text) onDraft(next.text)
+        if (next.text != value.text) {
+            onDraft(next.text)
+            // A file or chat taken out of the text (Backspace over its chip) leaves the message too.
+            val kept = Refs.draftRefs(next.text).mapTo(HashSet()) { "${it.kind}:${it.key}" }
+            for (ref in Refs.draftRefs(value.text)) {
+                if ("${ref.kind}:${ref.key}" in kept) continue
+                if (ref.kind == "file") ref.key.removePrefix("L").toLongOrNull()?.let(onRemoveFile) else onRemoveChat(ref.key)
+            }
+        }
         value = next
+    }
+    // Each file or chat added (picked, taken with the camera, @) goes into the text at the caret, as a chip.
+    LaunchedEffect(sessionId, files.map { it.localId }, chats.map { it.id }) {
+        val placed = Refs.draftRefs(value.text).mapTo(HashSet()) { "${it.kind}:${it.key}" }
+        val missing = files.filter { "file:L${it.localId}" !in placed }.map { Refs.fileToken(it.localId) } +
+            chats.filter { "chat:${it.id}" !in placed }.map { Refs.chatToken(it.id) }
+        if (missing.isEmpty()) return@LaunchedEffect
+        val t = value.text
+        val at = value.selection.end.coerceIn(0, t.length)
+        val insert = (if (at > 0 && !t[at - 1].isWhitespace()) " " else "") + missing.joinToString(" ") + " "
+        edit(TextFieldValue(t.substring(0, at) + insert + t.substring(at), TextRange(at + insert.length)))
     }
     // Words voice input hears go in at the end (the cursor follows when it was at the end), and are saved with the
     // draft like typed text.
@@ -831,11 +859,9 @@ private fun Composer(
     val mention = if (value.selection.collapsed) mentionQuery(text, value.selection.start) else null
     val query = if (value.selection.collapsed && mention == null) commandQuery(text, value.selection.start) else null
     val matches = remember(commands, query) { matchCommands(commands, query) }
-    // The agent's own commands and skills show as pills, so they read apart from plain text.
-    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    // The agent's own commands and skills show in colour, so they read apart from plain text.
     val ranges = remember(text, commands) { commandRanges(text, commands) }
     val ink = MaterialTheme.colorScheme.primary
-    val highlight = remember(commands, ink) { CommandHighlight(commands, ink) }
     val uploading = files.any { it.uploading }
     // A file the server refused must be removed first; files still uploading go with the message when done.
     val refused = files.any { it.error != null }
@@ -846,8 +872,6 @@ private fun Composer(
         val hintColor = colors.onSurfaceVariant
         CompositionLocalProvider(LocalContentColor provides textColor) {
         Column(Modifier.animateContentSize().padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 6.dp)) {
-            // Attached files fill the composer's top, so it grows instead of stacking chips above it.
-            AttachmentTray(files, onRemove = onRemoveFile, modifier = Modifier.padding(top = 6.dp, bottom = 2.dp))
             if (mention != null) {
                 ChatSuggestions(mentions(mention.typed), engines, onPick = {
                     edit(removeMention(value, mention))
@@ -856,31 +880,48 @@ private fun Composer(
             } else if (query != null) {
                 CommandSuggestions(matches, onPick = { edit(applyCommand(value, query, it)) }, Modifier.padding(top = 2.dp))
             }
-            BasicTextField(
+            // Pictures for their chips, small (the chip is 72 dp tall).
+            val pictures = files.filter { it.isImage }.associate { f ->
+                f.localId to key(f.localId) {
+                    (rememberImage(ImageRef.Local(f.uri!!, f.name, f.mime), 360) as? ImageLoad.Ready)?.bitmap?.asAndroidBitmap()
+                }
+            }
+            val chatLook = LocalChatLook.current
+            val chatTitle = LocalChatTitles.current
+            val faces = chats.associate { it.id to chatLook(it.id) }
+            RefField(
                 value = value,
                 onValueChange = ::edit,
-                visualTransformation = highlight,
-                onTextLayout = { layout = it },
-                textStyle = MaterialTheme.typography.bodyLarge.copy(color = textColor),
-                cursorBrush = SolidColor(colors.primary),
-                maxLines = 8,
-                modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 8.dp),
-                decorationBox = { field ->
-                    Box {
-                        if (text.isEmpty()) {
-                            Text(
-                                when {
-                                    voiceMode -> "What is heard comes here · edit, then Send"
-                                    busy -> "Steer the agent…"
-                                    else -> "Reply to Krewd · @ adds a chat"
-                                },
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = hintColor,
-                            )
+                looks = { kind, key ->
+                    if (kind == "chat") {
+                        val chat = chats.firstOrNull { it.id == key }
+                        RefLook.Chat(chatTitle(key) ?: chat?.title ?: "Chat", faces[key] ?: chatLook(key))
+                    } else {
+                        val f = files.firstOrNull { "L${it.localId}" == key }
+                        when {
+                            f == null -> RefLook.File("File not here any more", "", failed = true)
+                            f.isImage -> RefLook.Picture(pictures[f.localId], busy = f.uploading, failed = f.error != null)
+                            else -> RefLook.File(f.name, if (f.error != null) "not uploaded" else if (f.uploading) "uploading…" else humanSize(f.size),
+                                busy = f.uploading, failed = f.error != null)
                         }
-                        Box(Modifier.commandPills(layout, ranges, ink.copy(alpha = 0.16f))) { field() }
                     }
                 },
+                looksKey = listOf(files, chats, pictures.mapValues { it.value != null }, faces),
+                hint = when {
+                    voiceMode -> "What is heard comes here · edit, then Send"
+                    busy -> "Steer the agent…"
+                    else -> "Reply to Krewd · @ adds a chat"
+                },
+                textColor = textColor,
+                hintColor = hintColor,
+                ink = ink,
+                colors = RefColors(
+                    chip = colors.surfaceContainerHighest.toArgb(), text = colors.onSurface.toArgb(), muted = colors.onSurfaceVariant.toArgb(),
+                    failed = colors.errorContainer.toArgb(), onFailed = colors.onErrorContainer.toArgb(),
+                ),
+                commandRanges = ranges,
+                maxHeightDp = 200,
+                modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 8.dp),
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 StretchIconButton(onClick = onAdd, icon = R.drawable.ic_ph_plus_24, active = addOpen,
@@ -1008,7 +1049,7 @@ private fun QueueStrip(
             waiting.forEach { m ->
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        m.text.ifBlank { if (m.attachments.isNotEmpty()) "(files)" else "" },
+                        Refs.plain(m.text, m.attachments.map { it.name }, m.chats).ifBlank { if (m.attachments.isNotEmpty()) "(files)" else "" },
                         style = MaterialTheme.typography.bodyMedium,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -1303,7 +1344,10 @@ private fun UserRow(
                 }
                 if (item.notes.isNotEmpty()) SentNotes(item.notes, onBubble, onJump)
                 if (item.voice) VoiceMark(onBubble)
-                if (item.text.isNotBlank()) {
+                val placed = remember(item.text) { if (Refs.hasSentRefs(item.text)) Refs.segments(item.text) else null }
+                if (placed != null) {
+                    PlacedText(placed, item.attachments, item.chats, known, onBubble, onOpenChat)
+                } else if (item.text.isNotBlank()) {
                     val ranges = remember(item.text, commands) { commandRanges(item.text, commands) }
                     var laid by remember { mutableStateOf<TextLayoutResult?>(null) }
                     SelectionContainer {
@@ -1315,8 +1359,12 @@ private fun UserRow(
                         )
                     }
                 }
-                if (item.chats.isNotEmpty()) SentChatChips(item.chats, known, onBubble, onOpenChat)
-                if (item.attachments.isNotEmpty()) SentFiles(item.attachments, onBubble)
+                // What the text does not place shows under it, as before.
+                val refs = placed.orEmpty().filterIsInstance<Refs.Seg.Ref>()
+                val restChats = item.chats.filterIndexed { n, _ -> refs.none { it.kind == "chat" && it.n == n } }
+                val restFiles = item.attachments.filterIndexed { n, _ -> refs.none { it.kind == "file" && it.n == n } }
+                if (restChats.isNotEmpty()) SentChatChips(restChats, known, onBubble, onOpenChat)
+                if (restFiles.isNotEmpty()) SentFiles(restFiles, onBubble)
                 DeliveryLine(item, busy, onBubble)
             }
         }

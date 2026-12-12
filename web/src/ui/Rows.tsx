@@ -18,6 +18,7 @@ import { navigate } from './nav'
 import { reviewProposal } from './NewTask'
 import { openPreview } from './Preview'
 import { Button, Chip, Chips } from './kit'
+import { hasRefs, segments } from '../lib/refs'
 
 const IMAGE = /\.(png|jpe?g|gif|webp|avif|bmp)$/i
 const baseName = (p: string) => p.split('/').pop() ?? p
@@ -35,14 +36,14 @@ function useBlob(path: string | null) {
   return { url, failed }
 }
 
-function Thumb({ path, name, all, at }: { path: string; name: string; all: { path: string; name: string }[]; at: number }) {
+function Thumb({ path, name, all, at, className }: { path: string; name: string; all: { path: string; name: string }[]; at: number; className?: string }) {
   const { url, failed } = useBlob(path)
   const open = async () => {
     const list = await Promise.all(all.map(async (x) => ({ src: await store.blobUrl(x.path), name: x.name })))
     openLightbox(list, at)
   }
   if (failed) return <Chip icon={<FileIcon />}>{name}</Chip>
-  return <button className="thumb" onClick={open} title={name}>{url ? <img src={url} alt={name} /> : <span className="spinner" />}</button>
+  return <button className={`thumb${className ? ` ${className}` : ''}`} onClick={open} title={name}>{url ? <img src={url} alt={name} /> : <span className="spinner" />}</button>
 }
 
 export function SentFiles({ files }: { files: FileRef[] }) {
@@ -59,22 +60,43 @@ export function SentFiles({ files }: { files: FileRef[] }) {
   )
 }
 
-function ChatChips({ chats }: { chats: ChatRef[] }) {
+function ChatChip({ chat: c, className }: { chat: ChatRef; className?: string }) {
   const sessions = useStore((s) => s.sessions)
   const engines = useStore((s) => s.engines)
+  const s = sessions.find((x) => x.id === c.id)
   return (
-    <Chips>
-      {chats.map((c) => {
-        const s = sessions.find((x) => x.id === c.id)
+    <Chip className={`chat-chip${className ? ` ${className}` : ''}`} disabled={!s} onClick={() => navigate(`/chat/${c.id}`)} title={s ? 'Open the chat' : 'That chat is gone'}
+      icon={<CrewFace look={lookFor(s?.engine ?? c.engine, engines)} state="idle" size={16} animate={false} />} meta={c.relation || undefined}
+      trailing={s ? <CaretRight className="chip-go" aria-hidden /> : undefined}>
+      {s?.title ?? c.title ?? 'Chat'}
+    </Chip>
+  )
+}
+
+function ChatChips({ chats }: { chats: ChatRef[] }) {
+  return <Chips>{chats.map((c) => <ChatChip key={c.id} chat={c} />)}</Chips>
+}
+
+/** A sent message's text with its files and chats where the owner placed them (lib/refs): pictures and chips in
+ *  the line. */
+function PlacedText({ text, files, chats }: { text: string; files: FileRef[]; chats: ChatRef[] }) {
+  const pics = files.filter((f) => f.path && (IMAGE.test(f.name) || f.mime?.startsWith('image/')))
+  const all = pics.map((f) => ({ path: `/api/attachments/${encodeURIComponent(baseName(f.path))}`, name: f.name }))
+  return (
+    <div className="bubble-text">
+      {segments(text).map((seg, i) => {
+        if ('text' in seg) return <span key={i}>{seg.text}</span>
+        if (seg.kind === 'chat') return chats[seg.n] ? <ChatChip key={i} chat={chats[seg.n]} className="inline-ref" /> : null
+        const f = files[seg.n]
+        if (!f) return null
+        const at = pics.indexOf(f)
+        if (at >= 0) return <Thumb key={i} path={all[at].path} name={f.name} all={all} at={at} className="inline-ref" />
         return (
-          <Chip key={c.id} className="chat-chip" disabled={!s} onClick={() => navigate(`/chat/${c.id}`)} title={s ? 'Open the chat' : 'That chat is gone'}
-            icon={<CrewFace look={lookFor(s?.engine ?? c.engine, engines)} state="idle" size={16} animate={false} />} meta={c.relation}
-            trailing={s ? <CaretRight className="chip-go" aria-hidden /> : undefined}>
-            {s?.title ?? c.title ?? 'Chat'}
-          </Chip>
+          <Chip key={i} className="inline-ref" tone="onColor" icon={<FileIcon />} meta={f.size != null ? bytes(f.size) : undefined} title="Download"
+            onClick={f.path ? () => store.download(`/api/attachments/${encodeURIComponent(baseName(f.path))}`, f.name) : undefined}>{f.name}</Chip>
         )
       })}
-    </Chips>
+    </div>
   )
 }
 
@@ -116,9 +138,19 @@ export function UserBubble({ item, busy, local }: { item: Extract<ChatItem, { ty
           </div>
         )}
         {item.voice && <div className="voice-mark"><Microphone weight="fill" /> voice</div>}
-        {item.text && <div className="bubble-text">{item.text}</div>}
-        {item.chats.length > 0 && <ChatChips chats={item.chats} />}
-        {item.attachments.length > 0 && <SentFiles files={item.attachments} />}
+        {item.text && (hasRefs(item.text)
+          ? <PlacedText text={item.text} files={item.attachments} chats={item.chats} />
+          : <div className="bubble-text">{item.text}</div>)}
+        {(() => {
+          // What the text does not place shows under it, as before.
+          const placed = segments(item.text)
+          const chats = item.chats.filter((_, n) => !placed.some((p) => 'kind' in p && p.kind === 'chat' && p.n === n))
+          const files = item.attachments.filter((_, n) => !placed.some((p) => 'kind' in p && p.kind === 'file' && p.n === n))
+          return <>
+            {chats.length > 0 && <ChatChips chats={chats} />}
+            {files.length > 0 && <SentFiles files={files} />}
+          </>
+        })()}
         <Delivery state={item.state} how={item.how} delivery={item.delivery} busy={busy} />
         {failed && local && <div className="row-buttons"><Button variant="text" size="s" onClick={(e) => { e.stopPropagation(); store.discard(local.clientId) }}>Discard</Button></div>}
       </div>

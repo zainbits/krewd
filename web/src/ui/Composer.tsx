@@ -1,31 +1,46 @@
 /**
  * Writing to an agent (the app's Composer): the text on top, controls under it. Unsent text, attached files and
  * chats are kept in this browser per chat (localStorage), so leaving the chat or reloading loses nothing. Files upload
- * as soon as they are picked, dropped, pasted or taken with the camera (the + menu). Enter sends, Shift+Enter is a new
- * line; @ attaches another chat and /
- * suggests the agent's own commands. While a turn runs, a message steers into it, waits for it, or interrupts it.
+ * as soon as they are picked, dropped, pasted or taken with the camera (the + menu). Chats (@) and files sit in the
+ * text where they were added, as chips and pictures (RefInput), and the agent reads them in that spot (lib/refs).
+ * Enter sends, Shift+Enter is a new line; / suggests the agent's own commands. While a turn runs, a message steers
+ * into it, waits for it, or interrupts it.
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ArrowUp, Paperclip, Stop, File as FileIcon, CaretDown, ArrowsInSimple, Image as ImageIcon, Plus, Camera } from '@phosphor-icons/react'
+import { ArrowUp, Paperclip, Stop, File as FileIcon, CaretDown, ArrowsInSimple, Image as ImageIcon, Plus, Camera, X } from '@phosphor-icons/react'
 import type { AgentCommand, ChatRef, EngineInfo, Session } from '../lib/models'
 import { store, useStore, type Upload } from '../lib/store'
 import { bytes } from '../lib/format'
 import { CrewFace, lookFor } from './CrewFace'
-import { Button, Chip, IconButton, Menu, MenuItem, Pill, PopCard, Popover, Tile } from './kit'
+import { Button, Chip, IconButton, Menu, MenuItem, Pill, PopCard, Popover } from './kit'
 import { CameraDialog } from './Camera'
 import { openLightbox } from './Lightbox'
+import { RefInput, type RefInputHandle } from './RefInput'
+import { draftRefs, draftWords, outgoing } from '../lib/refs'
 
-interface Draft { text: string; uploads: Upload[]; chats: ChatRef[] }
+/** An upload in a draft: [key] is its place in the text (`[[file:KEY]]`), given when it is picked. */
+type DraftUpload = Upload & { key: string }
+interface Draft { text: string; uploads: DraftUpload[]; chats: ChatRef[] }
 interface Pending { key: string; name: string; size: number; error?: string }
 
 const draftKey = (k: string) => `krewd.draft.${k}`
 const isImage = (name: string, mime?: string | null) => !!mime?.startsWith('image/') || /\.(png|jpe?g|gif|webp|avif|bmp)$/i.test(name)
-/** Pictures picked in this tab, by upload id: shown as tiles until sent (a reload shows them as files). */
+/** Pictures picked in this tab, by their key in the draft: shown in the text until sent (a reload shows them as files). */
 const previews = new Map<string, string>()
 export function readDraft(k: string, initial = ''): Draft {
   try {
     const d = JSON.parse(localStorage.getItem(draftKey(k)) ?? 'null')
-    if (d && typeof d.text === 'string') return { text: d.text, uploads: d.uploads ?? [], chats: d.chats ?? [] }
+    if (d && typeof d.text === 'string') {
+      // A draft from before refs sat in the text: its files and chats go at its end.
+      let text: string = d.text
+      const uploads: DraftUpload[] = (d.uploads ?? []).map((u: DraftUpload) => ({ ...u, key: u.key ?? u.id }))
+      const chats: ChatRef[] = d.chats ?? []
+      const placed = draftRefs(text)
+      const missing = [...uploads.filter((u) => !placed.has(`file:${u.key}`)).map((u) => `[[file:${u.key}]]`),
+        ...chats.filter((c) => !placed.has(`chat:${c.id}`)).map((c) => `[[chat:${c.id}]]`)]
+      if (missing.length) text = `${text}${text && !text.endsWith(' ') ? ' ' : ''}${missing.join(' ')} `
+      return { text, uploads, chats }
+    }
   } catch { /* none */ }
   return { text: initial, uploads: [], chats: [] }
 }
@@ -41,14 +56,14 @@ const DELIVERY = [
   { id: 'interrupt', label: 'Interrupt', hint: 'Stop this turn, then send' },
 ] as const
 
-type Suggest = { kind: 'chat'; start: number; query: string } | { kind: 'command'; start: number; query: string }
+/** A suggestion list for what was typed before the caret; [typed]: how many characters a pick replaces. */
+type Suggest = { kind: 'chat'; typed: number; query: string; lead: string } | { kind: 'command'; typed: number; query: string; lead: string }
 
-function suggestAt(text: string, caret: number): Suggest | null {
-  const before = text.slice(0, caret)
+function suggestAt(before: string): Suggest | null {
   const at = /(^|\s)@([^\s@]{0,40})$/.exec(before)
-  if (at) return { kind: 'chat', start: caret - at[2].length - 1, query: at[2].toLowerCase() }
+  if (at) return { kind: 'chat', typed: at[2].length + 1, query: at[2].toLowerCase(), lead: '@' }
   const cmd = /(^|\n)([/$][\w:.-]{0,40})$/.exec(before)
-  if (cmd) return { kind: 'command', start: caret - cmd[2].length, query: cmd[2].toLowerCase() }
+  if (cmd) return { kind: 'command', typed: cmd[2].length, query: cmd[2].toLowerCase(), lead: cmd[2][0] }
   return null
 }
 
@@ -89,7 +104,7 @@ export function Composer(props: {
   const [pick, setPick] = useState(0)
   const [sending, setSending] = useState(false)
   const [dragging, setDragging] = useState(false)
-  const area = useRef<HTMLTextAreaElement>(null)
+  const area = useRef<RefInputHandle>(null)
   const fileInput = useRef<HTMLInputElement>(null)
   const sessions = useStore((s) => s.sessions)
   const engines = useStore((s) => s.engines)
@@ -103,23 +118,19 @@ export function Composer(props: {
     area.current?.focus()
   }, [props.inject?.n]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (!props.steering && delivery === 'steer') setDelivery('queue') }, [props.steering, delivery])
-  useEffect(() => {
-    const el = area.current
-    if (!el) return
-    el.style.height = 'auto'
-    el.style.height = `${Math.min(el.scrollHeight, 320)}px`
-  }, [draft.text])
   useEffect(() => { if (props.autoFocus) area.current?.focus() }, [draftId, props.autoFocus])
 
+  const placed = useMemo(() => draftRefs(draft.text), [draft.text])
   const addFiles = (files: FileList | File[]) => {
     for (const file of Array.from(files)) {
       const key = crypto.randomUUID()
+      if (isImage(file.name, file.type)) previews.set(key, URL.createObjectURL(file))
       setPending((p) => [...p, { key, name: file.name || 'file', size: file.size }])
+      area.current?.insertRef('file', key)
       store.upload(file).then(
         (u) => {
-          if (isImage(file.name, file.type)) previews.set(u.id, URL.createObjectURL(file))
           setPending((p) => p.filter((x) => x.key !== key))
-          setDraft((d) => ({ ...d, uploads: [...d.uploads, u] }))
+          setDraft((d) => ({ ...d, uploads: [...d.uploads, { ...u, key }] }))
         },
         (e) => setPending((p) => p.map((x) => (x.key === key ? { ...x, error: (e as Error).message } : x))),
       )
@@ -130,7 +141,7 @@ export function Composer(props: {
     if (!suggest) return []
     if (suggest.kind === 'chat') {
       return sessions
-        .filter((s) => s.id !== props.excludeChat && !draft.chats.some((c) => c.id === s.id))
+        .filter((s) => s.id !== props.excludeChat && !placed.has(`chat:${s.id}`))
         .filter((s) => !suggest.query || s.title.toLowerCase().includes(suggest.query))
         .slice(0, 8)
         .map((s) => ({ key: s.id, session: s }))
@@ -139,39 +150,36 @@ export function Composer(props: {
       .filter((c) => c.name.toLowerCase().startsWith(suggest.query.slice(0)) || `/${c.name}`.toLowerCase().startsWith(suggest.query) || `$${c.name}`.toLowerCase().startsWith(suggest.query))
       .slice(0, 8)
       .map((c) => ({ key: c.name, command: c }))
-  }, [suggest, sessions, props.commands, draft.chats, props.excludeChat])
+  }, [suggest, sessions, props.commands, placed, props.excludeChat])
 
-  const onText = (text: string, caret: number) => {
+  const onText = (text: string) => {
     setDraft((d) => ({ ...d, text }))
-    setSuggest(suggestAt(text, caret))
+    setSuggest(suggestAt(area.current?.before() ?? ''))
     setPick(0)
   }
 
   const choose = (i: number) => {
     const m: any = matches[i]
     if (!m || !suggest) return
-    const caret = area.current?.selectionStart ?? draft.text.length
     if (m.session) {
       const s: Session = m.session
-      const text = draft.text.slice(0, suggest.start) + draft.text.slice(caret)
-      setDraft((d) => ({ ...d, text, chats: [...d.chats, { id: s.id, title: s.title, engine: s.engine }] }))
-      requestAnimationFrame(() => area.current?.setSelectionRange(suggest.start, suggest.start))
+      setDraft((d) => ({ ...d, chats: [...d.chats.filter((c) => c.id !== s.id), { id: s.id, title: s.title, engine: s.engine }] }))
+      area.current?.insertRef('chat', s.id, suggest.typed)
     } else {
       const c: AgentCommand = m.command
-      const prefix = c.name.startsWith('/') || c.name.startsWith('$') ? '' : draft.text[suggest.start] === '$' ? '$' : '/'
-      const insert = `${prefix}${c.name} `
-      const text = draft.text.slice(0, suggest.start) + insert + draft.text.slice(caret)
-      setDraft((d) => ({ ...d, text }))
-      const at = suggest.start + insert.length
-      requestAnimationFrame(() => area.current?.setSelectionRange(at, at))
+      const prefix = c.name.startsWith('/') || c.name.startsWith('$') ? '' : suggest.lead === '$' ? '$' : '/'
+      area.current?.insertText(`${prefix}${c.name} `, suggest.typed)
     }
     setSuggest(null)
     area.current?.focus()
   }
 
-  const hasDraft = !!draft.text.trim() || draft.uploads.length > 0 || draft.chats.length > 0
-  const uploading = pending.some((p) => !p.error)
-  const refused = pending.some((p) => p.error)
+  const removeRef = (kind: 'file' | 'chat', key: string) => setDraft((d) => ({ ...d, text: d.text.split(`[[${kind}:${key}]]`).join('') }))
+  const placedUploads = draft.uploads.filter((u) => placed.has(`file:${u.key}`))
+  const placedPending = pending.filter((p) => placed.has(`file:${p.key}`))
+  const hasDraft = !!draftWords(draft.text) || placedUploads.length > 0 || draft.chats.some((c) => placed.has(`chat:${c.id}`))
+  const uploading = placedPending.some((p) => !p.error)
+  const refused = placedPending.some((p) => p.error)
   const stop = busy && !hasDraft && !props.canSendEmpty && !!props.onStop
   const canSend = stop || ((hasDraft || props.canSendEmpty) && !uploading && !refused && !sending)
 
@@ -180,7 +188,8 @@ export function Composer(props: {
     if (!canSend) return
     setSending(true)
     try {
-      const ok = await props.onSend(draft.text.trim(), draft.uploads, draft.chats, busy ? delivery : null)
+      const out = outgoing(draft.text, draft.uploads, draft.chats)
+      const ok = await props.onSend(out.text, out.uploads.map(({ key: _k, ...u }) => u), out.chats, busy ? delivery : null)
       if (ok !== false) {
         setDraft({ text: '', uploads: [], chats: [] })
         clearDraft(draftId)
@@ -191,7 +200,7 @@ export function Composer(props: {
     }
   }
 
-  const onKey = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+  const onKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (suggest && matches.length) {
       if (e.key === 'ArrowDown') { e.preventDefault(); setPick((p) => (p + 1) % matches.length); return }
       if (e.key === 'ArrowUp') { e.preventDefault(); setPick((p) => (p - 1 + matches.length) % matches.length); return }
@@ -214,27 +223,6 @@ export function Composer(props: {
       onDrop={(e) => { e.preventDefault(); setDragging(false); if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files) }}
     >
       {props.head}
-      {(draft.uploads.length > 0 || pending.length > 0 || draft.chats.length > 0) && (
-        <div className="tray">
-          {draft.chats.map((c) => (
-            <Chip key={c.id} className="chat-chip" icon={<CrewFace look={lookFor(c.engine, engines)} state="idle" size={16} animate={false} />}
-              onRemove={() => setDraft((d) => ({ ...d, chats: d.chats.filter((x) => x.id !== c.id) }))}>{c.title}</Chip>
-          ))}
-          {draft.uploads.map((u) => {
-            const remove = () => setDraft((d) => ({ ...d, uploads: d.uploads.filter((x) => x.id !== u.id) }))
-            const src = previews.get(u.id)
-            if (src) {
-              const pics = draft.uploads.filter((x) => previews.has(x.id)).map((x) => ({ src: previews.get(x.id)!, name: x.name }))
-              return <Tile key={u.id} src={src} name={u.name} title={`${u.name} · ${bytes(u.size)}`} onOpen={() => openLightbox(pics, pics.findIndex((p) => p.src === src))} onRemove={remove} />
-            }
-            return <Chip key={u.id} title={u.name} icon={isImage(u.name, u.mime) ? <ImageIcon /> : <FileIcon />} meta={bytes(u.size)} onRemove={remove}>{u.name}</Chip>
-          })}
-          {pending.map((p) => (
-            <Chip key={p.key} title={p.error} tone={p.error ? 'failed' : 'busy'} icon={<FileIcon />} meta={p.error ? 'not uploaded' : 'uploading…'}
-              onRemove={p.error ? () => setPending((x) => x.filter((y) => y.key !== p.key)) : undefined}>{p.name}</Chip>
-          ))}
-        </div>
-      )}
       {suggest && matches.length > 0 && (
         <div className="suggest" role="listbox">
           {matches.map((m: any, i) => (
@@ -248,16 +236,38 @@ export function Composer(props: {
           ))}
         </div>
       )}
-      <textarea
+      <RefInput
         ref={area}
-        rows={1}
         value={draft.text}
         placeholder={props.placeholder}
-        onChange={(e) => onText(e.target.value, e.target.selectionStart)}
+        onChange={onText}
         onKeyDown={onKey}
-        onKeyUp={(e) => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) setSuggest(suggestAt(draft.text, e.currentTarget.selectionStart)) }}
-        onPaste={(e) => { if (e.clipboardData.files.length) { e.preventDefault(); addFiles(e.clipboardData.files) } }}
-        aria-label="Message"
+        onCaret={(key) => { if (!key || ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) setSuggest(suggestAt(area.current?.before() ?? '')) }}
+        onPasteFiles={addFiles}
+        renderRef={(kind, key) => {
+          const remove = () => removeRef(kind, key)
+          if (kind === 'chat') {
+            const c = draft.chats.find((x) => x.id === key)
+            const s = sessions.find((x) => x.id === key)
+            return <Chip className="chat-chip ref-chip" icon={<CrewFace look={lookFor(s?.engine ?? c?.engine, engines)} state="idle" size={16} animate={false} />}
+              onRemove={remove}>{s?.title ?? c?.title ?? 'Chat'}</Chip>
+          }
+          const u = draft.uploads.find((x) => x.key === key)
+          const p = pending.find((x) => x.key === key)
+          const src = previews.get(key)
+          if (src && (u || (p && !p.error))) {
+            const pics = draft.uploads.filter((x) => placed.has(`file:${x.key}`) && previews.has(x.key)).map((x) => ({ src: previews.get(x.key)!, name: x.name }))
+            return (
+              <span className={`ref-pic${u ? '' : ' uploading'}`} title={u ? `${u.name} · ${bytes(u.size)}` : 'Uploading…'}>
+                <img src={src} alt={u?.name ?? p?.name ?? ''} onClick={() => u && openLightbox(pics, Math.max(0, pics.findIndex((x) => x.src === src)))} />
+                <IconButton size="xs" label="Remove" onClick={(e) => { e.stopPropagation(); remove() }}><X /></IconButton>
+              </span>
+            )
+          }
+          if (u) return <Chip className="ref-chip" title={u.name} icon={isImage(u.name, u.mime) ? <ImageIcon /> : <FileIcon />} meta={bytes(u.size)} onRemove={remove}>{u.name}</Chip>
+          if (p) return <Chip className="ref-chip" title={p.error} tone={p.error ? 'failed' : 'busy'} icon={<FileIcon />} meta={p.error ? 'not uploaded' : 'uploading…'} onRemove={remove}>{p.name}</Chip>
+          return <Chip className="ref-chip" tone="failed" icon={<FileIcon />} onRemove={remove}>File not here any more</Chip>
+        }}
       />
       <div className="composer-row">
         <Popover open={addOpen} onClose={() => setAddOpen(false)} placement="up-start"

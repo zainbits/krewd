@@ -287,6 +287,10 @@ Files are saved as `~/.krewd/common/attachments/<first 8 characters of the sessi
 
 `GET /api/attachments/{name}` returns a sent file again by the file name of its `path` (the app shows sent pictures with it); any other name is 404.
 
+### Files and chats placed in the text
+
+A message's `text` may place its files and @ chats where the owner put them: `[[file:N]]` and `[[chat:N]]` are the N-th (from 0) of that message's own `attachments` and `chats`, in the order sent (`refs.py`). The server stores the text against the chats it kept (an unknown chat, the chat itself or a repeat is dropped and its ref with it; a side session's parent, put first, moves the rest one along) and takes out refs to files that were not sent. The `user` event carries the stored text, and the apps show each ref as a picture, file or chat chip in the line. The agent reads the file's path or `"<title>" (chat id <id>)` in that spot, as one sentence; only files and chats the text does not place are listed after it as before. Previews, titles and `krewd chat history` read them as names or paths. Clients write their own keys in an unsent draft (`[[file:<key>]]`, `[[chat:<id>]]`) and change them to positions when sending.
+
 ## Files from the agent
 
 An agent hands a file back by saving it in a shared folder (`KREWD_SHARE_DIRS`, colon-separated; default `$KREWD_WORKDIR/outputs`) and writing its path in the reply. At the end of the turn, every absolute or `~` path in the reply that names a regular file inside a shared folder is listed on `turn_end` as `files: [{path, name, size, mime}]` (at most 10).

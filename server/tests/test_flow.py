@@ -286,6 +286,44 @@ async def test_attachments_are_stored_and_reach_the_agent(hub):
         assert not [p for p in hub.attachments.incoming.iterdir() if not p.name.endswith(".json")]
 
 
+async def test_files_and_chats_placed_in_the_text_reach_the_agent_where_they_were(hub):
+    """[[file:N]] and [[chat:N]] in a message become the file's path and the chat's title and id in that spot; what
+    was not placed is listed after the text as before, and the preview and the transcript read naturally too."""
+    other = await hub.create_session("first other chat")
+    third = await hub.create_session("second other chat")
+    await hub.update_session(uuid.UUID(other["id"]), {"title": "Phone contacts"})
+    await hub.update_session(uuid.UUID(third["id"]), {"title": "Trip plan"})
+    app = create_app(hub, TOKEN, lifespan_hub=False)
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        shot = (await client.post("/api/uploads?name=shot.png", content=b"png", headers={**headers, "Content-Type": "image/png"})).json()
+        loose = (await client.post("/api/uploads?name=notes.txt", content=b"txt", headers=headers)).json()
+        created = await client.post("/api/sessions", headers=headers, json={
+            # chat 0 is this chat itself on a later send; here: a bogus first chat that is dropped shifts the rest
+            "text": "say-prompt check why [[chat:1]] broke, compare with [[file:0]] and ask [[chat:2]] [[file:7]]",
+            "attachments": [shot["id"], loose["id"]],
+            "chats": [{"id": str(uuid.uuid4())}, {"id": other["id"]}, {"id": third["id"]}],
+        })
+        assert created.status_code == 201, created.text
+        session = created.json()
+        sid = uuid.UUID(session["id"])
+        assert session["title"] == "say-prompt check why broke, compare with and ask"
+        user = await wait_for(hub, sid, "user")
+        # stored against the kept chats (the unknown one is gone) and without the ref to a file that was not sent
+        assert user["text"] == "say-prompt check why [[chat:0]] broke, compare with [[file:0]] and ask [[chat:1]] "
+        shot_path, loose_path = (f["path"] for f in user["attachments"])
+        reply = await wait_for(hub, sid, "text", lambda p: "prompt<<" in p["text"])
+        prompt = reply["text"].split("prompt<<", 1)[1].split(">>", 1)[0]
+        assert (f'check why "Phone contacts" (chat id {other["id"]}) broke, compare with {shot_path} and ask '
+                f'"Trip plan" (chat id {third["id"]})') in prompt
+        assert "Attached files, saved on this machine:" in prompt and loose_path in prompt
+        assert prompt.count(shot_path) == 1  # placed, so not listed again
+        assert "The owner attached these Krewd chats" not in prompt and "krewd chat history <chat id>" in prompt
+        assert session["last_text"].startswith("say-prompt check why Phone contacts broke, compare with shot.png and ask Trip plan")
+        said = (await hub.transcript(sid))[0]["text"]
+        assert f"compare with {shot_path} and" in said
+
+
 def assistant_text(events, after_seq: int = 0) -> str:
     return "".join(e["payload"]["text"] for e in events
                    if e["kind"] == "text" and e["payload"]["role"] == "assistant" and e["seq"] > after_seq)

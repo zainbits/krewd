@@ -37,8 +37,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextRange
@@ -61,6 +59,12 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import app.krewd.data.ConfigOption
+import app.krewd.data.ImageRef
+import app.krewd.data.Refs
+import app.krewd.data.humanSize
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.runtime.key
 import app.krewd.data.Proposal
 import app.krewd.data.SessionInfo
 import app.krewd.proposalDraft
@@ -135,6 +139,19 @@ fun NewTaskSheet(
     // The field keeps its own cursor.
     var field by remember(draftKey) { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
     if (field.text != text) field = TextFieldValue(text, TextRange(text.length))
+    /** The field's text changes; a file or chat taken out of it (Backspace over its chip) leaves the draft too. */
+    fun editField(next: TextFieldValue) {
+        if (next.text != field.text) {
+            val kept = Refs.draftRefs(next.text).mapTo(HashSet()) { "${it.kind}:${it.key}" }
+            for (ref in Refs.draftRefs(field.text)) {
+                if ("${ref.kind}:${ref.key}" in kept) continue
+                if (ref.kind == "file") ref.key.removePrefix("L").toLongOrNull()?.let { viewModel.removeAttachment(draftKey, it) }
+                else viewModel.removeDraftChat(draftKey, ref.key)
+            }
+        }
+        field = next
+        setText(next.text)
+    }
     val mention = if (field.selection.collapsed) mentionQuery(field.text, field.selection.start) else null
     val query = if (field.selection.collapsed && mention == null) commandQuery(field.text, field.selection.start) else null
     val matches = remember(engine?.commands, query) { matchCommands(engine?.commands.orEmpty(), query) }
@@ -144,15 +161,24 @@ fun NewTaskSheet(
         mentionCandidates(state, aboutId, m.typed, chats.mapTo(HashSet()) { it.id } + listOfNotNull(aboutId, proposal?.targetId))
     }
     val files = state.draft(draftKey)
+    // Each file or chat added (picked, taken with the camera, @) goes into the text at the caret, as a chip.
+    LaunchedEffect(draftKey, files.map { it.localId }, chats.map { it.id }) {
+        val placed = Refs.draftRefs(field.text).mapTo(HashSet()) { "${it.kind}:${it.key}" }
+        val missing = files.filter { "file:L${it.localId}" !in placed }.map { Refs.fileToken(it.localId) } +
+            chats.filter { "chat:${it.id}" !in placed }.map { Refs.chatToken(it.id) }
+        if (missing.isEmpty()) return@LaunchedEffect
+        val t = field.text
+        val at = field.selection.end.coerceIn(0, t.length)
+        val insert = (if (at > 0 && !t[at - 1].isWhitespace()) " " else "") + missing.joinToString(" ") + " "
+        editField(TextFieldValue(t.substring(0, at) + insert + t.substring(at), TextRange(at + insert.length)))
+    }
     val pickFiles = rememberFilePicker { viewModel.attach(draftKey, it) }
     val camera = rememberCamera { viewModel.attach(draftKey, listOf(it)) }
     var addOpen by remember { mutableStateOf(false) }
-    val focus = remember { FocusRequester() }
-    val canSend = online && !sending && (text.isNotBlank() || files.any { it.uploadId != null }) && files.none { it.uploading } &&
+    val canSend = online && !sending && (Refs.words(text).isNotBlank() || files.any { it.uploadId != null } || chats.isNotEmpty()) && files.none { it.uploading } &&
         (proposal == null || proposal.pending)
     val selected: (ConfigOption) -> String? = { picks[it.id] ?: it.current }
 
-    LaunchedEffect(Unit) { focus.requestFocus() }
     LaunchedEffect(online, engine?.id, options.isEmpty()) {
         // A new engine is probed in the background; ask again shortly so its choices appear.
         if (online && engine != null && options.isEmpty()) repeat(5) {
@@ -219,59 +245,67 @@ fun NewTaskSheet(
             }
             if (candidates != null) {
                 ChatSuggestions(candidates, state.engines, onPick = {
-                    field = removeMention(field, mention!!)
-                    setText(field.text)
+                    editField(removeMention(field, mention!!))
                     viewModel.addDraftChat(draftKey, it.ref())
                 }, Modifier.padding(top = 6.dp))
             } else if (query != null) {
-                CommandSuggestions(matches, onPick = {
-                    field = applyCommand(field, query, it)
-                    setText(field.text)
-                }, Modifier.padding(top = 6.dp))
+                CommandSuggestions(matches, onPick = { editField(applyCommand(field, query, it)) }, Modifier.padding(top = 6.dp))
             }
             val colors = MaterialTheme.colorScheme
             val ink = colors.primary
             val commands = engine?.commands.orEmpty()
-            val highlight = remember(commands, ink) { CommandHighlight(commands, ink) }
             val ranges = remember(field.text, commands) { commandRanges(field.text, commands) }
-            var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
-            BasicTextField(
-                value = field,
-                onValueChange = {
-                    field = it
-                    setText(it.text)
-                },
-                visualTransformation = highlight,
-                onTextLayout = { layout = it },
-                textStyle = MaterialTheme.typography.headlineSmall.copy(
-                    fontWeight = FontWeight.Medium,
-                    lineHeight = 30.sp,
-                    color = colors.onSurface,
-                ),
-                cursorBrush = SolidColor(colors.primary),
-                minLines = 3,
-                maxLines = 8,
-                modifier = Modifier.fillMaxWidth().focusRequester(focus),
-                decorationBox = { inner ->
-                    // On glass the field is a solid card, so the text never sits on the glass itself.
-                    Box(
-                        Modifier
-                            .then(if (onGlass) Modifier.padding(top = 8.dp).background(colors.surfaceContainerHighest, RoundedCornerShape(22.dp)) else Modifier)
-                            .padding(horizontal = 16.dp, vertical = 16.dp),
-                    ) {
-                        if (field.text.isEmpty()) {
-                            Text(
-                                if (promptOnly) "The message" else if (plainTask) "What should Krewd do? @ adds a chat" else "What should it do?",
-                                fontSize = 22.sp,
-                                color = colors.onSurfaceVariant,
-                            )
+            // Pictures for their chips, small (the chip is 72 dp tall).
+            val pictures = files.filter { it.isImage }.associate { f ->
+                f.localId to key(f.localId) {
+                    (rememberImage(ImageRef.Local(f.uri!!, f.name, f.mime), 360) as? ImageLoad.Ready)?.bitmap?.asAndroidBitmap()
+                }
+            }
+            val chatLook = LocalChatLook.current
+            val chatTitle = LocalChatTitles.current
+            val faces = chats.associate { it.id to chatLook(it.id) }
+            // On glass the field is a solid card, so the text never sits on the glass itself.
+            Box(
+                Modifier
+                    .then(if (onGlass) Modifier.padding(top = 8.dp).background(colors.surfaceContainerHighest, RoundedCornerShape(22.dp)) else Modifier)
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
+            ) {
+                RefField(
+                    value = field,
+                    onValueChange = ::editField,
+                    looks = { kind, key ->
+                        if (kind == "chat") {
+                            val chat = chats.firstOrNull { it.id == key }
+                            RefLook.Chat(chatTitle(key) ?: chat?.title ?: "Chat", faces[key] ?: chatLook(key))
+                        } else {
+                            val f = files.firstOrNull { "L${it.localId}" == key }
+                            when {
+                                f == null -> RefLook.File("File not here any more", "", failed = true)
+                                f.isImage -> RefLook.Picture(pictures[f.localId], busy = f.uploading, failed = f.error != null)
+                                else -> RefLook.File(f.name, if (f.error != null) "not uploaded" else if (f.uploading) "uploading…" else humanSize(f.size),
+                                    busy = f.uploading, failed = f.error != null)
+                            }
                         }
-                        Box(Modifier.commandPills(layout, ranges, ink.copy(alpha = 0.16f))) { inner() }
-                    }
-                },
-            )
-            AttachmentTray(files, onRemove = { viewModel.removeAttachment(draftKey, it) }, modifier = Modifier.padding(vertical = 4.dp))
-            DraftChatChips(chats, onRemove = { viewModel.removeDraftChat(draftKey, it) }, Modifier.padding(top = 4.dp))
+                    },
+                    looksKey = listOf(files, chats, pictures.mapValues { it.value != null }, faces),
+                    hint = if (promptOnly) "The message" else if (plainTask) "What should Krewd do? @ adds a chat" else "What should it do?",
+                    textColor = colors.onSurface,
+                    hintColor = colors.onSurfaceVariant,
+                    ink = ink,
+                    colors = RefColors(
+                        chip = (if (onGlass) colors.surfaceContainer else colors.surfaceContainerHighest).toArgb(), text = colors.onSurface.toArgb(),
+                        muted = colors.onSurfaceVariant.toArgb(), failed = colors.errorContainer.toArgb(), onFailed = colors.onErrorContainer.toArgb(),
+                    ),
+                    commandRanges = ranges,
+                    maxHeightDp = 260,
+                    textSizeSp = 22f,
+                    lineHeightSp = 30f,
+                    medium = true,
+                    minLines = 3,
+                    autoFocus = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
             if (!plainTask) {
                 Row(
                     Modifier

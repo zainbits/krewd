@@ -48,6 +48,7 @@ import app.krewd.data.Tls
 import app.krewd.data.objects
 import app.krewd.data.optStringOrNull
 import app.krewd.data.ChatRef
+import app.krewd.data.Refs
 import app.krewd.data.Discovery
 import app.krewd.data.NetworkWatch
 import app.krewd.data.OutboxStore
@@ -1549,7 +1550,8 @@ class KrewdViewModel(private val app: Application) {
         val id = item.messageId ?: return@act
         client.withdraw(sessionId, id)
         if (edit) scope.launch(Dispatchers.Main) {
-            addHeard(sessionId) { old -> if (old.isBlank()) item.text else item.text + "\n\n" + old }
+            val back = Refs.plain(item.text, item.attachments.map { it.name }, item.chats)
+            addHeard(sessionId) { old -> if (old.isBlank()) back else back + "\n\n" + old }
         }
     }
 
@@ -1697,10 +1699,13 @@ class KrewdViewModel(private val app: Application) {
         text: String, autoApprove: Boolean, engine: String?, config: Map<String, String>,
         draft: String = NEW_DRAFT, parentId: String? = null, returns: Boolean = false,
     ) = act { client ->
-        val files = readyUploads(draft)
+        val ready = _state.value.draft(draft).filter { it.uploadId != null }
+        val files = ready.mapNotNull { it.uploadId }
         val chats = _state.value.chatsOf(draft)
         val engineId = engine ?: _state.value.engines.firstOrNull { it.isDefault }?.id
-        val session = client.createSession(text, autoApprove, engine, config, files, chats = chats, parentId = parentId, returns = returns)
+        // Files and chats placed in the text go by their place in the lists sent with it (Refs).
+        val session = client.createSession(Refs.outgoing(text, ready, chats), autoApprove, engine, config, files, chats = chats,
+            parentId = parentId, returns = returns)
         engineId?.let { id -> prefs.updateEngine(id) { it.copy(autoApprove = autoApprove, config = it.config + config) } }
         clearDraft(draft)
         launchMain { setDraftChats(draft, emptyList()) }
@@ -1819,7 +1824,7 @@ class KrewdViewModel(private val app: Application) {
     ) {
         val chats = _state.value.chatsOf(draft)
         request({ client ->
-            val body = JSONObject().put("text", text).put("returns", returns)
+            val body = JSONObject().put("text", Refs.outgoing(text, emptyList(), chats)).put("returns", returns)
             if (!title.isNullOrBlank()) body.put("title", title)
             if (!proposal.isPrompt) {
                 engine?.let { body.put("engine", it) }
@@ -1936,14 +1941,17 @@ class KrewdViewModel(private val app: Application) {
      */
     fun send(text: String, delivery: String?, voice: Boolean = false, sessionId: String? = null) {
         val id = sessionId ?: _state.value.openSessionId ?: return
+        val files = _state.value.draft(id)
+        val chats = _state.value.chatsOf(id)
         val message = OutgoingMessage(
             clientId = UUID.randomUUID().toString(),
             sessionId = id,
-            text = text,
-            files = _state.value.draft(id),
+            // Files and chats placed in the text go by their place in the lists sent with it (Refs).
+            text = Refs.outgoing(text, files, chats),
+            files = files,
             tabs = _state.value.draftTabs[id].orEmpty(),
             delivery = delivery,
-            chats = _state.value.chatsOf(id),
+            chats = chats,
             notes = _state.value.notesOf(id),
             voice = voice,
         )
@@ -2049,7 +2057,7 @@ class KrewdViewModel(private val app: Application) {
         return _state.value.outbox.filter { it.sessionId == sessionId }.map {
             UserItem(
                 key = "local-${it.clientId}",
-                text = it.text,
+                text = Refs.plain(it.text, it.files.map { f -> f.name }, it.chats),
                 tabs = it.tabs,
                 clientId = it.clientId,
                 delivery = it.delivery,
@@ -2188,8 +2196,6 @@ class KrewdViewModel(private val app: Application) {
         updateDraft(draft) { list -> list.filterNot { it.localId == localId } }
         file?.let { outbox.delete(listOf(it)) }
     }
-
-    private fun readyUploads(draft: String) = _state.value.draft(draft).mapNotNull { it.uploadId }
 
     // sharing into Krewd from other apps: the files are copied in at once and wait in [SHARE_DRAFT] (with the
     // shared text) until the owner picks a chat or New chat; then they join that draft, after what is already there
