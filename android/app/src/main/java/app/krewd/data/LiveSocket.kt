@@ -128,7 +128,12 @@ class LiveSocket private constructor(private val socket: Socket) {
         private const val OP_PING = 0x9
         private const val OP_PONG = 0xA
         private const val MAX_MESSAGE = 32L shl 20
-        private const val GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC11B65"
+        private const val GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+        /** The answer a server must give to [key] (RFC 6455 section 1.3). */
+        fun acceptFor(key: String): String = Base64.getEncoder().encodeToString(
+            MessageDigest.getInstance("SHA-1").digest("$key$GUID".toByteArray(Charsets.US_ASCII)),
+        )
 
         /**
          * Opens [url] (https: or http:, path included) and upgrades it to a WebSocket within [timeoutMs] (connect,
@@ -171,10 +176,7 @@ class LiveSocket private constructor(private val socket: Socket) {
                     if (colon > 0) headers[line.substring(0, colon).trim().lowercase()] = line.substring(colon + 1).trim()
                 }
                 if (code != 101) throw Refused(code)
-                val expected = Base64.getEncoder().encodeToString(
-                    MessageDigest.getInstance("SHA-1").digest("$key$GUID".toByteArray(Charsets.US_ASCII)),
-                )
-                if (headers["sec-websocket-accept"] != expected) throw IOException("the server's WebSocket answer did not match")
+                if (headers["sec-websocket-accept"] != acceptFor(key)) throw IOException("the server's WebSocket answer did not match")
                 return live
             } catch (e: Exception) {
                 runCatching { plain.close() }

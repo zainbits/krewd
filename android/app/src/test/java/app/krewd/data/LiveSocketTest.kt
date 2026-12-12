@@ -45,6 +45,18 @@ class LiveSocketTest {
         out.write(head.toByteArray()); out.write(payload); out.flush()
     }
 
+    /** The server's answer to a key, as RFC 6455 section 1.3 defines it. */
+    private fun acceptFor(key: String) = Base64.getEncoder().encodeToString(
+        MessageDigest.getInstance("SHA-1").digest("${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11".toByteArray()),
+    )
+
+    @Test
+    fun `the accept value matches the RFC's own example`() {
+        // RFC 6455 section 1.3: this key must give this answer, so the GUID in both client and test is right.
+        assertEquals("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", acceptFor("dGhlIHNhbXBsZSBub25jZQ=="))
+        assertEquals("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", LiveSocket.acceptFor("dGhlIHNhbXBsZSBub25jZQ=="))
+    }
+
     private fun serve(script: (InputStream, OutputStream) -> Unit): Int {
         val server = ServerSocket(0)
         thread(isDaemon = true) {
@@ -57,9 +69,7 @@ class LiveSocketTest {
                     if (line.isEmpty()) break
                     if (line.lowercase().startsWith("sec-websocket-key:")) key = line.substringAfter(':').trim()
                 }
-                val accept = Base64.getEncoder().encodeToString(
-                    MessageDigest.getInstance("SHA-1").digest("${key}258EAFA5-E914-47DA-95CA-C5AB0DC11B65".toByteArray()),
-                )
+                val accept = acceptFor(key)
                 out.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n\r\n".toByteArray())
                 out.flush()
                 script(input, out)
