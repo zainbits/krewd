@@ -301,11 +301,19 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
     // Liquid glass (Vitreous), in three layers, so higher glass shows the glass under it: the chat
     // ([backdrop]: what the title bar and go-to-latest show), the floating layer over it ([floatBackdrop]: the chat
     // plus the title bar with its open panel, the linked chats and go-to-latest; what the composer shows), and the
-    // composer's layer ([composerBackdrop]: all of that plus the composer; what the cards over it show).
+    // composer's layer ([composerBackdrop]: all of that plus the composer; what the cards over it show). While the
+    // browser picture-in-picture drops under the glass, it gets a layer of its own between the chat and the floating
+    // layer ([pipBackdrop]), so the glass over it shows the page instead of the chat behind it.
     val backdrop = rememberGlassBackdrop()
+    val pipBackdrop = rememberGlassBackdrop()
     val floatBackdrop = rememberGlassBackdrop()
     val composerBackdrop = rememberGlassBackdrop()
     val glassOn = LocalKrewdGlass.current.on
+    val pipTab = state.pipTab(session)
+    val pipOnTop = !titleOpen && !contextOpen && !deliveryOpen && !addOpen && peek == null
+    val pipUnder = glassOn && session != null && pipTab != null && !pipOnTop
+    // What the floating layer's glass shows: the chat, plus the picture-in-picture while it is under the glass.
+    val chatBackdrop = if (pipUnder) pipBackdrop else backdrop
     Box(Modifier.fillMaxSize().onSizeChanged { screenHeight = with(density) { it.height.toDp() } }.background(MaterialTheme.colorScheme.surface)) {
         // Rows that open and close keep their top edge in place (KeepInPlace.kt).
         val holdRow = remember(listState) { { key: Any -> listState.holdRow(key) } }
@@ -346,15 +354,17 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
         }
         }
         }
-        // The picture-in-picture is drawn outside what the glass records (its live video would otherwise redraw
-        // the glass every frame) and above the title bar and composer, so nothing glass ever sits over it. While
-        // the title's panel, the context card, the Queue/Steer card or a file card is open it drops back under them.
-        val pipTab = state.pipTab(session)
+        // The picture-in-picture sits above the title bar and composer, outside what the glass records (its live
+        // video would otherwise redraw the glass every frame), so nothing glass sits over it. While the title's
+        // panel, the context card, the Queue/Steer card or a file card is open it drops back under them, and then
+        // it is recorded in its own layer over the chat ([pipBackdrop]), so that glass shows it through.
         if (session != null && pipTab != null) {
             val view = session.browserView?.takeIf { it.tab == pipTab }
             val host = view?.host ?: (state.browser?.tabs?.firstOrNull { it.id == pipTab } ?: session.browserTab?.takeIf { it.id == pipTab })?.host
-            val pipOnTop = !titleOpen && !contextOpen && !deliveryOpen && !addOpen && peek == null
-            Box(Modifier.fillMaxSize().zIndex(if (pipOnTop) 1f else 0f)) {
+            Box(
+                Modifier.fillMaxSize().zIndex(if (pipOnTop) 1f else 0f)
+                    .then(if (pipUnder) Modifier.glassSource(pipBackdrop, under = backdrop) else Modifier),
+            ) {
             BrowserPip(
                 tabId = pipTab,
                 label = listOfNotNull(state.engine(session.engine)?.name, host?.ifBlank { null }).joinToString(" · "),
@@ -372,7 +382,7 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
         signIns.firstOrNull { it.id == filling }?.let { ask -> SecretSheet(ask = ask, viewModel = viewModel, onDismiss = { filling = null }) }
         // The floating layer: recorded over the chat, so the composer's glass shows it (the title's open panel
         // sliding under the composer stays visible through it). It catches no touches of its own.
-        Box(Modifier.fillMaxSize().then(if (glassOn) Modifier.glassSource(floatBackdrop, under = backdrop) else Modifier)) {
+        Box(Modifier.fillMaxSize().then(if (glassOn) Modifier.glassSource(floatBackdrop, under = chatBackdrop) else Modifier)) {
             // Scrolled up from the bottom: one tap goes back down and follows the reply again.
             androidx.compose.animation.AnimatedVisibility(
                 visible = !follow && rowCount > 0,
@@ -381,7 +391,7 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = bottomStack + 12.dp),
             ) {
                 // A round glass button over the chat (plain while the glass is off).
-                CompositionLocalProvider(LocalKrewdBackdrop provides if (glassOn) backdrop else null) {
+                CompositionLocalProvider(LocalKrewdBackdrop provides if (glassOn) chatBackdrop else null) {
                     KrewdIconPill(
                         onClick = { follow = true; scope.launch { listState.scrollToItem(0) } },
                         icon = R.drawable.ic_arrow_down_24,
@@ -407,7 +417,7 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
                 val panelMax = (screenHeight - bars.calculateTopPadding() - ShellDimensions.TITLE_PILL_TOP_GAP - composerStack - 12.dp - 44.dp - 12.dp)
                     .coerceAtLeast(QUICK_PANEL_MIN_HEIGHT)
                 ChatTopBar(
-                    state, viewModel, backdrop,
+                    state, viewModel, chatBackdrop,
                     expanded = titleOpen,
                     maxHeight = panelMax,
                     onToggle = { titleOpen = !titleOpen },
