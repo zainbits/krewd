@@ -43,7 +43,8 @@ function Thumb({ path, name, all, at, className }: { path: string; name: string;
     openLightbox(list, at)
   }
   if (failed) return <Chip icon={<FileIcon />}>{name}</Chip>
-  return <button className={`thumb${className ? ` ${className}` : ''}`} onClick={open} title={name}>{url ? <img src={url} alt={name} /> : <span className="spinner" />}</button>
+  // The picture whole, at its own aspect ratio, scaled down to fit the box the class sets (never cropped).
+  return <button className={`thumb${url ? '' : ' loading'}${className ? ` ${className}` : ''}`} onClick={open} title={name}>{url ? <img src={url} alt={name} /> : <span className="spinner" />}</button>
 }
 
 export function SentFiles({ files }: { files: FileRef[] }) {
@@ -260,9 +261,27 @@ function Terminal({ command, output, failed }: { command: string | null; output:
   )
 }
 
-function Files({ files }: { files: FileRef[] }) {
+/** Handed-back files Krewd shows as pictures (the app's showsInline): images small enough to fetch by themselves. */
+const HANDED_IMAGE_MAX = 40 * 1024 * 1024
+const showsInline = (f: FileRef) => (IMAGE.test(f.name) || !!f.mime?.startsWith('image/')) && (f.size ?? 0) <= HANDED_IMAGE_MAX
+
+/** Pictures the agent handed back, shown as they are (the app's HandedImages): whole, at their own aspect ratio,
+ *  as large as the column allows up to a height limit; a click opens them full size. */
+function HandedImages({ files }: { files: FileRef[] }) {
+  const all = files.map((f) => ({ path: `/api/files?path=${encodeURIComponent(f.path)}`, name: f.name }))
+  return (
+    <div className={`thumbs handed-pics${all.length > 1 ? ' several' : ''}`}>
+      {all.map((p, i) => <Thumb key={p.path} path={p.path} name={p.name} all={all} at={i} className="handed-pic" />)}
+    </div>
+  )
+}
+
+function Files({ files: given }: { files: FileRef[] }) {
+  const pictures = given.filter(showsInline)
+  const files = given.filter((f) => !pictures.includes(f))
   return (
     <div className="handed-files">
+      {pictures.length > 0 && <HandedImages files={pictures} />}
       {files.map((f) => {
         const path = `/api/files?path=${encodeURIComponent(f.path)}`
         return (
