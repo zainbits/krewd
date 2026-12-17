@@ -69,6 +69,8 @@ class RefEditText(context: Context) : EditText(context) {
     private val density = resources.displayMetrics.density
     /** False while EditText's own constructor runs: it calls [onSelectionChanged] before these fields are set. */
     private var ready = false
+    /** What [highlight] last applied (text, ranges, colours); null after the text was replaced. */
+    private var highlighted: List<Any>? = null
 
     init {
         background = null
@@ -168,6 +170,7 @@ class RefEditText(context: Context) : EditText(context) {
             applying = true
             try {
                 setText(build(value), BufferType.EDITABLE)
+                highlighted = null
             } finally {
                 applying = false
             }
@@ -212,6 +215,10 @@ class RefEditText(context: Context) : EditText(context) {
     /** Colours [ranges] of the written-out text (the agent's commands), in [ink] on a light [wash]. */
     fun highlight(ranges: List<IntRange>, ink: Int, wash: Int) {
         val s = text
+        // Runs on every recomposition (each selection change): touch the spans only when the text or ranges changed.
+        val want = listOf(tokenText(), ranges, ink, wash)
+        if (want == highlighted) return
+        highlighted = want
         s.getSpans(0, s.length, CommandInk::class.java).forEach { s.removeSpan(it) }
         s.getSpans(0, s.length, CommandWash::class.java).forEach { s.removeSpan(it) }
         if (ranges.isEmpty()) return
@@ -425,10 +432,14 @@ fun RefField(
             val looksChanged = e.tag != looksKey
             e.looks = looks
             e.tag = looksKey
-            e.setTextColor(textColor.toArgb())
-            e.setHintTextColor(hintColor.toArgb())
-            e.hint = hint
-            e.maxHeight = (maxHeightDp * e.resources.displayMetrics.density).toInt()
+            // Every selection change recomposes this, so only what really changed is set: setHint in particular
+            // throws away the text layout (WRAP_CONTENT width), and with it the long press's drag to select and the
+            // selection toolbar.
+            if (e.currentTextColor != textColor.toArgb()) e.setTextColor(textColor.toArgb())
+            if (e.currentHintTextColor != hintColor.toArgb()) e.setHintTextColor(hintColor.toArgb())
+            if (e.hint?.toString() != hint) e.hint = hint
+            val maxPx = (maxHeightDp * e.resources.displayMetrics.density).toInt()
+            if (e.maxHeight != maxPx) e.maxHeight = maxPx
             if ((e.textCursorDrawable as? LineCursor)?.color != ink.toArgb()) e.textCursorDrawable = LineCursor(e, ink.toArgb())
             e.show(value.text, value.selection.start, value.selection.end)
             if (looksChanged) e.refreshChips()
