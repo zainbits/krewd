@@ -15,6 +15,7 @@ import uuid
 import urllib.parse
 from datetime import datetime
 from contextlib import asynccontextmanager, suppress
+from collections.abc import Callable
 from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query, Request, WebSocket, WebSocketDisconnect
@@ -22,7 +23,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from . import __version__, tls
-from .asks import DEFAULT_SECONDS as ASK_SECONDS, MAX_SECONDS as ASK_MAX_SECONDS, Ask, Asks
+from .asks import DEFAULT_SECONDS as ASK_SECONDS, MAX_SECONDS as ASK_MAX_SECONDS, Ask, Asks, location_text
 from .secrets_store import SecretRequest, Secrets, origin as url_origin, parse_fields
 from . import sudo_runs
 from .security import Principal, Security, SecurityError
@@ -391,6 +392,8 @@ class TabView(BaseModel):
 
 
 PREF_KEY = r"^[a-z0-9][a-z0-9_.-]{0,79}$"
+PROMPTS_KEY = "saved_prompts"  # the saved prompts' pref (an array of strings, newest first)
+MAX_SAVED_PROMPTS = 12  # as many as the phone's new-task sheet has room for
 
 
 class LocationApply(BaseModel):
@@ -439,6 +442,7 @@ class SudoOutput(BaseModel):
 
 class AskNew(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
+    kind: Literal["text", "location"] = "text"
     placeholder: str = Field(default="", max_length=200)
     multiline: bool = False
     timeout: int = Field(default=ASK_SECONDS, ge=30, le=ASK_MAX_SECONDS)
@@ -446,7 +450,23 @@ class AskNew(BaseModel):
     agent_session: str | None = Field(default=None, max_length=200)
 
 
+class SharedLocation(BaseModel):
+    """A device's current position, for a location question (`krewd location`)."""
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+    accuracy: float | None = Field(default=None, ge=0, le=1_000_000)  # metres
+    time: float | None = Field(default=None, ge=0)  # when the device took it, Unix seconds
+    address: str | None = Field(default=None, max_length=500)  # the device's own reverse geocoding, when it had one
+    source: Literal["phone", "browser"] | None = None
+    auto: bool | None = None  # sent by the phone itself (its Share location without asking setting), not by a tap
+
+
 class AskAnswer(BaseModel):
+    text: str | None = Field(default=None, min_length=1, max_length=20_000)
+    location: SharedLocation | None = None
+
+
+class PromptText(BaseModel):
     text: str = Field(min_length=1, max_length=20_000)
 
 
@@ -719,7 +739,45 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
             await hub.pool.execute(
                 """insert into app_prefs (key, value) values ($1, $2)
                    on conflict (key) do update set value = $2, updated_at = now()""", key, body["value"])
+        if key == PROMPTS_KEY:  # an app from before 0.52.0 sends the whole list
+            value = body["value"]
+            await hub.emit(None, "prompts", {"prompts": [p for p in value if isinstance(p, str)] if isinstance(value, list) else []})
         return {"ok": True}
+
+    # saved prompts for a new task: one list on the server (the `saved_prompts` pref), shared by the phone and
+    # the web. Adding and removing change it here in one transaction, so two clients never overwrite each other.
+
+    async def change_prompts(change: Callable[[list[str]], list[str]]) -> list[str]:
+        async with hub.pool.acquire() as conn, conn.transaction():
+            await conn.execute("insert into app_prefs (key, value) values ($1, '[]'::jsonb) on conflict (key) do nothing",
+                               PROMPTS_KEY)
+            current = await conn.fetchval("select value from app_prefs where key = $1 for update", PROMPTS_KEY)
+            before = [p for p in current if isinstance(p, str)] if isinstance(current, list) else []
+            after = change(before)
+            if after != before:
+                await conn.execute("update app_prefs set value = $2, updated_at = now() where key = $1", PROMPTS_KEY, after)
+        if after != before:
+            await hub.emit(None, "prompts", {"prompts": after})
+        return after
+
+    @app.get("/api/prompts", dependencies=auth)
+    async def saved_prompts() -> dict[str, Any]:
+        value = await hub.pool.fetchval("select value from app_prefs where key = $1", PROMPTS_KEY)
+        return {"prompts": [p for p in value if isinstance(p, str)] if isinstance(value, list) else []}
+
+    @app.post("/api/prompts", dependencies=auth)
+    async def save_prompt(body: PromptText) -> dict[str, Any]:
+        """Adds a prompt at the top (moves it there when it is saved already); the oldest drop past the limit."""
+        text = body.text.strip()
+        if not text:
+            raise HTTPException(422, "the prompt is empty")
+        prompts = await change_prompts(lambda ps: ([text] + [p for p in ps if p != text])[:MAX_SAVED_PROMPTS])
+        return {"prompts": prompts}
+
+    @app.post("/api/prompts/remove", dependencies=auth)
+    async def remove_prompt(body: PromptText) -> dict[str, Any]:
+        prompts = await change_prompts(lambda ps: [p for p in ps if p != body.text and p != body.text.strip()])
+        return {"prompts": prompts}
 
     # sign-in requests: an agent asks, the owner fills it on the phone, the server types it into the page
 
@@ -925,10 +983,11 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
     @app.post("/api/asks", dependencies=auth, status_code=201)
     async def new_ask(body: AskNew) -> dict[str, Any]:
         session_id = await asking_chat(body.session_id, body.agent_session)
-        ask = asks_.add(Ask(id=uuid.uuid4(), session_id=session_id, question=body.question.strip(),
+        ask = asks_.add(Ask(id=uuid.uuid4(), session_id=session_id, question=body.question.strip(), kind=body.kind,
                             placeholder=body.placeholder.strip(), multiline=body.multiline, seconds=body.timeout))
         await emit_ask(ask)
-        await hub._alert_chat(session_id, "ask", "action", "{title} asks you", ask.question, ref_id=str(ask.id))
+        title = "{title} asks for your location" if ask.kind == "location" else "{title} asks you"
+        await hub._alert_chat(session_id, "ask", "action", title, ask.question, ref_id=str(ask.id))
         return ask.json()
 
     @app.get("/api/asks", dependencies=auth)
@@ -958,7 +1017,16 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
         ask = asks_.get(ask_id)
         if ask is None or ask.status != "pending":
             raise HTTPException(409, f"that question is {ask.status if ask else 'gone'}")
-        ask.answer, ask.status, ask.answered_at = body.text, "answered", time.time()
+        if ask.kind == "location":
+            if body.location is None:
+                raise HTTPException(422, "this question is answered with a location")
+            ask.location = body.location.model_dump(exclude_none=True)
+            ask.answer = location_text(ask.location)
+        elif body.text is None or not body.text.strip():
+            raise HTTPException(422, "expected {text}")
+        else:
+            ask.answer = body.text
+        ask.status, ask.answered_at = "answered", time.time()
         ask.done.set()
         await emit_ask(ask)
         return ask.json()
@@ -1899,5 +1967,5 @@ WEB_HEADERS = {
     "Referrer-Policy": "no-referrer",
     "X-Frame-Options": "DENY",
     "Cross-Origin-Opener-Policy": "same-origin",
-    "Permissions-Policy": "camera=(self), geolocation=(), microphone=(self), payment=(), usb=()",
+    "Permissions-Policy": "camera=(self), geolocation=(self), microphone=(self), payment=(), usb=()",  # geolocation: `krewd location`
 }

@@ -6,7 +6,7 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Lets Krewd hand an APK the agent built to the package installer. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-    <!-- Read once, when the owner taps "Use this phone's location" for the agents' browser; never in the background. -->
+    <!-- Read once per tap: "Use this phone's location" for the agents' browser, or Share on an agent's location request (`krewd location`); never in the background. -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <!-- The fingerprint (or screen lock) for sensitive requests. Security keys are reached by Android's Credential
@@ -22,6 +22,9 @@
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- Only with Settings > Share location without asking: the connection service may then read the location (while
+         in use, never in the background otherwise) to answer an agent's location request while Krewd is in Recents. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <!-- Voice input: the microphone while the owner has it on in a chat (a "Listening" notification shows). -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
@@ -95,7 +98,7 @@
             android:name=".LiveService"
             android:exported="false"
             android:stopWithTask="true"
-            android:foregroundServiceType="specialUse">
+            android:foregroundServiceType="specialUse|location">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Keeps the owner's connection to their own home server open while the app is in Recents, so agents' replies and approval requests are on screen at once when they switch back. Ends when the app is swiped away." />

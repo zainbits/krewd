@@ -5,7 +5,7 @@
  * which only starts when sent from here or the phone.
  */
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
-import { SlidersHorizontal, X } from '@phosphor-icons/react'
+import { BookmarkSimple, Plus, SlidersHorizontal, X } from '@phosphor-icons/react'
 import type { ConfigOption, EngineInfo, Proposal } from '../lib/models'
 import { settingsSummary } from '../lib/models'
 import { store, useStore } from '../lib/store'
@@ -52,6 +52,9 @@ export function NewTask() {
   const [showOptions, setShowOptions] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [returns, setReturns] = useState(!!a.proposal?.returns)
+  const [words, setWords] = useState('')
+  const [inject, setInject] = useState<{ text: string; n: number; replace: boolean } | null>(null)
+  const saved: string[] = Array.isArray(prefs.saved_prompts) ? prefs.saved_prompts.filter((p: unknown) => typeof p === 'string') : []
   const proposal = a.proposal
 
   useEffect(() => { setEngineId(a.engine ?? fallback); setReturns(!!a.proposal?.returns); setError(null) }, [a.seq]) // eslint-disable-line react-hooks/exhaustive-deps
@@ -149,7 +152,23 @@ export function NewTask() {
           commands={engine?.commands}
           sendLabel={proposal ? 'Send it' : 'Start the task'}
           onSend={(text, uploads, chats) => send(text, uploads, chats)}
+          inject={proposal ? null : inject}
+          onWords={setWords}
         />
+        {!proposal && (
+          <div className="saved-prompts">
+            <div className="sheet-label"><BookmarkSimple /> Saved prompts{saved.length === 0 && <span className="muted"> · none yet</span>}</div>
+            <div className="saved-prompt-row">
+              {saved.map((p) => (
+                <span key={p} className="saved-prompt" title={p}>
+                  <button className="saved-prompt-text ellipsis" onClick={() => setInject((i) => ({ text: p, n: (i?.n ?? 0) + 1, replace: true }))}>{p.split('\n')[0]}</button>
+                  <button className="saved-prompt-remove" aria-label="Remove this saved prompt" title="Remove" onClick={() => void store.removePrompt(p)}><X /></button>
+                </span>
+              ))}
+              <button className="saved-prompt save" disabled={!words || saved.includes(words)} onClick={() => void store.savePrompt(words)}><Plus /> Save this</button>
+            </div>
+          </div>
+        )}
         <p className="fine center">Runs on your server, with its terminal and browser. Enter sends, Shift+Enter adds a line.</p>
       </div>
     </div>

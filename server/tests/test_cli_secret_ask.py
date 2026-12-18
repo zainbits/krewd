@@ -75,3 +75,15 @@ def test_ask_prints_the_answer_and_names_the_agent_session(monkeypatch, capsys):
     assert fake.calls[0][2]["agent_session"] == "agent-1" and fake.calls[0][2]["question"] == "Which branch?"
     monkeypatch.setattr(cli, "call", FakeKrewd(answer=None))
     assert cli.main(["ask", "--text", "Which branch?"]) == 1
+
+
+def test_location_asks_with_the_reason_and_prints_the_place(monkeypatch, capsys):
+    fake = FakeKrewd(answer="Latitude 18.520430, longitude 73.856744")
+    monkeypatch.setattr(cli, "call", fake)
+    assert cli.main(["location", "--reason", "Hotels near you"]) == 0
+    assert capsys.readouterr().out == "Latitude 18.520430, longitude 73.856744\n"
+    sent = fake.calls[0][2]
+    assert sent["kind"] == "location" and sent["question"] == "Hotels near you" and sent["timeout"] == 600
+    monkeypatch.setattr(cli, "call", FakeKrewd(answer=None))
+    assert cli.main(["location", "--reason", "Hotels near you"]) == 1
+    assert "Not shared" in capsys.readouterr().err

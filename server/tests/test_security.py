@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import dataclasses
 import json
@@ -489,6 +490,62 @@ async def test_questions_are_answered_from_a_paired_phone_and_kept_in_the_chat(h
     assert [e["payload"]["answer"] for e in events if e["kind"] == "ask"][-1] == "release/2.1"
     alerts = await hub.pool.fetch("select kind from alerts where session_id = $1", uuid.UUID(chat["id"]))
     assert "ask" in [a["kind"] for a in alerts]
+
+
+async def test_a_location_question_is_answered_with_the_shared_position(hub, app):
+    pin = tls.pin(hub.settings.tls_cert)
+    key, phone = FakeKey(), FakePhone()
+    async with lan(app, SETUP) as c:
+        sess = (await pair(c, phone, key, pin, first=True)).json()["session"]
+    token = hub.settings.token_file.read_text().strip()
+    chat = await hub.create_session("hotels near me", "fake")
+    async with local(app, token) as agent:
+        asked = await agent.post("/api/asks", json={"question": "To find hotels near you", "kind": "location",
+                                                     "session_id": chat["id"], "timeout": 60})
+        assert asked.status_code == 201, asked.text
+        ask = asked.json()
+        assert ask["kind"] == "location"
+        where = {"latitude": 18.5204303, "longitude": 73.8567437, "accuracy": 12.4, "time": 1_766_048_000,
+                 "address": "Shivaji Nagar, Pune", "source": "phone"}
+        assert (await agent.post(f"/api/asks/{ask['id']}/answer", json={"location": where})).status_code == 403
+    async with lan(app, sess) as c:
+        assert (await c.post(f"/api/asks/{ask['id']}/answer", json={"text": "Pune"})).status_code == 422
+        bad = dict(where, latitude=91)
+        assert (await c.post(f"/api/asks/{ask['id']}/answer", json={"location": bad})).status_code == 422
+        answered = await c.post(f"/api/asks/{ask['id']}/answer", json={"location": where})
+        assert answered.status_code == 200, answered.text
+        body = answered.json()
+        assert body["status"] == "answered" and body["location"]["address"] == "Shivaji Nagar, Pune"
+        assert body["answer"].startswith("Latitude 18.520430, longitude 73.856744 (accurate to about 12 m)")
+        assert "Address: Shivaji Nagar, Pune" in body["answer"] and "query=18.520430,73.856744" in body["answer"]
+        assert "without asking" not in body["answer"]
+    alerts = await hub.pool.fetch("select title from alerts where session_id = $1 and kind = 'ask'", uuid.UUID(chat["id"]))
+    assert any("location" in a["title"] for a in alerts)
+    # A text question still needs text.
+    async with local(app, token) as agent:
+        q = (await agent.post("/api/asks", json={"question": "Which?", "session_id": chat["id"], "timeout": 60})).json()
+    async with lan(app, sess) as c:
+        assert (await c.post(f"/api/asks/{q['id']}/answer", json={"location": where})).status_code == 422
+
+
+async def test_saved_prompts_are_kept_on_the_server_for_every_client(hub, app):
+    async with local(app, SETUP) as c:
+        assert (await c.get("/api/prompts")).json() == {"prompts": []}
+        assert (await c.post("/api/prompts", json={"text": "  first  "})).json() == {"prompts": ["first"]}
+        await c.post("/api/prompts", json={"text": "second"})
+        assert (await c.post("/api/prompts", json={"text": "first"})).json() == {"prompts": ["first", "second"]}
+        assert (await c.get("/api/prefs")).json()["saved_prompts"] == ["first", "second"]
+        assert (await c.post("/api/prompts", json={"text": "   "})).status_code == 422
+        for i in range(20):
+            await c.post("/api/prompts", json={"text": f"p{i}"})
+        prompts = (await c.get("/api/prompts")).json()["prompts"]
+        assert len(prompts) == 12 and prompts[0] == "p19"
+        assert (await c.post("/api/prompts/remove", json={"text": "p19"})).json()["prompts"][0] == "p18"
+        # Two clients adding at once both land.
+        await asyncio.gather(*(c.post("/api/prompts", json={"text": t}) for t in ("x", "y")))
+        assert {"x", "y"} <= set((await c.get("/api/prompts")).json()["prompts"])
+    events = await hub.events(0, None)
+    assert [e for e in events if e["kind"] == "prompts"][-1]["payload"]["prompts"][:2] in (["x", "y"], ["y", "x"])
 
 
 @pytest.fixture

@@ -145,6 +145,20 @@ export interface Ask {
   status: string  // pending, answered, cancelled, expired
   answer?: string | null
   expires_at?: number
+  /** "text" (typed answer) or "location" (`krewd location`: the device's current position, shared with Share). */
+  kind?: 'text' | 'location'
+  location?: SharedLocation | null
+}
+
+export interface SharedLocation {
+  latitude: number
+  longitude: number
+  accuracy?: number
+  time?: number  // Unix seconds
+  address?: string
+  source?: 'phone' | 'browser'
+  /** Sent by the phone itself (its Share location without asking setting), not by a tap. */
+  auto?: boolean
 }
 
 export interface RoutineTrigger {

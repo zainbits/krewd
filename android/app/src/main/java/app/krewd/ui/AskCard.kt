@@ -1,6 +1,23 @@
 package app.krewd.ui
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.painterResource
+import app.krewd.R
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,6 +44,8 @@ import androidx.compose.ui.unit.dp
 import app.krewd.KrewdViewModel
 import app.krewd.LocalKrewdColors
 import app.krewd.data.AgentAsk
+import app.krewd.data.SharedLocation
+import kotlin.math.roundToInt
 
 /**
  * A question from an agent (`krewd ask`): the question, a reply box, Send and Decline. The answer is normal text:
@@ -35,6 +54,11 @@ import app.krewd.data.AgentAsk
  */
 @Composable
 fun AskCard(ask: AgentAsk, viewModel: KrewdViewModel, shape: RoundedCornerShape, who: String? = null, onOpen: (() -> Unit)? = null) {
+    if (ask.wantsLocation) LocationAskCard(ask, viewModel, shape, who, onOpen) else TextAskCard(ask, viewModel, shape, who, onOpen)
+}
+
+@Composable
+private fun TextAskCard(ask: AgentAsk, viewModel: KrewdViewModel, shape: RoundedCornerShape, who: String?, onOpen: (() -> Unit)?) {
     var text by rememberSaveable(ask.id) { mutableStateOf("") }
     var sending by rememberSaveable(ask.id) { mutableStateOf(false) }
     var error by rememberSaveable(ask.id) { mutableStateOf<String?>(null) }
@@ -79,14 +103,119 @@ fun AskCard(ask: AgentAsk, viewModel: KrewdViewModel, shape: RoundedCornerShape,
     }
 }
 
+/**
+ * A location request from an agent (`krewd location`): its reason, Decline and Share location. Nothing is shared
+ * without a tap on Share, each time; Android's own permission is asked only the first time (or until it is given).
+ * Share reads the phone's position once, names the place when the phone's geocoder can, and sends both.
+ */
+@Composable
+private fun LocationAskCard(ask: AgentAsk, viewModel: KrewdViewModel, shape: RoundedCornerShape, who: String?, onOpen: (() -> Unit)?) {
+    val context = LocalContext.current
+    var busy by rememberSaveable(ask.id) { mutableStateOf<String?>(null) }
+    var error by rememberSaveable(ask.id) { mutableStateOf<String?>(null) }
+    var blocked by rememberSaveable(ask.id) { mutableStateOf(false) }
+
+    fun share() {
+        error = null
+        busy = "Finding you…"
+        readPhoneLocation(context) { location, problem ->
+            if (location == null) {
+                busy = null
+                error = problem
+                return@readPhoneLocation
+            }
+            busy = "Sending…"
+            describePlace(context, location.latitude, location.longitude) { address ->
+                val shared = SharedLocation(
+                    latitude = location.latitude,
+                    longitude = location.longitude,
+                    accuracy = location.accuracy.toDouble().takeIf { location.hasAccuracy() },
+                    time = location.time / 1000.0,
+                    address = address,
+                )
+                viewModel.shareLocation(ask, shared) { failed ->
+                    busy = null
+                    error = failed
+                }
+            }
+        }
+    }
+
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
+        if (granted.values.any { it }) {
+            blocked = false
+            share()
+        } else {
+            blocked = true
+            error = "Krewd has no location permission. Allow it (While using the app) in Krewd's settings, then tap Share again."
+        }
+    }
+
+    fun tapShare() {
+        val fine = context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val coarse = context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (fine || coarse) share()
+        else permission.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+    }
+
+    val content: @Composable () -> Unit = {
+        Column(Modifier.padding(start = 18.dp, end = 16.dp, top = 15.dp, bottom = 13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(painterResource(R.drawable.ic_ph_map_pin_fill_24), contentDescription = null, tint = LocalKrewdColors.current.needs, modifier = Modifier.size(18.dp))
+                Text(if (who != null) "$who asks for your location" else "Asks for your location", style = MaterialTheme.typography.labelLarge,
+                    color = LocalKrewdColors.current.needs)
+            }
+            Text(ask.question, style = MaterialTheme.typography.bodyLarge)
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+            Text("Shared once, for this task: where you are now, the address when the phone knows it, and a map link.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                if (blocked) {
+                    TextButton(onClick = {
+                        context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }) { Text("Settings") }
+                }
+                OutlinedButton(onClick = { viewModel.cancelAsk(ask) }, enabled = busy == null) { Text("Decline") }
+                Button(onClick = { tapShare() }, enabled = busy == null) {
+                    if (busy != null) {
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    Text(busy ?: "Share location")
+                }
+            }
+        }
+    }
+    if (onOpen != null) {
+        Surface(onClick = onOpen, shape = shape, color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) { content() }
+    } else {
+        Surface(shape = shape, color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) { content() }
+    }
+}
+
 /** An answered (or declined, or expired) question, kept in the chat: what was asked and what the owner said. */
 @Composable
 fun AskDoneRow(ask: AgentAsk) {
+    val uriHandler = LocalUriHandler.current
     Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text("Asked you", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(if (ask.wantsLocation) "Asked for your location" else "Asked you", style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
             Text(ask.question, style = MaterialTheme.typography.bodyMedium)
-            if (ask.status == "answered") {
+            val place = ask.location
+            if (ask.status == "answered" && ask.wantsLocation && place != null) {
+                Text(if (place.auto) "Shared without asking (your setting)" else "You shared", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 4.dp))
+                Text(place.address ?: place.coordinates, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        listOfNotNull(place.coordinates.takeIf { place.address != null }, place.accuracy?.let { "±${it.roundToInt()} m" }).joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = { runCatching { uriHandler.openUri(place.mapUrl) } }) { Text("Map") }
+                }
+            } else if (ask.status == "answered") {
                 Text("You answered", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 4.dp))
                 Text(ask.answer.orEmpty(), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)

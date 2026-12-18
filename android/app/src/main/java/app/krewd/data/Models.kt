@@ -682,8 +682,12 @@ data class AgentAsk(
     val multiline: Boolean,
     val status: String,
     val answer: String?,
+    /** "text" (a typed answer) or "location" (`krewd location`: this phone's current position, shared with Share). */
+    val kind: String = "text",
+    val location: SharedLocation? = null,
 ) {
     val pending: Boolean get() = status == "pending"
+    val wantsLocation: Boolean get() = kind == "location"
 
     companion object {
         fun from(o: JSONObject) = AgentAsk(
@@ -694,6 +698,41 @@ data class AgentAsk(
             multiline = o.optBoolean("multiline"),
             status = o.optString("status"),
             answer = o.optStringOrNull("answer"),
+            kind = o.optStringOrNull("kind") ?: "text",
+            location = o.optJSONObject("location")?.let(SharedLocation::from),
+        )
+    }
+}
+
+/** A position the owner shared for a location question: what the agent was given. */
+data class SharedLocation(
+    val latitude: Double,
+    val longitude: Double,
+    val accuracy: Double? = null,
+    /** When the phone took it, Unix seconds. */
+    val time: Double? = null,
+    val address: String? = null,
+    /** Shared by the phone itself (Settings > Share location without asking), not by a tap on Share. */
+    val auto: Boolean = false,
+) {
+    fun toJson(): JSONObject = JSONObject().put("latitude", latitude).put("longitude", longitude).put("source", "phone").apply {
+        if (auto) put("auto", true)
+        accuracy?.let { put("accuracy", it) }
+        time?.let { put("time", it) }
+        address?.let { put("address", it) }
+    }
+
+    val coordinates: String get() = String.format(java.util.Locale.US, "%.5f, %.5f", latitude, longitude)
+    val mapUrl: String get() = String.format(java.util.Locale.US, "https://www.google.com/maps/search/?api=1&query=%.6f,%.6f", latitude, longitude)
+
+    companion object {
+        fun from(o: JSONObject) = SharedLocation(
+            latitude = o.optDouble("latitude"),
+            longitude = o.optDouble("longitude"),
+            accuracy = if (o.has("accuracy") && !o.isNull("accuracy")) o.optDouble("accuracy") else null,
+            time = if (o.has("time") && !o.isNull("time")) o.optDouble("time") else null,
+            address = o.optStringOrNull("address"),
+            auto = o.optBoolean("auto"),
         )
     }
 }

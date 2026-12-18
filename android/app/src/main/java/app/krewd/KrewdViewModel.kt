@@ -3,6 +3,8 @@ package app.krewd
 import app.krewd.data.ConnLog
 import app.krewd.data.LiveSocket
 import app.krewd.data.StateCache
+import app.krewd.ui.readPhoneLocation
+import app.krewd.ui.describePlace
 import app.krewd.ui.whenText
 import app.krewd.ui.chatLinkId
 import android.app.Application
@@ -43,6 +45,8 @@ import app.krewd.data.Keys
 import app.krewd.data.Presence
 import app.krewd.data.PresenceCancelled
 import app.krewd.data.SecretAsk
+import app.krewd.data.SharedLocation
+import app.krewd.data.strings
 import app.krewd.data.AgentAsk
 import app.krewd.data.Tls
 import app.krewd.data.objects
@@ -166,6 +170,8 @@ data class UiState(
     val draftNotes: Map<String, List<ReplyNote>> = emptyMap(),
     /** Swipe a part of a reply right to note it (Settings > Chat). */
     val swipeToNote: Boolean = true,
+    /** Settings > Share location without asking (this phone only). */
+    val autoShareLocation: Boolean = false,
     /** Code blocks open wrapped: the last pick of their Wrap button. */
     val codeWrap: Boolean = false,
     /** How see-through the chat's liquid glass is (Settings > Chat): 0 = ultra-clear, 1 = fully tinted. */
@@ -285,7 +291,6 @@ fun sideDraft(parentId: String) = "side-$parentId"
 
 /** The draft key of the sheet that sends proposal [id]. */
 fun proposalDraft(id: String) = "proposal-$id"
-const val MAX_SAVED_PROMPTS = 12
 /** Width of the tab stills on working cards, in pixels. */
 const val SNAPSHOT_WIDTH = 360
 const val UNDO_MS = 3_000L
@@ -314,7 +319,7 @@ class KrewdViewModel(private val app: Application) {
             shareText = prefs.textDraft(SHARE_DRAFT),
             draftChats = prefs.chatDraftKeys().associateWith { prefs.chatDraft(it) }.filterValues { it.isNotEmpty() },
             draftNotes = prefs.noteDraftKeys().associateWith { prefs.noteDraft(it) }.filterValues { it.isNotEmpty() },
-            swipeToNote = prefs.swipeToNote(), codeWrap = prefs.codeWrap(), glassClarity = prefs.glassClarity(), glassEnabled = prefs.glassEnabled(),
+            swipeToNote = prefs.swipeToNote(), autoShareLocation = prefs.autoShareLocation(), codeWrap = prefs.codeWrap(), glassClarity = prefs.glassClarity(), glassEnabled = prefs.glassEnabled(),
         ),
     )
     val state: StateFlow<UiState> = _state.asStateFlow()
@@ -352,6 +357,7 @@ class KrewdViewModel(private val app: Application) {
             field = value
             front.value = value
             if (value != was) streamVisibility(value)
+            if (value && !was) autoShareLocations()  // a request that could not be answered from Recents
             if (value != was) {
                 val now = android.os.SystemClock.elapsedRealtime()
                 if (value) connLog.add("front", "away_s" to (if (leftAt > 0) (now - leftAt) / 1000 else null),
@@ -761,6 +767,7 @@ class KrewdViewModel(private val app: Application) {
 
     private fun afterLoad(client: KrewdApi, sessions: List<SessionInfo>) {
         loadedAt = android.os.SystemClock.elapsedRealtime()
+        autoShareLocations()
         syncLive(sessions)
         _state.value.openSessionId?.let { loadTimeline(client, it) }
         _state.value.openRoutineId?.let { loadRoutine(client, it) }
@@ -1040,6 +1047,7 @@ class KrewdViewModel(private val app: Application) {
                 val reminder = if (event.payload.optBoolean("deleted")) null else runCatching { Reminder.from(event.payload) }.getOrNull()
                 _state.update { s -> s.copy(reminders = Reminder.sorted(s.reminders.filterNot { it.id == id } + listOfNotNull(reminder))) }
             }
+            "prompts" -> event.payload.optJSONArray("prompts")?.let { setSavedPrompts(it.strings()) }
             "chat_deleted" -> chatGone(event.payload.optString("id"))
             "proposal" -> {
                 val proposal = Proposal.from(event.payload)
@@ -1068,9 +1076,10 @@ class KrewdViewModel(private val app: Application) {
                 }
                 live[sid]?.let {
                     it.waiting = ask.pending
-                    it.activity = if (ask.pending) "Needs your answer: ${ask.question}" else "Continuing"
+                    it.activity = if (!ask.pending) "Continuing" else if (ask.wantsLocation) "Needs you: share your location" else "Needs your answer: ${ask.question}"
                     pushLive()
                 }
+                if (ask.pending && ask.wantsLocation) autoShareLocations()
             }
             "approval" -> {
                 val approval = Approval.from(event.payload)
@@ -1760,6 +1769,57 @@ class KrewdViewModel(private val app: Application) {
         _state.update { s -> s.copy(draftNotes = if (notes.isEmpty()) s.draftNotes - key else s.draftNotes + (key to notes)) }
     }
 
+    /** Turns Share location without asking on or off; the connection service then may (or no longer) read it in Recents. */
+    fun setAutoShareLocation(on: Boolean) {
+        prefs.setAutoShareLocation(on)
+        _state.update { it.copy(autoShareLocation = on) }
+        if (inForeground && _state.value.settings.configured) LiveService.start(app)
+        if (on) autoShareLocations()
+    }
+
+    /** Whether the connection service should also hold location access (so requests are answered from Recents too). */
+    fun locationInBackground(): Boolean = prefs.autoShareLocation() && hasLocationPermission()
+
+    private fun hasLocationPermission(): Boolean =
+        app.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED ||
+            app.checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+    /** Location requests already being answered by the phone itself (ids), so each is shared once. */
+    private val autoSharing: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    /**
+     * With Share location without asking on: answers every pending location request with this phone's position,
+     * no tap. In Recents this needs the connection service (it holds location access then); when the phone cannot
+     * read it there, the request stays and is tried again when Krewd comes back to the screen. A failure on screen
+     * leaves the card for a tap on Share.
+     */
+    fun autoShareLocations() {
+        if (!prefs.autoShareLocation() || !hasLocationPermission()) return
+        _state.value.asks.filter { it.pending && it.wantsLocation && autoSharing.add(it.id) }.forEach { ask ->
+            val onScreen = inForeground
+            scope.launch(Dispatchers.Main) {
+                readPhoneLocation(app) { location, problem ->
+                    if (location == null) {
+                        if (onScreen) toast("Could not share your location by itself: ${problem ?: "no fix"}. Tap Share on the card.")
+                        else autoSharing.remove(ask.id)
+                        return@readPhoneLocation
+                    }
+                    describePlace(app, location.latitude, location.longitude) { address ->
+                        val shared = SharedLocation(
+                            latitude = location.latitude, longitude = location.longitude,
+                            accuracy = location.accuracy.toDouble().takeIf { location.hasAccuracy() },
+                            time = location.time / 1000.0, address = address, auto = true,
+                        )
+                        shareLocation(ask, shared) { failed ->
+                            if (failed != null) toast("Could not share your location by itself: $failed")
+                            else if (inForeground) toast("Shared your location (Settings: without asking)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fun setSwipeToNote(on: Boolean) {
         prefs.setSwipeToNote(on)
         _state.update { it.copy(swipeToNote = on) }
@@ -1908,16 +1968,29 @@ class KrewdViewModel(private val app: Application) {
 
     fun setPipSize(wide: Boolean, dp: Float) = prefs.setPipSize(wide, dp)
 
+    /** Saves a prompt on the server (shared with the web app); the text stays in the sheet if that fails. */
     fun savePrompt(text: String) {
         val clean = text.trim().takeIf { it.isNotEmpty() } ?: return
-        val list = (listOf(clean) + _state.value.savedPrompts.filterNot { it == clean }).take(MAX_SAVED_PROMPTS)
-        prefs.setSavedPrompts(list)
-        _state.update { it.copy(savedPrompts = list) }
+        changePrompts("Saved the prompt", "Could not save the prompt") { it.savePrompt(clean) }
     }
 
-    fun forgetPrompt(text: String) {
-        val list = _state.value.savedPrompts.filterNot { it == text }
-        prefs.setSavedPrompts(list)
+    fun forgetPrompt(text: String) = changePrompts("Removed the saved prompt", "Could not remove the prompt") { it.removePrompt(text) }
+
+    private fun changePrompts(done: String, failed: String, change: (KrewdApi) -> List<String>) {
+        val client = api ?: return toast("$failed: not connected to Krewd")
+        scope.launch {
+            runCatching { withContext(Dispatchers.IO) { change(client) } }
+                .onSuccess { list ->
+                    setSavedPrompts(list)
+                    toast(done)
+                }
+                .onFailure { toast("$failed: ${it.message ?: "no answer from Krewd"}") }
+        }
+    }
+
+    /** The server's saved prompts (an answer, or a `prompts` event from another phone or the web). */
+    private fun setSavedPrompts(list: List<String>) {
+        prefs.cacheSavedPrompts(list)
         _state.update { it.copy(savedPrompts = list) }
     }
 
@@ -3536,6 +3609,10 @@ class KrewdViewModel(private val app: Application) {
         if (server.length() == 0) {
             prefs.syncedValues().forEach { (k, v) -> runCatching { client.setPref(k, v) } }  // first time: this phone's picks
         } else {
+            // Prompts saved on this phone before they were kept on the server: hand them over once.
+            if (!server.has("saved_prompts") && prefs.hasSavedPrompts()) {
+                runCatching { client.setPref("saved_prompts", org.json.JSONArray(prefs.savedPrompts())) }
+            }
             prefs.apply(server)
             _state.update {
                 it.copy(
@@ -3614,6 +3691,23 @@ class KrewdViewModel(private val app: Application) {
             val error = try {
                 withContext(Dispatchers.IO) {
                     client.send("POST", "/api/asks/${ask.id}/answer", JSONObject().put("text", text).toString(), emptyMap(), 20_000)
+                }
+                _state.update { s -> s.copy(asks = s.asks.filterNot { it.id == ask.id }) }
+                null
+            } catch (e: Exception) {
+                e.message ?: "Could not send it"
+            }
+            done(error)
+        }
+    }
+
+    /** Answers a location question with this phone's position (read when the owner tapped Share). */
+    fun shareLocation(ask: AgentAsk, location: SharedLocation, done: (String?) -> Unit) {
+        val client = api ?: return done("Not connected to Krewd")
+        scope.launch {
+            val error = try {
+                withContext(Dispatchers.IO) {
+                    client.send("POST", "/api/asks/${ask.id}/answer", JSONObject().put("location", location.toJson()).toString(), emptyMap(), 20_000)
                 }
                 _state.update { s -> s.copy(asks = s.asks.filterNot { it.id == ask.id }) }
                 null

@@ -248,6 +248,7 @@ fun SettingsScreen(state: UiState, viewModel: KrewdViewModel, padding: PaddingVa
                 OutlinedButton(onClick = { locationSheet = true }, enabled = online, modifier = Modifier.fillMaxWidth()) { Text("Browser location") }
             }
         }
+        item { AutoShareLocationCard(state.autoShareLocation, viewModel) }
         item {
             SectionCard {
                 Text("Chats & storage", style = MaterialTheme.typography.titleMedium)
@@ -370,4 +371,50 @@ private fun ConnectionLogView(viewModel: app.krewd.KrewdViewModel) {
         color = MaterialTheme.colorScheme.onSurfaceVariant,
     )
     TextButton(onClick = { clipboard.setText(androidx.compose.ui.text.AnnotatedString(lines)) }) { Text("Copy log") }
+}
+
+/**
+ * Settings > Location for agents: Share location without asking. On, an agent's location request (`krewd location`)
+ * is answered by the phone itself; turning it on asks Android's location permission first when Krewd lacks it.
+ */
+@Composable
+private fun AutoShareLocationCard(on: Boolean, viewModel: KrewdViewModel) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var problem by remember { mutableStateOf<String?>(null) }
+    val permission = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions(),
+    ) { granted ->
+        if (granted.values.any { it }) {
+            problem = null
+            viewModel.setAutoShareLocation(true)
+        } else {
+            problem = "Krewd has no location permission, so it stays off. Allow location (While using the app) in Krewd's app settings."
+        }
+    }
+    SectionCard {
+        Text("Location for agents", style = MaterialTheme.typography.titleMedium)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text("Share location without asking", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    if (on) "When an agent asks where you are, this phone sends its current location by itself; the chat shows what was shared. " +
+                        "Works while Krewd is open or in Recents; after it was swiped away, it is sent when you open Krewd."
+                    else "Off: each time an agent asks where you are, you tap Share or Decline.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = on, onCheckedChange = { want ->
+                problem = null
+                if (!want) viewModel.setAutoShareLocation(false)
+                else {
+                    val fine = context.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                    val coarse = context.checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                    if (fine || coarse) viewModel.setAutoShareLocation(true)
+                    else permission.launch(arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION))
+                }
+            })
+        }
+        problem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+    }
 }

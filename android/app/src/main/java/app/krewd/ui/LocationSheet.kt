@@ -316,7 +316,7 @@ private fun NameDialog(title: String, initial: String, onDismiss: () -> Unit, on
 
 /** One reading of this phone's location (no tracking): the fused provider where there is one, else GPS, else network. */
 @SuppressLint("MissingPermission")
-private fun readPhoneLocation(context: Context, done: (Location?, String?) -> Unit) {
+internal fun readPhoneLocation(context: Context, done: (Location?, String?) -> Unit) {
     val manager = context.getSystemService(LocationManager::class.java)
     if (manager == null || !manager.isLocationEnabled) return done(null, "Location is off on this phone. Turn it on, then try again.")
     val provider = listOf(LocationManager.FUSED_PROVIDER, LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER)
@@ -328,4 +328,28 @@ private fun readPhoneLocation(context: Context, done: (Location?, String?) -> Un
             done(location, if (location == null) "Could not get a fix in 30 s. Try again near a window or outdoors." else null)
         }
     }.onFailure { done(null, it.message ?: "Could not read the location") }
+}
+
+/**
+ * The address of a position, as the phone's geocoder names it (one line), or null when it cannot (no geocoder on the
+ * phone, no network, nothing found within 10 s). Called on the main thread; [done] runs on the main thread.
+ */
+internal fun describePlace(context: Context, latitude: Double, longitude: Double, done: (String?) -> Unit) {
+    if (!android.location.Geocoder.isPresent()) return done(null)
+    val main = android.os.Handler(android.os.Looper.getMainLooper())
+    var answered = false
+    fun once(address: String?) = main.post { if (!answered) { answered = true; done(address) } }
+    main.postDelayed({ once(null) }, 10_000)
+    runCatching {
+        android.location.Geocoder(context).getFromLocation(latitude, longitude, 1, object : android.location.Geocoder.GeocodeListener {
+            override fun onGeocode(addresses: MutableList<android.location.Address>) {
+                val a = addresses.firstOrNull()
+                once(a?.let { (0..it.maxAddressLineIndex).mapNotNull(it::getAddressLine).joinToString(", ").ifBlank { null } })
+            }
+
+            override fun onError(errorMessage: String?) {
+                once(null)
+            }
+        })
+    }.onFailure { once(null) }
 }

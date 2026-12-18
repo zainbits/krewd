@@ -382,10 +382,7 @@ fun NewTaskSheet(
                         color = MaterialTheme.colorScheme.surfaceContainerHighest,
                         modifier = Modifier.clip(RoundedCornerShape(12.dp)).combinedClickable(
                             onClick = { viewModel.setNewTaskText(prompt) },
-                            onLongClick = {
-                                viewModel.forgetPrompt(prompt)
-                                viewModel.toast("Removed the saved prompt")
-                            },
+                            onLongClick = { viewModel.forgetPrompt(prompt) },
                         ),
                     ) {
                         Text(

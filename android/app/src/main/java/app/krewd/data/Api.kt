@@ -179,10 +179,16 @@ class Prefs(context: Context) {
         org.json.JSONArray(prefs.getString("saved_prompts", "[]")).strings()
     }.getOrDefault(emptyList())
 
-    fun setSavedPrompts(list: List<String>) {
+    /**
+     * This phone's copy of the saved prompts, for showing them offline. Since 0.52.0 the server's list is the real
+     * one (`/api/prompts`, shared with the web): adding and removing go there, and this only keeps its answer.
+     */
+    fun cacheSavedPrompts(list: List<String>) {
         prefs.edit().putString("saved_prompts", org.json.JSONArray(list).toString()).apply()
-        synced("saved_prompts", org.json.JSONArray(list))
     }
+
+    /** Whether this phone has saved prompts the server may not have yet (kept here before 0.52.0). */
+    fun hasSavedPrompts(): Boolean = savedPrompts().isNotEmpty()
 
     /** High quality live view: 60 fps and sharper frames, at about three times the data. Off: 30 fps. */
     fun highQuality(): Boolean = prefs.getBoolean("browser_high_quality", false)
@@ -190,6 +196,16 @@ class Prefs(context: Context) {
     fun setHighQuality(on: Boolean) {
         prefs.edit().putBoolean("browser_high_quality", on).apply()
         synced("browser_high_quality", on)
+    }
+
+    /**
+     * Settings > Share location without asking: an agent's location request (`krewd location`) is answered with this
+     * phone's position by itself, no tap. This phone's own choice (it holds the permission), never synced.
+     */
+    fun autoShareLocation(): Boolean = prefs.getBoolean("location_auto_share", false)
+
+    fun setAutoShareLocation(on: Boolean) {
+        prefs.edit().putBoolean("location_auto_share", on).apply()
     }
 
     /** Swipe a part of an agent's reply to the right to leave a margin note on it (tap and the selection menu always work). */
@@ -413,6 +429,13 @@ class KrewdApi(
         JSONObject(call("POST", "/api/security/keys/" + java.net.URLEncoder.encode(id, "UTF-8") + "/remove", body))
 
     fun serverPrefs(): JSONObject = obj("GET", "/api/prefs")
+
+    /** Saves a prompt at the top of the server's list (shared with the web); the list as it is now. */
+    fun savePrompt(text: String): List<String> =
+        obj("POST", "/api/prompts", JSONObject().put("text", text)).optJSONArray("prompts").strings()
+
+    fun removePrompt(text: String): List<String> =
+        obj("POST", "/api/prompts/remove", JSONObject().put("text", text)).optJSONArray("prompts").strings()
 
     fun setPref(key: String, value: Any?) {
         call("PUT", "/api/prefs/" + java.net.URLEncoder.encode(key, "UTF-8"), JSONObject().put("value", value ?: JSONObject.NULL))

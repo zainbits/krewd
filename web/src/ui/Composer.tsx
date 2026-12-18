@@ -90,7 +90,9 @@ export function Composer(props: {
   compactNative?: boolean
   excludeChat?: string
   /** Text put back into the composer (a queued message taken back to edit), each time [n] changes. */
-  inject?: { text: string; n: number } | null
+  inject?: { text: string; n: number; replace?: boolean } | null
+  /** The draft's words (without its files and chats), each time they change: a saved prompt's Save offers them. */
+  onWords?: (words: string) => void
 }) {
   const { draftId, busy } = props
   const [draft, setDraft] = useState<Draft>(() => readDraft(draftId, props.initialText))
@@ -114,13 +116,19 @@ export function Composer(props: {
   useEffect(() => {
     if (!props.inject) return
     const back = props.inject.text
-    setDraft((d) => ({ ...d, text: d.text.trim() ? `${back}\n\n${d.text}` : back }))
+    // Replace (a saved prompt): the words go, the files and chats placed in the text stay after the new words.
+    const kept = (t: string) => Array.from(draftRefs(t), (r) => `[[${r}]]`).join(' ')
+    setDraft((d) => ({
+      ...d,
+      text: props.inject?.replace ? [back, kept(d.text)].filter(Boolean).join(' ') : d.text.trim() ? `${back}\n\n${d.text}` : back,
+    }))
     area.current?.focus()
   }, [props.inject?.n]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (!props.steering && delivery === 'steer') setDelivery('queue') }, [props.steering, delivery])
   useEffect(() => { if (props.autoFocus) area.current?.focus() }, [draftId, props.autoFocus])
 
   const placed = useMemo(() => draftRefs(draft.text), [draft.text])
+  useEffect(() => { props.onWords?.(draftWords(draft.text)) }, [draft.text]) // eslint-disable-line react-hooks/exhaustive-deps
   const addFiles = (files: FileList | File[]) => {
     for (const file of Array.from(files)) {
       const key = crypto.randomUUID()

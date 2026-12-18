@@ -24,6 +24,7 @@
     krewd secret run [--field KIND[:LABEL]]... [--env NAME]... --reason TEXT -- COMMAND [ARG]...
     krewd sudo --reason TEXT [--chat-id CHAT] -- COMMAND [ARG]...   an admin command the owner approves on the phone
     krewd ask --text QUESTION [--placeholder TEXT] [--multiline] [--timeout S]   a normal answer from the owner
+    krewd location --reason TEXT [--timeout S]   the owner's current location, shared from the phone each time
     krewd security status | revoke PHONE | remove-key ID | reset   the owner's phones, browsers and keys (this machine only)
     krewd browser tabs                       the agents' Brave tabs with their view (vertical or horizontal)
     krewd browser view TAB vertical|horizontal   lay a tab out for the phone or the normal window
@@ -59,6 +60,12 @@ can (one `apt install` for several packages). The command gets no input: use non
 A question (`krewd ask`) asks the owner for a normal answer (a name, a choice, a value that is not a secret):
 the app shows it with a reply box and a notification, and the answer is printed and stays in the chat, so
 reuse it instead of asking again. Never use it for passwords, keys or codes: use `krewd secret`.
+
+A location request (`krewd location`) asks the owner to share where they are now, for a task that needs it
+("hotels near me", "how far is ..."). The app shows your reason with Share and Decline; the owner taps Share
+every time (the phone's system permission is asked only once). It prints the coordinates, accuracy, time, the
+address when the phone could name it, and a map link; use them in searches. It is only for this task: never
+store it in memory or files unless the owner asks, and ask again next time instead of reusing an old one.
 
 A Needs you card (`krewd needs add`) is something the owner must do or decide: a popup to answer, a form due
 by a time. KEY is stable (the same popup on every run is one card: `zoho-timesheet-2026-11`); the same key again
@@ -715,6 +722,27 @@ def _ask(args: argparse.Namespace) -> int:
     return 0
 
 
+def _location(args: argparse.Namespace) -> int:
+    import time
+
+    body = _asker(args, {"question": args.reason, "kind": "location", "timeout": args.timeout})
+    ask = call("POST", "/api/asks", body)
+    print("Asked the owner to share their location in the app. Waiting...", file=sys.stderr, flush=True)
+    try:
+        while ask["status"] == "pending" and time.time() < ask["expires_at"] + 5:
+            ask = call("GET", f"/api/asks/{ask['id']}/wait?timeout=25")
+    except KeyboardInterrupt:
+        ask = call("POST", f"/api/asks/{ask['id']}/cancel")
+    if ask["status"] == "pending":
+        ask = call("POST", f"/api/asks/{ask['id']}/cancel")
+    if ask["status"] != "answered":
+        print(f"Not shared: {ask['status']}. Do not guess it; ask the owner in the chat for the area instead.",
+              file=sys.stderr)
+        return 1
+    print(ask["answer"])
+    return 0
+
+
 def _browsers(args: argparse.Namespace) -> int:
     """People's own browsers: list, add, use (this chat), start, stop."""
     action = args.browser_action
@@ -874,6 +902,11 @@ def main(argv: list[str] | None = None) -> int:
     q.add_argument("--multiline", action="store_true", help="a box for several lines")
     q.add_argument("--timeout", type=int, default=1800, help="seconds to wait (30 to 3600, default 1800)")
     q.add_argument("--chat-id", dest="from_chat", help="your chat's id (default: your agent session's chat)")
+
+    loc = sub.add_parser("location", help="ask the owner to share their current location (each time) and print it")
+    loc.add_argument("--reason", required=True, help="why you need it, one line (shown to the owner)")
+    loc.add_argument("--timeout", type=int, default=600, help="seconds to wait (30 to 3600, default 600)")
+    loc.add_argument("--chat-id", dest="from_chat", help="your chat's id (default: your agent session's chat)")
 
     sec = sub.add_parser("security", help="the owner's phones, browsers and passkeys (from this machine)")
     secsub = sec.add_subparsers(dest="security_action", required=True)
@@ -1044,6 +1077,8 @@ def main(argv: list[str] | None = None) -> int:
             return _secret_run(args) if args.secret_action == "run" else _secret(args)
         if args.cmd == "ask":
             return _ask(args)
+        if args.cmd == "location":
+            return _location(args)
         if args.cmd == "sudo":
             return _sudo(args)
         if args.cmd == "browser":

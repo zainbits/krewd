@@ -30,7 +30,14 @@ class LiveService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        startForeground(NOTIFICATION_ID, notification(this), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        // With Share location without asking on, it also holds location access, so the phone can answer an agent's
+        // location request while Krewd is in Recents (Android lets a foreground service started from the screen do that).
+        val withLocation = krewd.locationInBackground()
+        val types = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or (if (withLocation) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0)
+        runCatching { startForeground(NOTIFICATION_ID, notification(this), types) }.onFailure {
+            android.util.Log.w("Krewd", "connection service without location access", it)
+            startForeground(NOTIFICATION_ID, notification(this), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        }
         krewd.keepLive(true, "app opened")
         return START_NOT_STICKY
     }

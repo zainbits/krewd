@@ -9,7 +9,7 @@ import type { ChatRef, EngineInfo, FileRef } from '../lib/models'
 import { store, useStore, type OutboxMsg } from '../lib/store'
 import { bytes } from '../lib/format'
 import { toolView } from '../lib/toolView'
-import { ApprovalCard, AskCard, ProposalCard } from './Cards'
+import { ApprovalCard, AskCard, ProposalCard, SharedPlace } from './Cards'
 import { CrewFace, lookFor } from './CrewFace'
 import { Markdown } from './Markdown'
 import { jumpToPart, shownQuote } from './Notes'
@@ -365,9 +365,11 @@ export function ChatRow({ item, busy, engines, live, local }: { item: ChatItem; 
       const a = item.ask
       return (
         <div className="ask-done">
-          <span className="muted small">Asked you</span>
+          <span className="muted small">{a.kind === 'location' ? 'Asked for your location' : 'Asked you'}</span>
           <span className="ask-answer">{a.question}</span>
-          {a.status === 'answered'
+          {a.status === 'answered' && a.kind === 'location' && a.location
+            ? <><span className="muted small">{a.location.auto ? 'Shared without asking (your phone setting)' : 'You shared'}</span><SharedPlace location={a.location} /></>
+            : a.status === 'answered'
             ? <><span className="muted small">You answered</span><b className="ask-answer">{a.answer}</b></>
             : <span className="muted small">{a.status === 'cancelled' ? 'Declined' : a.status === 'expired' ? 'No answer in time' : 'Not answered'}</span>}
         </div>

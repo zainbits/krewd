@@ -1,7 +1,7 @@
 /** What needs the owner, as cards (the app's NeedsCards.kt and TasksScreen.kt): approvals, Needs you items, proposals, sign-ins, questions. */
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
-import { Alarm, ArrowSquareOut, ChatCircleDots, Check, Clock, Key, PaperPlaneRight, X } from '@phosphor-icons/react'
-import type { Approval, Ask, EngineInfo, NeedItem, Proposal, SecretAsk, Session } from '../lib/models'
+import { Alarm, ArrowSquareOut, ChatCircleDots, Check, Clock, Key, MapPin, PaperPlaneRight, X } from '@phosphor-icons/react'
+import type { Approval, Ask, EngineInfo, NeedItem, Proposal, SecretAsk, Session, SharedLocation } from '../lib/models'
 import { approvalAllows } from '../lib/models'
 import { store } from '../lib/store'
 import { dueText, shortAge, shortTime } from '../lib/format'
@@ -209,6 +209,11 @@ function SecretDialog({ ask, onClose }: { ask: SecretAsk; onClose: () => void })
  * text: it goes back to the agent and stays in the chat. In a chat ([inChat]) it has no header.
  */
 export function AskCard({ ask, session, engines, inChat }: { ask: Ask; session?: Session; engines: EngineInfo[]; inChat?: boolean }) {
+  if (ask.kind === 'location') return <LocationAskCard ask={ask} session={session} engines={engines} inChat={inChat} />
+  return <TextAskCard ask={ask} session={session} engines={engines} inChat={inChat} />
+}
+
+function TextAskCard({ ask, session, engines, inChat }: { ask: Ask; session?: Session; engines: EngineInfo[]; inChat?: boolean }) {
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -245,5 +250,75 @@ export function AskCard({ ask, session, engines, inChat }: { ask: Ask; session?:
         </div>
       </div>
     </div>
+  )
+}
+
+/** One reading of this browser's position (asks the browser's own permission the first time); no tracking. */
+function readBrowserLocation(): Promise<SharedLocation> {
+  return new Promise((resolve, reject) => {
+    if (!('geolocation' in navigator)) return reject(new Error('This browser cannot share a location'))
+    navigator.geolocation.getCurrentPosition(
+      (p) => resolve({ latitude: p.coords.latitude, longitude: p.coords.longitude, accuracy: p.coords.accuracy, time: p.timestamp / 1000, source: 'browser' }),
+      (e) => reject(new Error(e.code === e.PERMISSION_DENIED ? 'Location is blocked for this site: allow it in the address bar, then try again'
+        : e.code === e.TIMEOUT ? 'Could not get a position in 30 s. Try again.' : 'Could not read the location')),
+      { enableHighAccuracy: true, timeout: 30_000, maximumAge: 0 },
+    )
+  })
+}
+
+/**
+ * A location request from an agent (`krewd location`, the app's AskCard): the reason, Share and Decline. Share reads
+ * this browser's position once and sends it; nothing is shared without a tap, each time.
+ */
+function LocationAskCard({ ask, session, engines, inChat }: { ask: Ask; session?: Session; engines: EngineInfo[]; inChat?: boolean }) {
+  const [busy, setBusy] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const share = async () => {
+    if (busy) return
+    setError(null)
+    try {
+      setBusy('Finding…')
+      const location = await readBrowserLocation()
+      setBusy('Sending…')
+      const problem = await store.answerAsk(ask, { location })
+      if (problem) setError(problem)
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setBusy(null)
+    }
+  }
+  return (
+    <div className={`card ask-card${inChat ? ' compact' : ''}`} onClick={() => !inChat && navigate(`/chat/${ask.session_id}`)}>
+      <div className="card-head">
+        <MapPin weight="fill" className="need-icon" />
+        <span className="ellipsis grow">{inChat ? 'Asks for your location' : [engines.find((e) => e.id === session?.engine)?.name ?? 'Agent', session?.title].filter(Boolean).join(' · ')}</span>
+      </div>
+      {!inChat && <div className="muted small">Asks for your current location</div>}
+      <div className="body-l ask-question">{ask.question}</div>
+      <div className="col" onClick={(e) => e.stopPropagation()}>
+        {error && <div className="notice error">{error}</div>}
+        <div className="actions">
+          <span className="muted small grow">Shared once, for this task. The agent gets the coordinates and a map link.</span>
+          <Button disabled={!!busy} onClick={() => store.cancelAsk(ask)}>Decline</Button>
+          <Button variant="needs" icon={<MapPin />} disabled={!!busy} onClick={share}>{busy ?? 'Share location'}</Button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/** A shared location in the chat: the address when the phone named it, else the coordinates, and a map link. */
+export function SharedPlace({ location }: { location: SharedLocation }) {
+  const at = `${location.latitude.toFixed(5)}, ${location.longitude.toFixed(5)}`
+  const map = `https://www.google.com/maps/search/?api=1&query=${location.latitude},${location.longitude}`
+  return (
+    <span className="ask-place">
+      <b className="ask-answer">{location.address || at}</b>
+      <span className="muted small">
+        {location.address ? `${at} · ` : ''}{location.accuracy != null ? `±${Math.round(location.accuracy)} m · ` : ''}
+        <a href={map} target="_blank" rel="noreferrer">Map</a>
+      </span>
+    </span>
   )
 }

@@ -1,5 +1,9 @@
 """Questions to the owner: an agent asks for a normal answer (`krewd ask`), the owner types it in the app.
 
+A location question (`krewd location`, kind "location") is answered with the phone's (or browser's) current
+position instead of typed text: the owner taps Share each time, and the answer the agent reads is the
+coordinates, accuracy, time and, when the device could name it, the address ([location_text]).
+
 Unlike a secret, the answer is ordinary text: it goes back to the agent as the command's output and stays in the
 chat (the `ask` events), so the agent can reuse it. Only a paired phone or browser answers, never the token the
 agents use, so an agent cannot answer its own question. Pending questions live in memory; a restart ends the
@@ -24,6 +28,7 @@ class Ask:
     id: uuid.UUID
     session_id: uuid.UUID
     question: str
+    kind: str = "text"  # "text" (typed answer) or "location" (the device's current position)
     placeholder: str = ""
     multiline: bool = False
     seconds: int = DEFAULT_SECONDS
@@ -31,6 +36,7 @@ class Ask:
     status: str = "pending"
     answer: str | None = None
     answered_at: float | None = None
+    location: dict[str, Any] | None = None  # kind "location": what the device shared
     done: asyncio.Event = field(default_factory=asyncio.Event)
 
     @property
@@ -42,7 +48,7 @@ class Ask:
             "id": str(self.id), "session_id": str(self.session_id), "question": self.question,
             "placeholder": self.placeholder, "multiline": self.multiline, "status": self.status,
             "answer": self.answer, "created_at": self.created, "expires_at": self.expires,
-            "answered_at": self.answered_at,
+            "answered_at": self.answered_at, "kind": self.kind, "location": self.location,
         }
 
 
@@ -73,3 +79,20 @@ class Asks:
 
     def get(self, ask_id: uuid.UUID) -> Ask | None:
         return self.asks.get(ask_id)
+
+
+def location_text(loc: dict[str, Any]) -> str:
+    """The answer to a location question as the agent reads it: coordinates, accuracy, when, address, a map link."""
+    from datetime import datetime
+
+    lat, lon = loc["latitude"], loc["longitude"]
+    lines = [f"Latitude {lat:.6f}, longitude {lon:.6f}"
+             + (f" (accurate to about {round(loc['accuracy'])} m)" if loc.get("accuracy") is not None else "")]
+    if loc.get("time"):
+        when = datetime.fromtimestamp(loc["time"]).astimezone()  # this machine's time zone
+        lines.append(f"Taken {when.strftime('%Y-%m-%d %H:%M %Z')} by the owner's {loc.get('source') or 'device'}"
+                     + (" (shared without asking: the owner's setting)" if loc.get("auto") else ""))
+    if loc.get("address"):
+        lines.append(f"Address: {loc['address']}")
+    lines.append(f"Map: https://www.google.com/maps/search/?api=1&query={lat:.6f},{lon:.6f}")
+    return "\n".join(lines)

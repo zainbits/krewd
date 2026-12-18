@@ -8,7 +8,7 @@
 import { useSyncExternalStore } from 'react'
 import { Api, ApiError, Unpaired, backoff } from './api'
 import { forgetDevice, loadDevice, type BrowserDevice } from './keys'
-import type { Approval, Ask, EngineInfo, KrewdEvent, NeedItem, Proposal, Reminder, Routine, SecretAsk, Session, ChatRef } from './models'
+import type { Approval, Ask, EngineInfo, KrewdEvent, NeedItem, Proposal, Reminder, Routine, SecretAsk, Session, ChatRef, SharedLocation } from './models'
 import { isBusy } from './models'
 import { Timeline, type ChatItem, type Note } from './timeline'
 import { clearAll as clearCache, forgetChat, readChat, readState, saveChat, saveState } from './cache'
@@ -592,6 +592,10 @@ export class Store {
         if (p.deleted) this.set((st) => ({ reminders: st.reminders.filter((r) => r.id !== p.id) }))
         else this.set((st) => ({ reminders: sortReminders(upsert(st.reminders, p as Reminder)) }))
         break
+      case 'prompts':
+        // Saved prompts changed on another phone or browser (or here): the server's list, newest first.
+        if (Array.isArray(p.prompts)) this.set((st) => ({ prefs: { ...st.prefs, saved_prompts: p.prompts } }))
+        break
       case 'chat_deleted':
         this.chatGone(p.id)
         break
@@ -609,7 +613,7 @@ export class Store {
       case 'ask': {
         const q = p as Ask
         this.set((st) => ({ asks: [...st.asks.filter((x) => x.id !== q.id), ...(q.status === 'pending' ? [q] : [])] }))
-        if (t) { t.waiting = q.status === 'pending'; t.activity = t.waiting ? `Needs your answer: ${q.question}` : 'Continuing'; this.pushLive() }
+        if (t) { t.waiting = q.status === 'pending'; t.activity = t.waiting ? (q.kind === 'location' ? 'Needs you: share your location' : `Needs your answer: ${q.question}`) : 'Continuing'; this.pushLive() }
         break
       }
       case 'approval': {
@@ -980,9 +984,10 @@ export class Store {
   }
 
   /** Answers an agent's question; the answer goes back to the agent and stays in the chat. Null when it worked. */
-  async answerAsk(ask: Ask, text: string): Promise<string | null> {
+  async answerAsk(ask: Ask, answer: string | { location: SharedLocation }): Promise<string | null> {
     try {
-      await this.api.call<Ask>('POST', `/api/asks/${ask.id}/answer`, { body: { text }, retry: false })
+      const body = typeof answer === 'string' ? { text: answer } : answer
+      await this.api.call<Ask>('POST', `/api/asks/${ask.id}/answer`, { body, retry: false })
       this.set((st) => ({ asks: st.asks.filter((x) => x.id !== ask.id) }))
       return null
     } catch (e: any) {
@@ -996,6 +1001,17 @@ export class Store {
 
   cancelSecret(ask: SecretAsk) {
     return this.act('Cancelling', () => this.api.call('POST', `/api/secrets/${ask.id}/cancel`))
+  }
+
+  /** Saved prompts for a new task live on the server (shared with the phone): add one at the top, or remove one. */
+  async savePrompt(text: string) {
+    const r = await this.act('Saving the prompt', () => this.api.call<{ prompts: string[] }>('POST', '/api/prompts', { body: { text } }))
+    if (r) { this.set((st) => ({ prefs: { ...st.prefs, saved_prompts: r.prompts } })); this.toast('Saved the prompt') }
+  }
+
+  async removePrompt(text: string) {
+    const r = await this.act('Removing the prompt', () => this.api.call<{ prompts: string[] }>('POST', '/api/prompts/remove', { body: { text } }))
+    if (r) { this.set((st) => ({ prefs: { ...st.prefs, saved_prompts: r.prompts } })); this.toast('Removed the saved prompt') }
   }
 
   async setPref(key: string, value: unknown) {
