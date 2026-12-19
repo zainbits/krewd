@@ -699,6 +699,48 @@ async def test_images_in_tool_results_become_files_not_text(hub):
             assert (await client.get(f"/api/tool-images/{bad}", headers=headers)).status_code == 404
 
 
+async def test_edits_keep_their_diff_with_line_numbers(hub, tmp_path):
+    path = tmp_path / "notes.py"
+    path.write_text("a\nb\nc\nd\n")
+    session = await hub.create_session(f"editfile {path} please")
+    sid = uuid.UUID(session["id"])
+    await wait_for(hub, sid, "turn_end")
+    tools = [e["payload"] for e in await hub.events(0, sid) if e["kind"] == "tool"]
+    last = {t["tool_call_id"]: t for t in tools}
+    # Claude Code: the bare replacement first, then the hunk at its line.
+    first = next(t for t in tools if t["tool_call_id"] == "e1" and t.get("diffs"))
+    assert first["diffs"] == [{"path": str(path), "patch": "@@ @@\n-b\n+B", "adds": 1, "dels": 1}]
+    assert last["e1"]["diffs"] == [{"path": str(path), "patch": "@@ -1,4 +1,4 @@\n a\n-b\n+B\n c\n d", "adds": 1, "dels": 1}]
+    assert last["e1"]["status"] == "completed" and last["e1"]["paths"] == [str(path)] and last["e1"]["ms"] >= 0 and last["e1"]["started"] > 0
+    # Codex: no line from the agent, so Krewd finds the hunk in the file once the edit is done.
+    assert last["e2"]["diffs"] == [{"path": str(path), "patch": "@@ -3,2 +3,2 @@\n c\n-d\n+D", "adds": 1, "dels": 1}]
+    # A command's output in pieces, and its exit code; nothing is shown as `{"exit_code": 2}`.
+    assert last["x1"]["output"] == "one\ntwo\n" and last["x1"]["exit"] == 2 and last["x1"]["status"] == "failed"
+
+
+async def test_an_edit_approval_shows_what_would_change(hub, tmp_path):
+    path = tmp_path / "notes.py"
+    path.write_text("a\nb\nc\nd\n")
+    session = await hub.create_session(f"askfirst editfile {path} please")
+    sid = uuid.UUID(session["id"])
+    approval = await wait_for(hub, sid, "approval", lambda p: p["status"] == "pending")
+    assert approval["tool"]["diffs"] == [{"path": str(path), "patch": "@@ -2,1 +2,1 @@\n-b\n+B", "adds": 1, "dels": 1}]
+    await hub.decide(uuid.UUID(approval["id"]), "allow")
+    await wait_for(hub, sid, "turn_end")
+
+
+async def test_long_output_keeps_its_start_and_its_end():
+    from krewd_server.hub import OUTPUT_HEAD, OUTPUT_TAIL, _clip_ends, _OutputTail
+    text = "start " + "x" * 9000 + " end"
+    clipped = _clip_ends(text)
+    assert clipped.startswith("start ") and clipped.endswith(" end") and "characters skipped" in clipped
+    assert _clip_ends("short") == "short"
+    tail = _OutputTail()
+    for i in range(0, len(text), 700):
+        tail.add(text[i:i + 700])
+    assert tail.text() == clipped and len(tail.head) == OUTPUT_HEAD and len(tail.tail) == OUTPUT_TAIL
+
+
 async def test_a_message_to_an_idle_task_is_queued_not_steered(hub):
     session = await hub.create_session("hi")
     sid = uuid.UUID(session["id"])

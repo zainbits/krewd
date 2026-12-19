@@ -29,6 +29,8 @@ import java.io.InputStream
  * closed) and the result is cached by language, theme and text, so scrolling back or a recomposition costs nothing.
  * Grammars load only when a block of that language first appears.
  *
+ * File changes (DiffView.kt) are coloured by the same engine, lane and cache, by the changed file's name.
+ *
  * Plain text, unknown languages and blocks without a language are left as they are (drafts to copy stay plain).
  * Anything that goes wrong falls back to plain text: highlighting is decoration, never a reason to lose the code.
  */
@@ -303,6 +305,26 @@ internal object CodeHighlight {
 
     suspend fun highlight(context: Context, code: String, scope: String, dark: Boolean): Highlighted? {
         cached(code, scope, dark)?.let { return it }
+        return work(context, scope, Key(scope, dark, code)) { engine, active -> engine.highlight(code, scope, dark, active) }
+    }
+
+    /** A file change's colours (DiffModel.kt), kept by its patch: [Highlighted.code] is the rows' text. */
+    fun cachedDiff(patch: String, scope: String?, dark: Boolean): Highlighted? =
+        if (scope == null) null else synchronized(cache) { cache[Key(DIFF + scope, dark, patch)] }
+
+    suspend fun highlightDiff(context: Context, patch: String, rows: DiffRows, scope: String, dark: Boolean): Highlighted? {
+        cachedDiff(patch, scope, dark)?.let { return it }
+        if (rows.text.length > MAX_CODE_CHARS) return null
+        return work(context, scope, Key(DIFF + scope, dark, patch)) { engine, active ->
+            val deadline = System.nanoTime() + BUDGET_MS * 1_000_000 // for the whole change, however many hunks
+            diffSpans(engine, rows, scope, dark) { active() && System.nanoTime() < deadline }?.let { Highlighted(rows.text, it) }
+        }
+    }
+
+    private const val DIFF = "diff:"
+
+    /** Runs [block] on the lane with the engine, keeps its result under [key], and turns any failure into plain text. */
+    private suspend fun work(context: Context, scope: String, key: Key, block: (TextMateHighlighter, () -> Boolean) -> Highlighted?): Highlighted? {
         val assets = context.applicationContext.assets
         return withContext(lane) {
             if (scope in failed) return@withContext null
@@ -311,7 +333,7 @@ internal object CodeHighlight {
                 val e = engine ?: TextMateHighlighter { name ->
                     runCatching { assets.open("grammars/$name") }.getOrNull()
                 }.also { engine = it }
-                e.highlight(code, scope, dark) { job.isActive }
+                block(e) { job.isActive }
             } catch (e: Throwable) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 // A grammar the port cannot run (or a pathological input): plain text from now on for this language.
@@ -319,7 +341,7 @@ internal object CodeHighlight {
                 failed += scope
                 null
             }
-            if (result != null && job.isActive) synchronized(cache) { cache[Key(scope, dark, code)] = result }
+            if (result != null && job.isActive) synchronized(cache) { cache[key] = result }
             result
         }
     }

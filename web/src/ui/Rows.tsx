@@ -2,13 +2,14 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   ArrowsClockwise, BellSimpleRinging, CalendarBlank, Check, Checks, ChatsCircle, DownloadSimple, File as FileIcon, Globe, Microphone, Quotes, ArrowsLeftRight, Eye,
-  CheckCircle, XCircle, CircleNotch, ArrowBendDownRight, CaretRight,
+  CheckCircle, XCircle, ArrowBendDownRight, CaretRight,
 } from '@phosphor-icons/react'
 import type { ChatItem } from '../lib/timeline'
 import type { ChatRef, EngineInfo, FileRef } from '../lib/models'
 import { store, useStore, type OutboxMsg } from '../lib/store'
 import { bytes } from '../lib/format'
 import { toolView } from '../lib/toolView'
+import { DiffBlock } from './Diff'
 import { ApprovalCard, AskCard, ProposalCard, SharedPlace } from './Cards'
 import { CrewFace, lookFor } from './CrewFace'
 import { Markdown } from './Markdown'
@@ -219,18 +220,42 @@ function ToolImages({ names }: { names: string[] }) {
   return <div className="thumbs">{all.map((p, i) => <Thumb key={p.path} path={p.path} name={p.name} all={all} at={i} />)}</div>
 }
 
+/** How long a running step has taken, from `started` (the server's clock, epoch ms), counted once a second. */
+export function LiveTimer({ started }: { started?: number }) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    if (started === undefined) return
+    const id = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(id)
+  }, [started])
+  if (started === undefined) return null
+  const s = Math.max(0, Math.floor((now - started) / 1000))
+  const text = s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s` : `${Math.floor(s / 3600)}h ${String(Math.floor(s / 60) % 60).padStart(2, '0')}m`
+  return <span className="live-timer">{text}</span>
+}
+
 export function ToolCard({ item }: { item: Extract<ChatItem, { type: 'tool' }> }) {
   const [open, setOpen] = useState(false)
   const view = toolView(item)
   const failed = item.status === 'failed'
+  const running = !failed && item.status !== 'completed'
+  // An edit that carries its changes shows them, as on the phone (Diff.tsx).
+  if (item.diffs.length > 0) {
+    return (
+      <div className="col" style={{ gap: 6 }}>
+        {item.diffs.map((d) => <DiffBlock key={d.path} diff={d} head state={failed ? 'failed' : item.status === 'completed' ? 'done' : 'running'} />)}
+        {failed && view.output && <Terminal command={null} output={view.output} failed />}
+      </div>
+    )
+  }
   return (
     <div className={`tool-card${failed ? ' failed' : ''}${open ? ' open' : ''}`}>
       <button className="tool-head" onClick={() => setOpen(!open)} aria-expanded={open}>
-        <span className="glyph">{view.glyph}</span>
+        <span className={`glyph${running ? ' breathing' : ''}`}>{view.glyph}</span>
         {open ? (
           <span className="grow col"><span className="title-s">{view.label}</span>{view.description && <span className="small muted">{view.description}</span>}</span>
-        ) : <span className="grow mono ellipsis">{view.command ?? item.title}</span>}
-        {item.status === 'completed' ? <CheckCircle className="muted" /> : failed ? <XCircle className="error-ink" /> : <CircleNotch className="spin muted" />}
+        ) : <span className={`grow mono ellipsis${running ? ' shimmer' : ''}`}>{view.command ?? item.title}</span>}
+        {item.status === 'completed' ? <CheckCircle className="muted" /> : failed ? <XCircle className="error-ink" /> : <LiveTimer started={item.started} />}
       </button>
       {open && (
         <div className="tool-body">

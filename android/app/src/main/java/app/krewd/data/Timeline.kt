@@ -76,7 +76,95 @@ data class ToolItem(
     val output: String?,
     /** Images in the tool result (a screenshot the agent read), as names for GET /api/tool-images. */
     val images: List<String> = emptyList(),
-) : ChatItem
+    /** The files an edit changes, as the server's unified hunks (docs/api.md, Tool calls). */
+    val diffs: List<FileDiff> = emptyList(),
+    /** How long it took, once it is done; a command's exit code where the agent reports one. */
+    val ms: Long? = null,
+    val exit: Int? = null,
+    /** When the server first heard of the call (its clock, epoch ms): the live timer of a running step. */
+    val started: Long? = null,
+) : ChatItem {
+    val done: Boolean get() = status == "completed" || status == "failed"
+    val failed: Boolean get() = status == "failed"
+}
+
+/**
+ * What one tool call changes in one file. [patch]: `@@ -12,7 +12,9 @@` headers (a bare `@@ @@` when the place in the
+ * file is not known), then lines that start with a space, `-` or `+`. [cut]: lines the server left out for size;
+ * [big]: too large to diff; [trimmed]: dropped by the chat's Trim. [op]: "add" for a new file, "delete" for a removed one.
+ */
+data class FileDiff(
+    val path: String,
+    val patch: String,
+    val adds: Int,
+    val dels: Int,
+    val op: String? = null,
+    val cut: Int = 0,
+    val big: Boolean = false,
+    val trimmed: Boolean = false,
+) {
+    val name: String get() = path.substringAfterLast('/')
+    val folder: String get() = path.substringBeforeLast('/', "")
+
+    companion object {
+        fun list(array: org.json.JSONArray?): List<FileDiff> = array.objects().mapNotNull { o ->
+            val path = o.optString("path").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            FileDiff(
+                path = path,
+                patch = o.optString("patch"),
+                adds = o.optInt("adds"),
+                dels = o.optInt("dels"),
+                op = o.optStringOrNull("op"),
+                cut = o.optInt("cut"),
+                big = o.optBoolean("big"),
+                trimmed = o.optBoolean("trimmed"),
+            )
+        }
+    }
+}
+
+/** One file's changes in a turn: every edit of it, in order. */
+data class FileChange(val path: String, val adds: Int, val dels: Int, val op: String?, val diffs: List<FileDiff>) {
+    val name: String get() = path.substringAfterLast('/')
+}
+
+/** The files a turn changed, shown when it ends (only when it made more than one edit). */
+data class ChangesItem(override val key: String, val files: List<FileChange>) : ChatItem {
+    val adds: Int get() = files.sumOf { it.adds }
+    val dels: Int get() = files.sumOf { it.dels }
+}
+
+/**
+ * A run of the agent's work between two replies, shown as one row: tool calls and the thoughts among them
+ * ([steps]: [ToolItem]s and thought [TextItem]s, in order). Made by [groupWork], never by the server.
+ */
+data class WorkItem(override val key: String, val steps: List<ChatItem>) : ChatItem {
+    val tools: List<ToolItem> get() = steps.filterIsInstance<ToolItem>()
+}
+
+/** An edit whose changes Krewd can show stands in the chat by itself, as its diff; every other tool call joins a run. */
+fun ToolItem.showsDiff(): Boolean = diffs.isNotEmpty()
+
+/**
+ * Folds each run of tool calls, and the thoughts among them, into one [WorkItem]. A run ends at anything else
+ * (a reply, a message, a plan, an approval) and at an edit that shows its diff. Thoughts with no tool call near
+ * them stay as they are. The run's key is its first row's, so it stays the same row while it grows.
+ */
+fun groupWork(items: List<ChatItem>): List<ChatItem> {
+    if (items.none { it is ToolItem }) return items
+    val out = ArrayList<ChatItem>(items.size)
+    val run = ArrayList<ChatItem>()
+    fun flush() {
+        if (run.any { it is ToolItem }) out.add(WorkItem("work-" + run.first().key, run.toList())) else out.addAll(run)
+        run.clear()
+    }
+    for (item in items) {
+        val joins = (item is ToolItem && !item.showsDiff()) || (item is TextItem && item.isThought)
+        if (joins) run.add(item) else { flush(); out.add(item) }
+    }
+    flush()
+    return out
+}
 
 data class PlanEntry(val content: String, val status: String)
 
@@ -101,6 +189,8 @@ class Timeline {
     private val items = ArrayList<ChatItem>()
     private val index = HashMap<String, Int>()
     private val messages = HashMap<String, String>() // message id -> row key
+    /** The running turn's edits that carry a diff (row keys, in order), for its "Changed files" row. */
+    private val turnEdits = LinkedHashSet<String>()
     /** Client ids the server has stored, so local "sending" rows can be dropped. */
     val clientIds = HashSet<String>()
     var lastSeq: Long = 0
@@ -190,8 +280,13 @@ class Timeline {
                         input = p.optStringOrNull("input"),
                         output = p.optStringOrNull("output"),
                         images = p.optJSONArray("images").strings(),
+                        diffs = FileDiff.list(p.optJSONArray("diffs")),
+                        ms = if (p.has("ms")) p.optLong("ms") else null,
+                        started = if (p.has("started")) p.optLong("started") else null,
+                        exit = if (p.has("exit")) p.optInt("exit") else null,
                     ),
                 )
+                if (p.optJSONArray("diffs")?.length() ?: 0 > 0) turnEdits.add(key)
             }
             "plan" -> {
                 val entries = p.optJSONArray("entries").objects().map {
@@ -237,6 +332,7 @@ class Timeline {
             )
             "turn_end" -> {
                 closePlan()
+                changes(event.seq)?.let(::add)
                 ChatRef.list(p.optJSONArray("chats")).takeIf { it.isNotEmpty() }?.let { add(NamedChatsItem("chats-${event.seq}", it)) }
                 Attachment.list(p.optJSONArray("files")).takeIf { it.isNotEmpty() }?.let { add(FilesItem("files-${event.seq}", it)) }
                 when (p.optString("stop_reason")) {
@@ -248,6 +344,24 @@ class Timeline {
             else -> return false
         }
         return true
+    }
+
+    /** The files the turn that just ended changed: only when it made more than one edit (one shows its own diff). */
+    private fun changes(seq: Long): ChangesItem? {
+        val edits = turnEdits.mapNotNull { key -> index[key]?.let { items[it] as? ToolItem } }.filter { !it.failed && it.diffs.isNotEmpty() }
+        turnEdits.clear()
+        if (edits.size < 2) return null
+        val byPath = LinkedHashMap<String, MutableList<FileDiff>>()
+        for (edit in edits) for (diff in edit.diffs) byPath.getOrPut(diff.path) { ArrayList() }.add(diff)
+        val files = byPath.map { (path, diffs) ->
+            val op = when {
+                diffs.last().op == "delete" -> "delete"
+                diffs.first().op == "add" -> "add"
+                else -> null
+            }
+            FileChange(path, diffs.sumOf { it.adds }, diffs.sumOf { it.dels }, op, diffs)
+        }
+        return ChangesItem("changes-$seq", files)
     }
 
     private fun closePlan() {

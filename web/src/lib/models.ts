@@ -75,7 +75,7 @@ export interface ApprovalOption { optionId: string; name: string; kind: string }
 export interface Approval {
   id: string
   session_id: string
-  tool?: { title?: string; kind?: string; input?: string } | null
+  tool?: { title?: string; kind?: string; input?: string; diffs?: import('./diff').FileDiff[] } | null
   options: ApprovalOption[]
   status: string
   decided_by?: string | null

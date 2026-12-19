@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { Alarm, ArrowSquareOut, ChatCircleDots, Check, Clock, Key, MapPin, PaperPlaneRight, X } from '@phosphor-icons/react'
 import type { Approval, Ask, EngineInfo, NeedItem, Proposal, SecretAsk, Session, SharedLocation } from '../lib/models'
 import { approvalAllows } from '../lib/models'
+import { DiffBlock } from './Diff'
 import { store } from '../lib/store'
 import { dueText, shortAge, shortTime } from '../lib/format'
 import { CrewFace, lookFor } from './CrewFace'
@@ -26,7 +27,10 @@ export function ApprovalCard({ approval, session, engines, compact }: { approval
       )}
       <div className="approval-body">
         <div className="body-l">{title}</div>
-        {input && input !== title && <pre className="approval-input">{input}</pre>}
+        {/* An edit shows what it would change; its raw input would only repeat that as JSON. */}
+        {approval.tool?.diffs?.length
+          ? <div className="col" style={{ gap: 6 }} onClick={(e) => e.stopPropagation()}>{approval.tool.diffs.map((d) => <DiffBlock key={d.path} diff={d} head />)}</div>
+          : input && input !== title && <pre className="approval-input">{input}</pre>}
       </div>
       {pending ? (
         <div className="actions" onClick={(e) => e.stopPropagation()}>

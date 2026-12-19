@@ -104,7 +104,7 @@ Event: `{seq, session_id, kind, payload, created_at}`. Kinds:
 - `message` message object, whenever its state changes (delivered or cancelled)
 - `browser` `{id, url, title}`: the agent started using a tab, or used one for the first time in this turn (also the tab it had before)
 - `text` `{message_id, role: assistant|thought, text}`: append to the row with the same `message_id`
-- `tool` `{tool_call_id, title, kind, status, input, output, paths, images}`: replace the row with the same id
+- `tool` `{tool_call_id, title, kind, status, input, output, paths, images, diffs, started, ms, exit}`: replace the row with the same id (see Tool calls)
 - `plan` `{entries: [{content, status}]}`
 - `approval` approval object (pending, then again when decided)
 - `turn_start` `{message_id, by?}`, `turn_end` `{stop_reason, usage, preview, files?, chats?, by?}` (`by: "agent"`: a turn the agent started by itself, without a prompt from Krewd, as Claude Code does when a background command it started ends; it shows as running, with Stop and the tab lock, and ends after 20 s without output while none of its tools runs, or when a prompt takes it over; `preview`: first line of the reply; `files`: see Files from the agent; `chats`: see Chats named in a reply), `error` `{message}`
@@ -279,7 +279,7 @@ A place: `{id, name, lat, lon, accuracy, source, applied_at | created_at}`. `cur
 
 `POST /api/storage/clean` frees all of `reclaimable` (repeats only in chats that are not working), then runs `VACUUM FULL events` so the space goes back to the disk. Returns `{repeats_bytes, files_bytes, transcripts_bytes, bytes}`. Live chats keep their messages, attachments and agent sessions, and each tool call stays in its place with its latest state.
 
-`POST /api/sessions/{id}/trim` goes further for one chat, still without touching the agent: it drops the repeats, cuts each tool call's input and output to 600 characters and removes its tool images. Messages, replies, attachments and the agent's session stay, so the agent resumes it as before.
+`POST /api/sessions/{id}/trim` goes further for one chat, still without touching the agent: it drops the repeats, cuts each tool call's input and output to 600 characters, drops the patch of each file change longer than that (`trimmed: true`; the file and its counts stay) and removes its tool images. Messages, replies, attachments and the agent's session stay, so the agent resumes it as before.
 
 ## Attachments
 
@@ -344,6 +344,14 @@ Things the owner must do or decide, as cards on the app's Krewd tab with a count
 - `GET /api/needs/{id}`; `POST /api/needs/{id}` or `POST /api/needs/key/{key}` `{action: done|dismissed|snooze|open|calendar, until?}`. `snooze` needs `until`; `open` reopens a card (with `until`, snoozed until then: the app's Undo); `calendar` says the owner put the card in their calendar with the event starting at `until` (`calendar_at`; a future start snoozes it until then without a push when it ends, since the calendar reminds) or, with `until` null, that the event is gone (its calendar snooze ends too).
 
 A snoozed card alerts again when the snooze ends, and a card with a due time alerts once 15 minutes before it. A routine run that failed or waits is a card too (`created_by: krewd`, key `run:<run id>`); the routine's next good run marks those done. Closed items are deleted after 30 days.
+
+## Tool calls
+
+A `tool` event is the whole tool call as Krewd knows it; each later event with the same `tool_call_id` replaces it.
+
+- `output`: the tool's text. A long one keeps its first 1,000 and last 3,000 characters with `... (N characters skipped) ...` between them, because the end holds the result or the error. Output an agent sends in pieces while a command runs (codex-acp's `_meta.terminal_output_delta`) is put together the same way and reaches the chat every 2 seconds and when the command ends.
+- `started`: when Krewd first heard of the call (server clock, epoch milliseconds), for a running step's live timer. `ms`: how long the call took, set when its status becomes `completed` or `failed`. `exit`: the command's exit code where the agent reports one (`rawOutput.exit_code`).
+- `diffs`: the files an edit changes, from the ACP `diff` items in the call's content (`diffs.py`): `[{path, patch, adds, dels, op?, cut?, big?, trimmed?}]`, one entry per file. `patch` is unified hunks without file headers: a `@@ -12,7 +12,9 @@` line, then lines that start with a space (unchanged), `-` or `+`. A bare `@@ @@` header means the place in the file is not known (the agent sent no line and the lines were not found exactly once in the file). `op` is `add` for a new file and `delete` for a removed one. One call keeps at most 1,200 patch lines and 60,000 characters; `cut` counts the lines left out, and `big` marks a change too large to diff (no patch). The apps colour these lines and never diff anything themselves. An approval's `tool` carries the same `diffs` for the edit it asks about.
 
 ## Images in tool results
 

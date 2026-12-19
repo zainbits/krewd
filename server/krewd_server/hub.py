@@ -23,6 +23,7 @@ from typing import Any, Callable
 import asyncpg
 
 from . import db
+from . import diffs as file_diffs
 from . import files as shared_files
 from . import harness
 from .browser import blank_url
@@ -46,6 +47,9 @@ log = logging.getLogger("krewd.hub")
 
 TEXT_FLUSH_SECONDS = 0.3
 CLIP = 4000
+OUTPUT_HEAD, OUTPUT_TAIL = 1000, 3000  # what is kept of a tool's output: its start and, mostly, its end
+OUTPUT_FLUSH_SECONDS = 2.0  # how often a running command's output reaches the chat
+DONE_TOOL = ("completed", "failed")
 TITLE_MAX = 80
 PREVIEW_MAX = 280
 # A Krewd chat id in a reply: a full UUID, bare or in a krewd://chat/ link.
@@ -122,6 +126,8 @@ class Runtime:
     text: dict[str, Any] | None = None
     flush_task: asyncio.Task | None = None
     tools: dict[str, dict[str, Any]] = field(default_factory=dict)
+    tool_clock: dict[str, float] = field(default_factory=dict)  # when each tool call of the turn was first seen
+    tool_output: dict[str, "_OutputTail"] = field(default_factory=dict)  # output that arrives in pieces
     run_counter: int = 0
     last_role: str | None = None
     assistant_run: str | None = None
@@ -134,6 +140,11 @@ class Runtime:
     agent_turn: bool = False
     agent_turn_tools: set[str] = field(default_factory=set)
     agent_turn_watch: asyncio.Task | None = None
+
+    def forget_tools(self) -> None:
+        self.tools.clear()
+        self.tool_clock.clear()
+        self.tool_output.clear()
 
 
 def _mtime(path: Any) -> float:
@@ -148,19 +159,48 @@ def _clip(value: Any, limit: int = CLIP) -> str:
     return text if len(text) <= limit else text[:limit] + f"\n... ({len(text) - limit} more characters)"
 
 
-def _content_text(content: list[dict[str, Any]] | None) -> tuple[str | None, list[str]]:
-    """Text and changed file paths from ACP tool-call content."""
+def _clip_ends(text: str, head: int = OUTPUT_HEAD, tail: int = OUTPUT_TAIL) -> str:
+    """A tool's output with its middle left out: the start says what ran, the end holds the result or the error."""
+    if len(text) <= head + tail:
+        return text
+    return f"{text[:head]}\n... ({len(text) - head - tail} characters skipped) ...\n{text[-tail:]}"
+
+
+class _OutputTail:
+    """Output an agent sends in pieces while a command runs (`_meta.terminal_output_delta`): the first
+    [OUTPUT_HEAD] characters and the last [OUTPUT_TAIL], however much comes."""
+
+    def __init__(self) -> None:
+        self.head = ""
+        self.tail = ""
+        self.total = 0
+        self.flushed = 0.0  # when the tool event last carried it
+
+    def add(self, data: str) -> None:
+        self.total += len(data)
+        room = OUTPUT_HEAD - len(self.head)
+        if room > 0:
+            self.head += data[:room]
+            data = data[room:]
+        if data:
+            self.tail = (self.tail + data)[-OUTPUT_TAIL:]
+
+    def text(self) -> str:
+        skipped = self.total - len(self.head) - len(self.tail)
+        if skipped <= 0:
+            return self.head + self.tail
+        return f"{self.head}\n... ({skipped} characters skipped) ...\n{self.tail}"
+
+
+def _content_text(content: list[dict[str, Any]] | None) -> str | None:
+    """The text in ACP tool-call content (file changes are read by diffs.build)."""
     texts: list[str] = []
-    paths: list[str] = []
     for item in content or []:
-        kind = item.get("type")
-        if kind == "content":
+        if item.get("type") == "content":
             block = item.get("content") or {}
             if block.get("type") == "text":
                 texts.append(block.get("text", ""))
-        elif kind == "diff" and item.get("path"):
-            paths.append(item["path"])
-    return ("\n".join(texts) if texts else None), paths
+    return "\n".join(texts) if texts else None
 
 
 def _plain(text: str) -> str:
@@ -1479,7 +1519,7 @@ class Hub(RemindersMixin):
         if session["status"] in ("running", "waiting") or self._busy(session_id):
             raise Conflict("this chat is working; trim it when it is done")
         if (rt := self.runtimes.get(session_id)) is not None:
-            rt.tools.clear()
+            rt.forget_tools()
         freed = await self._drop_repeats([session_id])
         before = await self.pool.fetchval(
             "select coalesce(sum(pg_column_size(payload)), 0) from events where session_id = $1 and kind = 'tool'", session_id
@@ -1495,6 +1535,9 @@ class Hub(RemindersMixin):
                         changed = True
                 if p.pop("images", None):
                     changed = True
+                if p.get("diffs"):
+                    p["diffs"], cut = file_diffs.trim(p["diffs"], store.TRIM_CLIP)
+                    changed = changed or cut
                 if changed:
                     await self.pool.execute("update events set payload = $2 where seq = $1", r["seq"], p)
         after = await self.pool.fetchval(
@@ -2558,6 +2601,13 @@ class Hub(RemindersMixin):
             "kind": call.get("kind") or known.get("kind"),
             "input": _clip(call["rawInput"]) if call.get("rawInput") else known.get("input"),
         }
+        # What an edit would change, so the owner sees it before allowing it. The file is still as it was, so a
+        # change without line numbers is found by its old lines.
+        changes = file_diffs.build(call.get("content"), call.get("locations")) or known.get("diffs")
+        if changes:
+            if file_diffs.unnumbered(changes):
+                changes = await asyncio.to_thread(file_diffs.locate, changes, "old")
+            tool["diffs"] = changes
         options = [
             {"optionId": o.get("optionId"), "name": o.get("name"), "kind": o.get("kind")}
             for o in params.get("options", [])
@@ -2627,22 +2677,49 @@ class Hub(RemindersMixin):
         if not tool_id:
             return
         rt.last_role = None
+        now = time.monotonic()
         before = dict(rt.tools.get(tool_id, {}))
         tool = rt.tools.setdefault(tool_id, {"tool_call_id": tool_id})
+        if not before:
+            rt.tool_clock[tool_id] = now
+            tool["started"] = int(time.time() * 1000)  # wall clock, for the apps' live timer on a running step
         for key in ("title", "kind", "status"):
             if update.get(key):
                 tool[key] = update[key]
+        done = tool.get("status") in DONE_TOOL
         if update.get("rawInput"):
             tool["input"] = _clip(update["rawInput"])
         content, images = split_images(update.get("content"))
         raw, raw_images = split_images(update.get("rawOutput"))
-        text, paths = _content_text(content)
+        if isinstance(raw, dict) and isinstance(raw.get("exit_code"), int) and not isinstance(raw["exit_code"], bool):
+            tool["exit"] = raw["exit_code"]  # Codex reports a command's exit code this way
+            raw = {k: v for k, v in raw.items() if k != "exit_code"}
+        # Output that comes in pieces while a command runs (codex-acp): kept by its ends, shown every few seconds.
+        meta = update.get("_meta") if isinstance(update.get("_meta"), dict) else {}
+        piece = meta.get("terminal_output_delta")
+        if isinstance(piece, dict) and isinstance(piece.get("data"), str) and piece["data"]:
+            rt.tool_output.setdefault(tool_id, _OutputTail()).add(piece["data"])
+        stream = rt.tool_output.get(tool_id)
+        text = _content_text(content)
         if text:
-            tool["output"] = _clip(text)
-        elif not is_empty(raw) and "output" not in tool:
-            tool["output"] = _clip(raw)
-        if paths:
-            tool["paths"] = paths
+            tool["output"] = _clip_ends(text)
+        elif stream is not None and (done or now - stream.flushed >= OUTPUT_FLUSH_SECONDS):
+            stream.flushed = now
+            tool["output"] = stream.text()
+        elif not is_empty(raw) and "output" not in tool and stream is None:
+            tool["output"] = _clip_ends(raw) if isinstance(raw, str) else _clip(raw)
+        changes = file_diffs.build(content, update.get("locations"))
+        if changes:
+            tool["diffs"] = changes
+            tool["paths"] = [c["path"] for c in changes]
+        if done and before.get("status") not in DONE_TOOL:
+            started = rt.tool_clock.pop(tool_id, None)
+            if started is not None:
+                tool["ms"] = int((now - started) * 1000)
+            rt.tool_output.pop(tool_id, None)
+            if tool["status"] == "completed" and file_diffs.unnumbered(tool.get("diffs")):
+                # The agent gave no line numbers (Codex): the edit is done, so its lines are in the file.
+                tool["diffs"] = await asyncio.to_thread(file_diffs.locate, tool["diffs"], "new")
         # Images come back as base64 (content blocks, or raw output): saved as files, never shown as text.
         names = self.tool_images.save(rt.id, images or raw_images)
         if names:
@@ -2710,7 +2787,7 @@ class Hub(RemindersMixin):
                     except AcpError:
                         continue
         rt.agent_session = None
-        rt.tools.clear()
+        rt.forget_tools()
         await self.pool.execute(
             "update sessions set agent_session = null, carry = $2, usage = null where id = $1", rt.id, carry
         )
@@ -2832,7 +2909,7 @@ class Hub(RemindersMixin):
         rt.engine = to
         rt.agent_session = target["agent_session"] if target else None
         rt.generation = 0  # a returning agent's session is resumed on its next turn
-        rt.tools.clear()
+        rt.forget_tools()
         rt.usage = None
         if rt.agent_session:
             self.by_agent_session[(to, rt.agent_session)] = rt.id

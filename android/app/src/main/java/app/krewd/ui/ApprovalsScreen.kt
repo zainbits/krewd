@@ -35,7 +35,8 @@ fun ApprovalCard(approval: Approval, taskTitle: String?, onDecide: (String) -> U
             Text(taskTitle, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Text(approval.title, style = MaterialTheme.typography.titleSmall)
-        approval.input?.let { MonoBlock(it, maxLines = 12) }
+        // An edit shows what it would change; its raw input (the same text as JSON) would only repeat that.
+        if (approval.diffs.isNotEmpty()) approval.diffs.forEach { InlineDiff(it) } else approval.input?.let { MonoBlock(it, maxLines = 12) }
         if (approval.pending) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 approval.options.forEach { option ->

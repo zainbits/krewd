@@ -473,6 +473,10 @@ data class Approval(
     val options: List<ApprovalOption>,
     val status: String,
     val decidedBy: String?,
+    /** What the edit it asks about would change (docs/api.md, Tool calls). */
+    val diffs: List<FileDiff> = emptyList(),
+    /** The tool call it asks about, as the timeline's row key ("tool-<id>"), when the agent named one. */
+    val toolKey: String? = null,
 ) {
     val pending: Boolean get() = status == "pending"
 
@@ -490,6 +494,8 @@ data class Approval(
                 },
                 status = o.optString("status"),
                 decidedBy = o.optStringOrNull("decided_by"),
+                diffs = FileDiff.list(tool.optJSONArray("diffs")),
+                toolKey = tool.optStringOrNull("tool_call_id")?.let { "tool-$it" },
             )
         }
     }

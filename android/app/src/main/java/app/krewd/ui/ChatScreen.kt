@@ -139,6 +139,10 @@ import app.krewd.data.PlanItem
 import app.krewd.data.SwitchItem
 import app.krewd.data.TextItem
 import app.krewd.data.ToolItem
+import app.krewd.data.WorkItem
+import app.krewd.data.ChangesItem
+import app.krewd.data.groupWork
+import app.krewd.data.showsDiff
 import app.krewd.data.UserItem
 import app.krewd.data.Attachment
 import androidx.compose.ui.unit.Dp
@@ -160,7 +164,11 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
     }
         .map { it as UserItem }
     val items = if (waiting.isEmpty()) all else all.filter { it !in waiting }
-    val rows = items.asReversed()
+    // What is drawn: each run of tool calls is one row (groupWork). The rest of this screen reads `items`.
+    val shown = remember(items) { groupWork(items) }
+    // Edits waiting for the owner's OK: the approval card under them shows the change, so the edit's own card folds.
+    val awaiting = remember(items) { items.mapNotNullTo(HashSet()) { (it as? ApprovalItem)?.approval?.takeIf { a -> a.pending }?.toolKey } }
+    val rows = shown.asReversed()
     val busy = session?.isBusy == true
     // The chat agent's own commands and skills: suggested in the composer, shown as pills in messages.
     val commands = session?.let { s -> s.commands.ifEmpty { state.engine(s.engine)?.commands.orEmpty() } }.orEmpty()
@@ -346,7 +354,10 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
                 )
             }
             items(rows, key = { it.key }) { item ->
-                ChatRow(item, state, viewModel, session?.isBusy == true, commands, known, onReview = { reviewing = it }, onJump = jump)
+                ChatRow(
+                    item, state, viewModel, session?.isBusy == true, commands, known, onReview = { reviewing = it }, onJump = jump,
+                    last = item.key == rows.firstOrNull()?.key, awaiting = item.key in awaiting,
+                )
             }
             if (state.timelineLoading && rows.isEmpty()) {
                 item(key = "loading") { CircularProgressIndicator(Modifier.padding(24.dp)) }
@@ -948,11 +959,11 @@ private fun Composer(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            CircularProgressIndicator(Modifier.size(10.dp), strokeWidth = 1.5.dp, color = colors.onSurfaceVariant)
                             Text(
                                 if (steps == 1) "1 step" else "$steps steps",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.onSurfaceVariant,
+                                modifier = Modifier.shimmer(true),
                             )
                         }
                     }
@@ -1262,6 +1273,8 @@ private fun ChatRow(
     known: (String) -> Boolean,
     onReview: (String) -> Unit,
     onJump: (ReplyNote) -> Unit,
+    last: Boolean,
+    awaiting: Boolean,
 ) {
     when (item) {
         is UserItem -> when (item.purpose) {
@@ -1291,7 +1304,10 @@ private fun ChatRow(
             if (pending != null) AskCard(pending, viewModel, RoundedCornerShape(20.dp)) else AskDoneRow(item.ask)
         }
         is TextItem -> if (item.isThought) ThoughtRow(item.key, item.text) else ReplyText(item)
-        is ToolItem -> ToolRow(item, viewModel::toolImage)
+        is WorkItem -> WorkRow(item, busy, live = busy && last, viewModel::toolImage)
+        // Outside a run only as an edit that shows its changes.
+        is ToolItem -> if (item.showsDiff()) EditCard(item, busy, awaiting) else WorkRow(WorkItem("work-" + item.key, listOf(item)), busy, live = false, viewModel::toolImage)
+        is ChangesItem -> ChangesCard(item)
         is PlanItem -> SectionCard {
             Text("Plan", style = MaterialTheme.typography.labelLarge)
             item.entries.forEach { entry ->
@@ -1562,11 +1578,11 @@ private fun ThoughtRow(key: String, text: String) {
 }
 
 @Composable
-private fun ToolRow(item: ToolItem, loadImage: suspend (String) -> ImageBitmap?) {
+private fun WorkRow(item: WorkItem, busy: Boolean, live: Boolean, loadImage: suspend (String) -> ImageBitmap?) {
     val viewer = LocalImageViewer.current
-    val refs = item.images.map { ImageRef.Tool(it) }
-    ToolCard(item) {
-        item.images.forEachIndexed { i, name -> ToolImage(name, loadImage, onOpen = { viewer?.open?.invoke(refs, i) }) }
+    WorkCard(item, busy, live) { tool ->
+        val refs = tool.images.map { ImageRef.Tool(it) }
+        tool.images.forEachIndexed { i, name -> ToolImage(name, loadImage, onOpen = { viewer?.open?.invoke(refs, i) }) }
     }
 }
 

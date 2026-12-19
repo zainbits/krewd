@@ -4,6 +4,7 @@
  * events give the same rows.
  */
 import type { Approval, Ask, ChatRef, FileRef, KrewdEvent, Proposal, BrowserTabRef } from './models'
+import type { FileDiff } from './diff'
 
 export interface Note { quote: string; note?: string; ref?: string | null }
 
@@ -20,7 +21,7 @@ export type ChatItem =
   | { type: 'ask'; key: string; ask: Ask }
   | { type: 'switch'; key: string; fromName: string; toName: string; summary?: string | null }
   | { type: 'text'; key: string; role: string; text: string }
-  | { type: 'tool'; key: string; title: string; kind?: string; status?: string; input?: string | null; output?: string | null; images: string[] }
+  | { type: 'tool'; key: string; title: string; kind?: string; status?: string; input?: string | null; output?: string | null; images: string[]; diffs: FileDiff[]; ms?: number; exit?: number; started?: number }
   | { type: 'plan'; key: string; entries: { content: string; status: string }[] }
   | { type: 'approval'; key: string; approval: Approval }
   | { type: 'chats'; key: string; chats: ChatRef[] }
@@ -83,7 +84,7 @@ export class Timeline {
       case 'tool': {
         const key = `tool-${p.tool_call_id ?? e.seq}`
         this.put({ type: 'tool', key, title: p.title ?? 'Tool', kind: p.kind ?? undefined, status: p.status ?? undefined,
-          input: p.input ?? null, output: p.output ?? null, images: p.images ?? [] })
+          input: p.input ?? null, output: p.output ?? null, images: p.images ?? [], diffs: p.diffs ?? [], ms: p.ms ?? undefined, exit: p.exit ?? undefined, started: p.started ?? undefined })
         return true
       }
       case 'plan': {

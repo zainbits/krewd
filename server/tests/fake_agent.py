@@ -133,6 +133,44 @@ async def run_prompt(request_id: int, sid: str, text: str, params: dict) -> None
                      "rawOutput": [{"type": "image", "source": {"type": "base64", "data": png, "media_type": "image/png"}}]})
         update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": "r1",
                      "content": [{"type": "content", "content": {"type": "image", "data": png, "mimeType": "image/png"}}]})
+    if "editfile" in text:  # edits as Claude Code and Codex report them; the path is the word after "editfile"
+        path = text.split("editfile", 1)[1].split()[0]
+        # Claude Code: the replaced text first, then both sides of the hunk with its line once the edit ran.
+        update(sid, {"sessionUpdate": "tool_call", "toolCallId": "e1", "title": "Edit", "kind": "edit", "status": "pending",
+                     "content": [], "locations": []})
+        update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": "e1", "title": "Edit notes.py",
+                     "rawInput": {"file_path": path, "old_string": "b\n", "new_string": "B\n"},
+                     "content": [{"type": "diff", "path": path, "oldText": "b\n", "newText": "B\n"}]})
+        if "askfirst" not in text or (await ask("session/request_permission", {
+            "sessionId": sid,
+            "toolCall": {"toolCallId": "e1", "title": "Edit notes.py", "kind": "edit",
+                         "content": [{"type": "diff", "path": path, "oldText": "b\n", "newText": "B\n"}]},
+            "options": [{"optionId": "allow", "name": "Allow", "kind": "allow_once"},
+                        {"optionId": "reject", "name": "Reject", "kind": "reject_once"}],
+        })).get("outcome", {}).get("optionId") == "allow":
+            with open(path, "w") as f:
+                f.write("a\nB\nc\nd\n")
+            update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": "e1",
+                         "content": [{"type": "diff", "path": path, "oldText": "a\nb\nc\nd", "newText": "a\nB\nc\nd"}],
+                         "locations": [{"path": path, "line": 1}]})
+            update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": "e1", "status": "completed",
+                         "rawOutput": "The file has been updated."})
+            # Codex: a hunk with context and no line, nothing more on completion; then a command whose output
+            # comes in pieces, with its exit code.
+            with open(path, "w") as f:
+                f.write("a\nB\nc\nD\n")
+            update(sid, {"sessionUpdate": "tool_call", "toolCallId": "e2", "title": "Editing files", "kind": "edit",
+                         "status": "in_progress", "locations": [{"path": path}],
+                         "content": [{"type": "diff", "path": path, "oldText": "c\nd\n", "newText": "c\nD\n",
+                                      "_meta": {"kind": "update"}}]})
+            update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": "e2", "status": "completed"})
+            update(sid, {"sessionUpdate": "tool_call", "toolCallId": "x1", "title": "List files", "kind": "execute",
+                         "status": "in_progress"})
+            update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": "x1",
+                         "_meta": {"terminal_output_delta": {"data": "one\n", "terminal_id": "x1"}}})
+            update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": "x1", "status": "failed",
+                         "rawOutput": {"exit_code": 2},
+                         "_meta": {"terminal_output_delta": {"data": "two\n", "terminal_id": "x1"}}})
     if "slow" in text:
         for _ in range(200):
             if sid in cancelled:
