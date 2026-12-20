@@ -8,7 +8,7 @@ import { ArrowDown, CaretDown, DotsThree, PushPin, PushPinSlash, Trash, PencilSi
 import type { ConfigOption, Session } from '../lib/models'
 import { isBusy, sideLabel, settingsSummary } from '../lib/models'
 import { pipTabOf, store, useStore } from '../lib/store'
-import type { ChatItem } from '../lib/timeline'
+import { groupWork, type ChatItem } from '../lib/timeline'
 import { AgentOptions, CrewPicker } from './AgentOptions'
 import { Composer } from './Composer'
 import { plainRefs } from '../lib/refs'
@@ -82,6 +82,12 @@ export function Chat({ id }: { id: string }) {
     ...waiting.map((m) => ({ key: m.key, text: plainRefs(m.text, m.attachments, m.chats), files: m.attachments.length, item: m as typeof m | null })),
     ...mineWaiting.map((m) => ({ key: `local-${m.clientId}`, text: plainRefs(m.text, m.attachments, m.chats), files: m.attachments.length, item: null })),
   ]
+  // What is drawn: each run of tool calls is one row (groupWork).
+  const shown = useMemo(() => groupWork(items), [items])
+  const lastKey = shown[shown.length - 1]?.key
+  // Edits waiting for the owner's OK: the approval card under them shows the change, so the edit's own card folds.
+  const awaiting = useMemo(() => new Set(items.flatMap((it) =>
+    it.type === 'approval' && it.approval.status === 'pending' && it.approval.tool?.tool_call_id ? [`tool-${it.approval.tool.tool_call_id}`] : [])), [items])
   const lastText = useMemo(() => {
     for (let i = items.length - 1; i >= 0; i--) {
       const it = items[i]
@@ -181,8 +187,9 @@ export function Chat({ id }: { id: string }) {
           )}
           {chat?.loading && <div className="muted center-note">Loading the chat…</div>}
           {chat?.error && <div className="notice error">Could not load the chat: {chat.error} <Button variant="text" onClick={() => { store.openChat(null).then(() => store.openChat(id)) }}>Try again</Button></div>}
-          {items.map((it) => (
-            <ChatRow key={it.key} item={it} busy={busy} engines={engines} live={busy && it.key === lastText} />
+          {shown.map((it) => (
+            <ChatRow key={it.key} item={it} busy={busy} engines={engines} awaiting={awaiting.has(it.key)}
+              live={busy && (it.type === 'work' ? it.key === lastKey : it.key === lastText)} />
           ))}
           {mineInChat.map((m) => (
             <ChatRow
@@ -192,7 +199,7 @@ export function Chat({ id }: { id: string }) {
             />
           ))}
           {secrets.filter((a) => a.session_id === id).map((a) => <SecretCard key={a.id} ask={a} session={session} engines={engines} />)}
-          {busy && live && <div className="working-line" title={live.activity}><span className="spinner" /><span className="ellipsis">{live.activity}</span></div>}
+          {busy && live && <div className="working-line" title={live.activity}><span className="ellipsis shimmer">{live.activity}</span></div>}
         </div>
       </div>
       {pipTab && session && (

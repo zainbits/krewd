@@ -20,18 +20,63 @@ export type ChatItem =
   | { type: 'proposal'; key: string; proposal: Proposal }
   | { type: 'ask'; key: string; ask: Ask }
   | { type: 'switch'; key: string; fromName: string; toName: string; summary?: string | null }
-  | { type: 'text'; key: string; role: string; text: string }
-  | { type: 'tool'; key: string; title: string; kind?: string; status?: string; input?: string | null; output?: string | null; images: string[]; diffs: FileDiff[]; ms?: number; exit?: number; started?: number }
+  | TextItem
+  | ToolItem
+  | WorkItem
+  | ChangesItem
   | { type: 'plan'; key: string; entries: { content: string; status: string }[] }
   | { type: 'approval'; key: string; approval: Approval }
   | { type: 'chats'; key: string; chats: ChatRef[] }
   | { type: 'files'; key: string; files: FileRef[] }
   | { type: 'notice'; key: string; text: string; error: boolean }
 
+export interface TextItem { type: 'text'; key: string; role: string; text: string }
+export interface ToolItem {
+  type: 'tool'; key: string; title: string; kind?: string; status?: string; input?: string | null; output?: string | null; images: string[]
+  /** The files an edit changes, as the server's unified hunks (docs/api.md, Tool calls). */
+  diffs: FileDiff[]
+  /** How long it took once done, a command's exit code, and when the server first heard of it (epoch ms). */
+  ms?: number; exit?: number; started?: number
+}
+/** A run of the agent's work between two replies, shown as one row: tool calls and the thoughts among them, in
+ *  order. Made by groupWork, never by the server. */
+export interface WorkItem { type: 'work'; key: string; steps: (ToolItem | TextItem)[] }
+/** One file's changes in a turn: every edit of it, in order. */
+export interface FileChange { path: string; adds: number; dels: number; op?: string; diffs: FileDiff[] }
+/** The files a turn changed, shown when it ends (only when it made more than one edit). */
+export interface ChangesItem { type: 'changes'; key: string; files: FileChange[] }
+
+export const isDone = (t: ToolItem) => t.status === 'completed' || t.status === 'failed'
+export const isThought = (it: ChatItem): it is TextItem => it.type === 'text' && it.role === 'thought'
+
+/**
+ * Folds each run of tool calls, and the thoughts among them, into one work row. A run ends at anything else (a
+ * reply, a message, a plan, an approval) and at an edit that shows its diff, which stands by itself. Thoughts with
+ * no tool call near them stay as they are. The run's key is its first row's, so it stays the same row as it grows.
+ */
+export function groupWork(items: ChatItem[]): ChatItem[] {
+  if (!items.some((it) => it.type === 'tool')) return items
+  const out: ChatItem[] = []
+  let run: (ToolItem | TextItem)[] = []
+  const flush = () => {
+    if (run.some((it) => it.type === 'tool')) out.push({ type: 'work', key: `work-${run[0].key}`, steps: run })
+    else out.push(...run)
+    run = []
+  }
+  for (const it of items) {
+    if ((it.type === 'tool' && !it.diffs.length) || isThought(it)) run.push(it as ToolItem | TextItem)
+    else { flush(); out.push(it) }
+  }
+  flush()
+  return out
+}
+
 export class Timeline {
   items: ChatItem[] = []
   private index = new Map<string, number>()
   private messages = new Map<string, string>()
+  /** The running turn's edits that carry a diff (row keys, in order), for its "Changed files" row. */
+  private turnEdits = new Set<string>()
   clientIds = new Set<string>()
   lastSeq = 0
 
@@ -85,6 +130,7 @@ export class Timeline {
         const key = `tool-${p.tool_call_id ?? e.seq}`
         this.put({ type: 'tool', key, title: p.title ?? 'Tool', kind: p.kind ?? undefined, status: p.status ?? undefined,
           input: p.input ?? null, output: p.output ?? null, images: p.images ?? [], diffs: p.diffs ?? [], ms: p.ms ?? undefined, exit: p.exit ?? undefined, started: p.started ?? undefined })
+        if (p.diffs?.length) this.turnEdits.add(key)
         return true
       }
       case 'plan': {
@@ -123,6 +169,8 @@ export class Timeline {
         return true
       case 'turn_end': {
         this.closePlan()
+        const changes = this.changes(e.seq)
+        if (changes) this.add(changes)
         if (p.chats?.length) this.add({ type: 'chats', key: `chats-${e.seq}`, chats: p.chats })
         if (p.files?.length) this.add({ type: 'files', key: `files-${e.seq}`, files: p.files })
         const reason = p.stop_reason
@@ -138,6 +186,20 @@ export class Timeline {
 
   snapshot(): ChatItem[] {
     return this.items.slice()
+  }
+
+  /** The files the turn that just ended changed: only when it made more than one edit (one shows its own diff). */
+  private changes(seq: number): ChangesItem | null {
+    const edits = [...this.turnEdits].map((k) => this.items[this.index.get(k) ?? -1]).filter((t): t is ToolItem => t?.type === 'tool' && t.status !== 'failed' && t.diffs.length > 0)
+    this.turnEdits.clear()
+    if (edits.length < 2) return null
+    const byPath = new Map<string, FileDiff[]>()
+    for (const edit of edits) for (const d of edit.diffs) byPath.set(d.path, [...(byPath.get(d.path) ?? []), d])
+    const files = [...byPath].map(([path, diffs]): FileChange => ({
+      path, diffs, adds: diffs.reduce((n, d) => n + d.adds, 0), dels: diffs.reduce((n, d) => n + d.dels, 0),
+      op: diffs[diffs.length - 1].op === 'delete' ? 'delete' : diffs[0].op === 'add' ? 'add' : undefined,
+    }))
+    return { type: 'changes', key: `changes-${seq}`, files }
   }
 
   private closePlan() {

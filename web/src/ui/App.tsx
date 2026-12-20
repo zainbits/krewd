@@ -6,6 +6,7 @@ import { BrowserPage } from './BrowserPage'
 import { Chat } from './Chat'
 import { Home } from './Home'
 import { Lightbox } from './Lightbox'
+import { DiffViewerHost } from './Diff'
 import { NewTask, askWith } from './NewTask'
 import { Pairing } from './Pairing'
 import { Palette } from './Palette'
@@ -104,6 +105,7 @@ export function App() {
       </main>
       {palette && <Palette onClose={() => setPalette(false)} />}
       <Lightbox />
+      <DiffViewerHost />
       <PreviewHost />
       <Toasts />
     </div>

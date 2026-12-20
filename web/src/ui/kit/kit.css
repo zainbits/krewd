@@ -50,6 +50,8 @@
 .chip { display: inline-flex; align-items: center; gap: 6px; max-width: 320px; height: 30px; padding: 0 10px; border-radius: 999px; background: var(--surface-container-highest); font-size: 13px; white-space: nowrap; min-width: 0; }
 .chip > svg { flex-shrink: 0; }
 .chip.on-bubble, .bubble .chip { background: rgba(0, 0, 0, 0.12); }
+.chip.selected { background: var(--secondary-container); color: var(--on-secondary-container); }
+button.chip:not(:disabled):hover { filter: brightness(1.08); }
 .chip.failed { background: var(--error-container); color: var(--on-error-container); }
 .chip.uploading { opacity: 0.75; }
 .tile { position: relative; width: 64px; height: 64px; border-radius: 14px; overflow: hidden; background: var(--surface-container-highest); flex-shrink: 0; }

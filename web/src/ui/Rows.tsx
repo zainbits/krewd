@@ -2,14 +2,14 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   ArrowsClockwise, BellSimpleRinging, CalendarBlank, Check, Checks, ChatsCircle, DownloadSimple, File as FileIcon, Globe, Microphone, Quotes, ArrowsLeftRight, Eye,
-  CheckCircle, XCircle, ArrowBendDownRight, CaretRight,
+  ArrowBendDownRight, CaretRight,
 } from '@phosphor-icons/react'
 import type { ChatItem } from '../lib/timeline'
 import type { ChatRef, EngineInfo, FileRef } from '../lib/models'
 import { store, useStore, type OutboxMsg } from '../lib/store'
 import { bytes } from '../lib/format'
-import { toolView } from '../lib/toolView'
-import { DiffBlock } from './Diff'
+import { ChangesCard, EditCard } from './Diff'
+import { WorkCard } from './Work'
 import { ApprovalCard, AskCard, ProposalCard, SharedPlace } from './Cards'
 import { CrewFace, lookFor } from './CrewFace'
 import { Markdown } from './Markdown'
@@ -220,72 +220,6 @@ function ToolImages({ names }: { names: string[] }) {
   return <div className="thumbs">{all.map((p, i) => <Thumb key={p.path} path={p.path} name={p.name} all={all} at={i} />)}</div>
 }
 
-/** How long a running step has taken, from `started` (the server's clock, epoch ms), counted once a second. */
-export function LiveTimer({ started }: { started?: number }) {
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    if (started === undefined) return
-    const id = window.setInterval(() => setNow(Date.now()), 1000)
-    return () => window.clearInterval(id)
-  }, [started])
-  if (started === undefined) return null
-  const s = Math.max(0, Math.floor((now - started) / 1000))
-  const text = s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s` : `${Math.floor(s / 3600)}h ${String(Math.floor(s / 60) % 60).padStart(2, '0')}m`
-  return <span className="live-timer">{text}</span>
-}
-
-export function ToolCard({ item }: { item: Extract<ChatItem, { type: 'tool' }> }) {
-  const [open, setOpen] = useState(false)
-  const view = toolView(item)
-  const failed = item.status === 'failed'
-  const running = !failed && item.status !== 'completed'
-  // An edit that carries its changes shows them, as on the phone (Diff.tsx).
-  if (item.diffs.length > 0) {
-    return (
-      <div className="col" style={{ gap: 6 }}>
-        {item.diffs.map((d) => <DiffBlock key={d.path} diff={d} head state={failed ? 'failed' : item.status === 'completed' ? 'done' : 'running'} />)}
-        {failed && view.output && <Terminal command={null} output={view.output} failed />}
-      </div>
-    )
-  }
-  return (
-    <div className={`tool-card${failed ? ' failed' : ''}${open ? ' open' : ''}`}>
-      <button className="tool-head" onClick={() => setOpen(!open)} aria-expanded={open}>
-        <span className={`glyph${running ? ' breathing' : ''}`}>{view.glyph}</span>
-        {open ? (
-          <span className="grow col"><span className="title-s">{view.label}</span>{view.description && <span className="small muted">{view.description}</span>}</span>
-        ) : <span className={`grow mono ellipsis${running ? ' shimmer' : ''}`}>{view.command ?? item.title}</span>}
-        {item.status === 'completed' ? <CheckCircle className="muted" /> : failed ? <XCircle className="error-ink" /> : <LiveTimer started={item.started} />}
-      </button>
-      {open && (
-        <div className="tool-body">
-          {view.command !== null ? <Terminal command={view.command} output={view.output} failed={failed} /> : (
-            <>
-              {view.fields.length > 0 && (
-                <dl className="fields">{view.fields.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
-              )}
-              {view.output && <Terminal command={null} output={view.output} failed={failed} />}
-            </>
-          )}
-          {item.images.length > 0 && <ToolImages names={item.images} />}
-        </div>
-      )}
-      {!open && item.images.length > 0 && <ToolImages names={item.images} />}
-    </div>
-  )
-}
-
-function Terminal({ command, output, failed }: { command: string | null; output: string | null; failed: boolean }) {
-  return (
-    <div className="terminal">
-      {command && <div className="term-cmd"><span className="term-prompt">$</span> {command}</div>}
-      {command && output && <hr />}
-      {output && <pre className={failed ? 'term-error' : ''}>{output}</pre>}
-      {command && !output && <div className="term-muted">{failed ? 'failed' : 'no output yet'}</div>}
-    </div>
-  )
-}
-
 /** Handed-back files Krewd shows as pictures (the app's showsInline): images small enough to fetch by themselves. */
 const HANDED_IMAGE_MAX = 40 * 1024 * 1024
 const showsInline = (f: FileRef) => (IMAGE.test(f.name) || !!f.mime?.startsWith('image/')) && (f.size ?? 0) <= HANDED_IMAGE_MAX
@@ -335,7 +269,10 @@ function SwitchRow({ item }: { item: Extract<ChatItem, { type: 'switch' }> }) {
   )
 }
 
-export function ChatRow({ item, busy, engines, live, local }: { item: ChatItem; busy: boolean; engines: EngineInfo[]; live: boolean; local?: OutboxMsg }) {
+const toolImages = (t: { images: string[] }) => (t.images.length > 0 ? <ToolImages names={t.images} /> : null)
+
+/** `live`: a reply being written, or the chat's last work row while the turn runs. `awaiting`: an edit waiting for the owner's OK. */
+export function ChatRow({ item, busy, engines, live, local, awaiting }: { item: ChatItem; busy: boolean; engines: EngineInfo[]; live: boolean; local?: OutboxMsg; awaiting?: boolean }) {
   const proposals = useStore((s) => s.proposals)
   const asks = useStore((s) => s.asks)
   const sessions = useStore((s) => s.sessions)
@@ -352,8 +289,15 @@ export function ChatRow({ item, busy, engines, live, local }: { item: ChatItem; 
       return <UserBubble item={item} busy={busy} local={local} />
     case 'text':
       return item.role === 'thought' ? <Thought text={item.text} /> : <StreamedReply itemKey={item.key} text={item.text} live={live} />
+    case 'work':
+      return <WorkCard item={item} busy={busy} live={live} images={toolImages} />
     case 'tool':
-      return <ToolCard item={item} />
+      // Outside a run only as an edit that shows its changes.
+      return item.diffs.length > 0
+        ? <EditCard item={item} busy={busy} awaiting={!!awaiting} />
+        : <WorkCard item={{ type: 'work', key: `work-${item.key}`, steps: [item] }} busy={busy} live={false} images={toolImages} />
+    case 'changes':
+      return <ChangesCard item={item} />
     case 'plan':
       return (
         <div className="plan-card">

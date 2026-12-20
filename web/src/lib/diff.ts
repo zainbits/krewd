@@ -2,18 +2,37 @@
  * A file change as rows to draw (the app's DiffModel.kt). The server sends unified hunks (docs/api.md, Tool calls),
  * so nothing is diffed here. Colours: each hunk is coloured as two pieces of continuous code, its new side
  * (unchanged and added lines) and its old side (removed lines), so a line inside a multi-line string or comment
- * comes out right; a side nothing is drawn from is skipped.
+ * comes out right; a side nothing is drawn from is skipped. The changed words inside a line replaced by one other
+ * line are marked (`marks`), and both the rows and their colours are kept for the newest changes, so a change
+ * scrolled away and back, or opened full screen, is not worked out again.
  */
 import type { ThemedToken } from 'shiki/core'
 import { highlight, languageOf } from './highlight'
+import { wordMarks } from './diffWords'
+
+export { pieces, type Piece } from './diffWords'
 
 export interface FileDiff { path: string; patch: string; adds: number; dels: number; op?: string; cut?: number; big?: boolean; trimmed?: boolean }
 export type RowKind = 'ctx' | 'add' | 'del' | 'gap'
-export interface DiffRow { kind: RowKind; text: string; no: number; hunk: number }
+export interface DiffRow {
+  kind: RowKind; text: string; no: number; hunk: number
+  /** Changed words of a replaced line, as [start, end) offsets into its text. */
+  marks?: [number, number][]
+}
 
 const HEADER = /^@@(?: -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)?)? @@/
 const EXTENSIONS: Record<string, string> = { kts: 'kotlin', mjs: 'javascript', cjs: 'javascript', mts: 'typescript', cts: 'typescript', gradle: 'groovy', h: 'c', hpp: 'cpp', cc: 'cpp' }
 const cache = new Map<string, DiffRow[]>()
+const coloured = new Map<string, (ThemedToken[] | null)[] | null>()
+const KEPT = 48
+
+/** Keeps the newest KEPT entries: a hit moves to the end. */
+function remember<T>(map: Map<string, T>, key: string, value: T): T {
+  map.delete(key)
+  map.set(key, value)
+  if (map.size > KEPT) map.delete(map.keys().next().value!)
+  return value
+}
 
 export function fileName(path: string): string { return path.split('/').pop() ?? path }
 
@@ -27,7 +46,7 @@ export function languageOfFile(path: string): string | null {
 
 export function parseDiff(patch: string): DiffRow[] {
   const hit = cache.get(patch)
-  if (hit) return hit
+  if (hit) return remember(cache, patch, hit)
   const rows: DiffRow[] = []
   let hunk = -1, oldNo = 0, newNo = 0, nextNew = 1
   for (const line of patch.split('\n')) {
@@ -58,15 +77,27 @@ export function parseDiff(patch: string): DiffRow[] {
       if (newNo) nextNew = ++newNo
     }
   }
-  cache.set(patch, rows)
-  if (cache.size > 100) cache.delete(cache.keys().next().value!)
-  return rows
+  wordMarks(rows)
+  return remember(cache, patch, rows)
 }
 
 /** Tokens for every row (null for a row left plain), or null when the file's language is not known. */
-export async function colourDiff(rows: DiffRow[], path: string, dark: boolean): Promise<(ThemedToken[] | null)[] | null> {
+export function colouredDiff(patch: string, path: string, dark: boolean): (ThemedToken[] | null)[] | null | undefined {
+  return coloured.get(`${dark ? 1 : 0}${languageOfFile(path)}\n${patch}`)
+}
+
+/** Tokens for every row (null for a row left plain), or null when the file's language is not known; kept by patch. */
+export async function colourDiff(patch: string, path: string, dark: boolean): Promise<(ThemedToken[] | null)[] | null> {
   const lang = languageOfFile(path)
   if (!lang) return null
+  const key = `${dark ? 1 : 0}${lang}\n${patch}`
+  const hit = coloured.get(key)
+  if (hit !== undefined) return remember(coloured, key, hit)
+  const result = await colourRows(parseDiff(patch), lang, dark)
+  return remember(coloured, key, result)
+}
+
+async function colourRows(rows: DiffRow[], lang: string, dark: boolean): Promise<(ThemedToken[] | null)[] | null> {
   const out: (ThemedToken[] | null)[] = rows.map(() => null)
   let from = 0
   while (from < rows.length) {

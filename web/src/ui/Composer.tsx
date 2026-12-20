@@ -288,7 +288,7 @@ export function Composer(props: {
         <input ref={fileInput} type="file" multiple hidden onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = '' }} />
         {camera && <CameraDialog onClose={() => { setCamera(false); area.current?.focus() }} onPhoto={(file) => { setCamera(false); addFiles([file]); area.current?.focus() }} />}
         {props.left}
-        {props.steps ? <span className="steps-pill"><span className="spinner" />{props.steps === 1 ? '1 step' : `${props.steps} steps`}</span> : null}
+        {props.steps ? <span className="steps-pill"><span className="shimmer">{props.steps === 1 ? '1 step' : `${props.steps} steps`}</span></span> : null}
         <span className="grow" />
         {busy && (hasDraft || props.canSendEmpty) && (
           <Popover open={deliveryOpen} onClose={() => setDeliveryOpen(false)} placement="up-end"
