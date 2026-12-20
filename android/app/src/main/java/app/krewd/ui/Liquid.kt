@@ -1,8 +1,6 @@
 package app.krewd.ui
 
 import androidx.annotation.DrawableRes
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,12 +9,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
@@ -46,13 +41,13 @@ import io.github.zainbits.vitreous.GlassShape
 import io.github.zainbits.vitreous.GlassSurface
 
 /*
- * Krewd's floating pills and buttons, in one place, so every screen has the same liquid feel (Cohesion through
- * Vitreous). Each one draws one of three ways:
+ * Krewd's floating pills, buttons and panels, in one place, so every screen has the same liquid feel (Cohesion
+ * through Vitreous). There is one version of each piece; it draws one of two ways:
  *  - Glass: the glass switch is on, the caller asked for glass and the screen has content behind it
  *    ([LocalKrewdBackdrop]): liquid glass that stretches under the finger and merges with its neighbours.
- *  - Flat: the switch is on but there is nothing worth seeing through (the browser's bars, a coloured button):
- *    a solid pill that still stretches and merges, with no offscreen pass.
- *  - Plain: the switch is off, or battery saver or heat turned it off: the plain Material pill, no stretch.
+ *  - Flat: anything else (the switch off, battery saver or heat, or nothing worth seeing through): the same piece
+ *    in a solid colour. It still stretches, bounces and merges; only the offscreen glass pass is gone, which is
+ *    where the power goes.
  */
 
 /** How strongly a [KrewdPill]'s glassTint colours its glass (a selected browser tab). */
@@ -61,7 +56,7 @@ private const val GLASS_TINT_ALPHA = 0.55f
 /** The content glass on this screen shows (the tab screens, a routine's page, a picture); null = nothing. */
 val LocalKrewdBackdrop = compositionLocalOf<GlassBackdrop?> { null }
 
-private enum class Look { Glass, Flat, Plain }
+private enum class Look { Glass, Flat }
 
 /** Set inside a [LiquidRow], whose look its pieces share. */
 private val LocalRowLook = compositionLocalOf<Look?> { null }
@@ -69,45 +64,13 @@ private val LocalRowLook = compositionLocalOf<Look?> { null }
 @Composable
 private fun look(glass: Boolean): Look {
     LocalRowLook.current?.let { return it }
-    return when {
-        !LocalKrewdGlass.current.on -> Look.Plain
-        glass && LocalKrewdBackdrop.current != null -> Look.Glass
-        else -> Look.Flat
-    }
+    return if (glass && LocalKrewdGlass.current.on && LocalKrewdBackdrop.current != null) Look.Glass else Look.Flat
 }
 
 @Composable
 private fun flatStyle(color: Color = Color.Unspecified): GlassStyle {
     val fill = if (color.isSpecified) color else MaterialTheme.colorScheme.surfaceContainerHigh
     return remember(fill) { GlassStyle(solidColor = fill) }
-}
-
-@Composable
-private fun PlainPill(
-    modifier: Modifier,
-    onClick: (() -> Unit)?,
-    enabled: Boolean,
-    color: Color,
-    contentColor: Color,
-    shadow: Dp,
-    onLongClick: (() -> Unit)? = null,
-    content: @Composable () -> Unit,
-) {
-    val fill = if (color.isSpecified) color else MaterialTheme.colorScheme.surfaceContainerHigh
-    val ink = if (contentColor.isSpecified) contentColor else MaterialTheme.colorScheme.onSurface
-    // The default floating pill has its hairline and shadow; a coloured button (Send) has neither.
-    val border = if (color.isSpecified) null else BorderStroke(ShellDimensions.PILL_BORDER_WIDTH, MaterialTheme.colorScheme.outlineVariant)
-    val lift = if (color.isSpecified) 0.dp else shadow
-    if (onLongClick != null) {
-        // The Surface clips its content, so the press ripple follows the capsule.
-        Surface(modifier = modifier, shape = CircleShape, color = fill, contentColor = ink, border = border, shadowElevation = lift) {
-            Box(Modifier.combinedClickable(enabled = enabled, onLongClick = onLongClick, onClick = onClick ?: {}), propagateMinConstraints = true) { content() }
-        }
-    } else if (onClick != null) {
-        Surface(onClick = onClick, enabled = enabled, modifier = modifier, shape = CircleShape, color = fill, contentColor = ink, border = border, shadowElevation = lift, content = content)
-    } else {
-        Surface(modifier = modifier, shape = CircleShape, color = fill, contentColor = ink, border = border, shadowElevation = lift, content = content)
-    }
 }
 
 /**
@@ -125,10 +88,6 @@ fun LiquidRow(
     content: @Composable RowScope.() -> Unit,
 ) {
     val look = look(glass)
-    if (look == Look.Plain) {
-        Row(modifier, horizontalArrangement, verticalAlignment, content)
-        return
-    }
     val style = if (look == Look.Glass) LocalGlassStyle.current else flatStyle()
     GlassGroup(
         backdrop = if (look == Look.Glass) LocalKrewdBackdrop.current else null,
@@ -163,30 +122,24 @@ fun KrewdPill(
     glassTint: Color = Color.Unspecified,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    when (val look = look(glass)) {
-        Look.Plain -> PlainPill(modifier.height(height), onClick, enabled, color, contentColor, if (height < 44.dp) 1.dp else 2.dp, onLongClick) {
-            Box(contentAlignment = contentAlignment, content = content)
-        }
-        else -> {
-            val ink = if (contentColor.isSpecified) contentColor else MaterialTheme.colorScheme.onSurface
-            CompositionLocalProvider(LocalContentColor provides ink) {
-                GlassSurface(
-                    backdrop = if (look == Look.Glass) LocalKrewdBackdrop.current else null,
-                    modifier = modifier.height(height),
-                    shape = GlassShape.Capsule,
-                    style = if (look != Look.Glass) flatStyle(color)
-                    else if (glassTint.isSpecified) LocalGlassStyle.current.let { it.copy(tint = glassTint, tintAlpha = maxOf(it.tintAlpha, GLASS_TINT_ALPHA)) }
-                    else LocalGlassStyle.current,
-                    contentAlignment = contentAlignment,
-                    elastic = true,
-                    onClick = onClick,
-                    enabled = enabled,
-                    onLongClick = onLongClick,
-                    scrollAxis = scrollAxis,
-                    content = content,
-                )
-            }
-        }
+    val look = look(glass)
+    val ink = if (contentColor.isSpecified) contentColor else MaterialTheme.colorScheme.onSurface
+    CompositionLocalProvider(LocalContentColor provides ink) {
+        GlassSurface(
+            backdrop = if (look == Look.Glass) LocalKrewdBackdrop.current else null,
+            modifier = modifier.height(height),
+            shape = GlassShape.Capsule,
+            style = if (look != Look.Glass) flatStyle(color)
+            else if (glassTint.isSpecified) LocalGlassStyle.current.let { it.copy(tint = glassTint, tintAlpha = maxOf(it.tintAlpha, GLASS_TINT_ALPHA)) }
+            else LocalGlassStyle.current,
+            contentAlignment = contentAlignment,
+            elastic = true,
+            onClick = onClick,
+            enabled = enabled,
+            onLongClick = onLongClick,
+            scrollAxis = scrollAxis,
+            content = content,
+        )
     }
 }
 
@@ -209,32 +162,24 @@ fun KrewdIconPill(
         val ink = if (contentColor.isSpecified) contentColor else LocalContentColor.current
         Icon(painterResource(icon), contentDescription = null, tint = if (enabled) ink else ink.copy(alpha = 0.38f), modifier = Modifier.size(iconSize))
     }
-    when (look) {
-        Look.Plain -> PlainPill(
-            modifier.size(size).semantics { if (contentDescription != null) this.contentDescription = contentDescription },
-            onClick, enabled, color, contentColor, if (size < 44.dp) 1.dp else 2.dp,
-        ) { Box(contentAlignment = Alignment.Center) { iconContent() } }
-        else -> {
-            val ink = if (contentColor.isSpecified) contentColor else MaterialTheme.colorScheme.onSurface
-            CompositionLocalProvider(LocalContentColor provides ink) {
-                GlassIconButton(
-                    onClick = onClick,
-                    backdrop = if (look == Look.Glass) LocalKrewdBackdrop.current else null,
-                    contentDescription = contentDescription,
-                    modifier = modifier,
-                    size = size,
-                    enabled = enabled,
-                    style = if (look == Look.Glass) LocalGlassStyle.current else flatStyle(color),
-                    icon = iconContent,
-                )
-            }
-        }
+    val ink = if (contentColor.isSpecified) contentColor else MaterialTheme.colorScheme.onSurface
+    CompositionLocalProvider(LocalContentColor provides ink) {
+        GlassIconButton(
+            onClick = onClick,
+            backdrop = if (look == Look.Glass) LocalKrewdBackdrop.current else null,
+            contentDescription = contentDescription,
+            modifier = modifier,
+            size = size,
+            enabled = enabled,
+            style = if (look == Look.Glass) LocalGlassStyle.current else flatStyle(color),
+            icon = iconContent,
+        )
     }
 }
 
 /**
- * An icon button with no shape of its own (the composer's attach button): with the glass switch on, the icon
- * itself swells and stretches toward the finger like the glass pieces; off, a plain [IconButton].
+ * An icon button with no shape of its own (the composer's attach button): the icon itself swells and stretches
+ * toward the finger like the glass pieces.
  */
 @Composable
 fun StretchIconButton(
@@ -247,12 +192,6 @@ fun StretchIconButton(
     active: Boolean = false,
 ) {
     val tint = if (active) MaterialTheme.colorScheme.primary else androidx.compose.material3.LocalContentColor.current
-    if (!LocalKrewdGlass.current.on) {
-        IconButton(onClick = onClick, enabled = enabled, modifier = modifier) {
-            Icon(painterResource(icon), contentDescription = contentDescription, tint = tint)
-        }
-        return
-    }
     val pull = rememberGlassPullState()
     Box(
         modifier
@@ -269,4 +208,39 @@ fun StretchIconButton(
             Icon(painterResource(icon), contentDescription = null, tint = tint)
         }
     }
+}
+
+/**
+ * A floating panel or card (the composer, the chat's title, a sheet, a menu, a small card): liquid glass over
+ * [backdrop] while the glass is on, else the same panel drawn flat in [color] (the theme's surface container by
+ * default), with no offscreen pass. Its shape, stretch ([elastic]) and clicks are the same either way. [glassStyle]
+ * overrides the glass's look (a card that needs more tint to read); inside a glass group the group's look wins.
+ */
+@Composable
+fun KrewdPanel(
+    backdrop: GlassBackdrop?,
+    shape: GlassShape,
+    modifier: Modifier = Modifier,
+    color: Color = Color.Unspecified,
+    glassStyle: GlassStyle? = null,
+    elastic: Boolean = false,
+    onClick: (() -> Unit)? = null,
+    enabled: Boolean = true,
+    onLongClick: (() -> Unit)? = null,
+    clipContent: Boolean = true,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val glass = if (LocalKrewdGlass.current.on) backdrop else null
+    GlassSurface(
+        backdrop = glass,
+        modifier = modifier,
+        shape = shape,
+        style = if (glass != null) glassStyle ?: LocalGlassStyle.current else flatStyle(color),
+        elastic = elastic,
+        onClick = onClick,
+        enabled = enabled,
+        onLongClick = onLongClick,
+        clipContent = clipContent,
+        content = content,
+    )
 }

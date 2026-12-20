@@ -12,10 +12,7 @@ import androidx.compose.animation.core.Spring
 import androidx.activity.compose.BackHandler
 import androidx.compose.material3.LocalContentColor
 import io.github.zainbits.cohesion.GlassBackdrop
-import io.github.zainbits.vitreous.GlassGroup
-import io.github.zainbits.vitreous.GlassIconButton
 import io.github.zainbits.vitreous.GlassShape
-import io.github.zainbits.vitreous.GlassSurface
 import io.github.zainbits.cohesion.glassSource
 import io.github.zainbits.cohesion.rememberGlassBackdrop
 import androidx.compose.animation.animateContentSize
@@ -654,9 +651,8 @@ private val QUICK_PANEL_MIN_HEIGHT = 220.dp
 
 /**
  * Back, and the title with the agent and its settings under it. Tapping the title opens it into the quick
- * panel (every chat setting, scrolling, at most [maxHeight] tall; [ChatQuickPanel]) and tapping it again folds it. On liquid glass
- * (Vitreous) both pieces draw in one pass, can be pulled like liquid, merge when pulled together, and
- * their text turns dark over bright content.
+ * panel (every chat setting, scrolling, at most [maxHeight] tall; [ChatQuickPanel]) and tapping it again folds it. Both
+ * pieces draw in one pass, can be pulled like liquid and merge when pulled together, glass or flat.
  */
 @Composable
 private fun ChatTopBar(
@@ -679,60 +675,29 @@ private fun ChatTopBar(
         .padding(horizontal = ShellDimensions.TITLE_PILL_START_MARGIN)
         .padding(top = ShellDimensions.TITLE_PILL_TOP_GAP)
     val titleBody: @Composable () -> Unit = {
-        Column(Modifier.animateContentSize(spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow))) {
+        // Opening may bounce a little; folding must not: a bouncy fold shrinks the pill past its own height
+        // and springs back, a visible jump at the end.
+        val fold = if (expanded) 0.86f else Spring.DampingRatioNoBouncy
+        Column(Modifier.animateContentSize(spring(dampingRatio = fold, stiffness = Spring.StiffnessMediumLow))) {
             ChatTitle(state, expanded)
             if (expanded && session != null) {
                 ChatQuickPanel(state, viewModel, session, onClose = onClose, onSideSession = onSideSession, modifier = Modifier.weight(1f, fill = false))
             }
         }
     }
-    if (!LocalKrewdGlass.current.on) {
-        // Glass off (Settings, battery saver or heat): the plain pills, no stretch.
-        Row(barModifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Top) {
-            FloatingPill {
-                IconButton(onClick = viewModel::backFromChat) {
-                    Icon(painterResource(R.drawable.ic_chevron_left_24), contentDescription = "Back")
-                }
-            }
-            Surface(
+    // One liquid bar: glass over the chat, or the same pieces flat while the glass is off.
+    CompositionLocalProvider(LocalKrewdBackdrop provides backdrop) {
+        LiquidRow(barModifier, verticalAlignment = Alignment.Top) {
+            KrewdIconPill(onClick = viewModel::backFromChat, icon = R.drawable.ic_chevron_left_24, contentDescription = "Back")
+            KrewdPanel(
+                backdrop = backdrop,
+                shape = GlassShape.rounded(26.dp),
+                modifier = Modifier.weight(1f).heightIn(max = maxHeight),
+                elastic = true,
                 onClick = onToggle,
                 enabled = session != null,
-                shape = RoundedCornerShape(26.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                border = androidx.compose.foundation.BorderStroke(ShellDimensions.PILL_BORDER_WIDTH, MaterialTheme.colorScheme.outlineVariant),
-                shadowElevation = 2.dp,
-                modifier = Modifier.weight(1f).heightIn(max = maxHeight),
             ) { titleBody() }
         }
-        return
-    }
-    GlassGroup(
-        backdrop = backdrop,
-        modifier = barModifier,
-        merge = 10.dp,
-    ) { glassRow ->
-    Row(
-        modifier = glassRow,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        GlassIconButton(
-            onClick = viewModel::backFromChat,
-            backdrop = backdrop,
-            contentDescription = "Back",
-            size = ShellDimensions.TITLE_PILL_HEIGHT,
-        ) {
-            Icon(painterResource(R.drawable.ic_chevron_left_24), contentDescription = null)
-        }
-        GlassSurface(
-            backdrop = backdrop,
-            modifier = Modifier.weight(1f).heightIn(max = maxHeight),
-            shape = GlassShape.rounded(26.dp),
-            elastic = true,
-            onClick = onToggle,
-            enabled = session != null,
-        ) { titleBody() }
-    }
     }
 }
 
@@ -1098,23 +1063,12 @@ private fun QueueStrip(
 
 @Composable
 private fun ComposerShell(backdrop: GlassBackdrop, modifier: Modifier, content: @Composable () -> Unit) {
-    if (LocalKrewdGlass.current.on) {
-        // The composer keeps its own colours (no light/dark switching while you type).
-        GlassSurface(backdrop = backdrop, modifier = modifier, shape = GlassShape.rounded(30.dp), clipContent = false) { content() }
-    } else {
-        Surface(
-            modifier = modifier,
-            shape = RoundedCornerShape(30.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            border = androidx.compose.foundation.BorderStroke(ShellDimensions.PILL_BORDER_WIDTH, MaterialTheme.colorScheme.outlineVariant),
-            shadowElevation = 2.dp,
-            content = content,
-        )
-    }
+    // The composer keeps its own colours (no light/dark switching while you type).
+    KrewdPanel(backdrop = backdrop, shape = GlassShape.rounded(30.dp), modifier = modifier, clipContent = false) { content() }
 }
 
 /** How full the agent's context window is: a small ring with the percentage; tap for the card with the tokens. */
-/** Picks how a message sent during a turn goes: a glass card over the chat (plain while the glass is off). */
+/** Picks how a message sent during a turn goes: a glass card over the chat (flat while the glass is off). */
 @Composable
 private fun DeliveryCard(
     backdrop: GlassBackdrop,
@@ -1146,16 +1100,7 @@ private fun DeliveryCard(
             }
         }
     }
-    if (LocalKrewdGlass.current.on) {
-        GlassSurface(backdrop = backdrop, modifier = modifier.width(248.dp), shape = GlassShape.rounded(22.dp)) { body() }
-    } else {
-        Surface(
-            modifier = modifier.width(248.dp),
-            shape = RoundedCornerShape(22.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHighest,
-            shadowElevation = 3.dp,
-        ) { body() }
-    }
+    KrewdPanel(backdrop = backdrop, shape = GlassShape.rounded(22.dp), modifier = modifier.width(248.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest) { body() }
 }
 
 @Composable
@@ -1242,16 +1187,7 @@ private fun ContextCard(
             }
         }
     }
-    if (LocalKrewdGlass.current.on) {
-        GlassSurface(backdrop = backdrop, modifier = modifier.width(212.dp), shape = GlassShape.rounded(22.dp)) { body() }
-    } else {
-        Surface(
-            modifier = modifier.width(212.dp),
-            shape = RoundedCornerShape(22.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHighest,
-            shadowElevation = 3.dp,
-        ) { body() }
-    }
+    KrewdPanel(backdrop = backdrop, shape = GlassShape.rounded(22.dp), modifier = modifier.width(212.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest) { body() }
 }
 
 @Composable

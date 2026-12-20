@@ -30,8 +30,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -59,7 +57,6 @@ import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalViewConfiguration
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -191,7 +188,7 @@ private fun ImageViewer(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     CompositionLocalProvider(LocalKrewdBackdrop provides if (glassOn) backdrop else null) {
-                        BarButton(glassOn, R.drawable.ic_close_24, "Close", onDismiss)
+                        BarButton(R.drawable.ic_close_24, "Close", onDismiss)
                     }
                     Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
                         Text(ref.name, color = Color.White, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -202,8 +199,8 @@ private fun ImageViewer(
                     CompositionLocalProvider(LocalKrewdBackdrop provides if (glassOn) backdrop else null) {
                         // Share and Save side by side: one liquid pair.
                         LiquidRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            BarButton(glassOn, R.drawable.ic_share_24, "Share") { onShare(ref) }
-                            BarButton(glassOn, R.drawable.ic_download_24, "Save to the phone") { onSave(ref) }
+                            BarButton(R.drawable.ic_share_24, "Share") { onShare(ref) }
+                            BarButton(R.drawable.ic_download_24, "Save to the phone") { onSave(ref) }
                         }
                     }
                 }
@@ -230,12 +227,8 @@ private fun ImageViewer(
 
 /** A top-bar button: glass over the picture, or the plain white icon while the glass is off. */
 @Composable
-private fun BarButton(glass: Boolean, @androidx.annotation.DrawableRes icon: Int, label: String, onClick: () -> Unit) {
-    if (glass) {
-        KrewdIconPill(onClick = onClick, icon = icon, contentDescription = label, size = 44.dp, modifier = Modifier.padding(horizontal = 2.dp))
-    } else {
-        IconButton(onClick = onClick) { Icon(painterResource(icon), contentDescription = label, tint = Color.White) }
-    }
+private fun BarButton(@androidx.annotation.DrawableRes icon: Int, label: String, onClick: () -> Unit) {
+    KrewdIconPill(onClick = onClick, icon = icon, contentDescription = label, size = 44.dp, modifier = Modifier.padding(horizontal = 2.dp))
 }
 
 /** One picture: shows the thumbnail at once if it is already loaded, then the sharper copy. */

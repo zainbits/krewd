@@ -795,16 +795,12 @@ private fun RoutineMenuCard(
             Option("Delete routine", null, color = MaterialTheme.colorScheme.error, onClick = onDelete)
         }
     }
-    if (backdrop != null) {
-        io.github.zainbits.vitreous.GlassSurface(backdrop = backdrop, modifier = modifier.width(240.dp), shape = io.github.zainbits.vitreous.GlassShape.rounded(22.dp)) { body() }
-    } else {
-        Surface(
-            modifier = modifier.width(240.dp),
-            shape = RoundedCornerShape(22.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHighest,
-            shadowElevation = 3.dp,
-        ) { body() }
-    }
+    KrewdPanel(
+        backdrop = backdrop,
+        shape = io.github.zainbits.vitreous.GlassShape.rounded(22.dp),
+        modifier = modifier.width(240.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+    ) { body() }
 }
 
 @Composable

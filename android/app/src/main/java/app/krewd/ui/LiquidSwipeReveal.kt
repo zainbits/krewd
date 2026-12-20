@@ -6,7 +6,6 @@ import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
@@ -19,7 +18,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -35,7 +33,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
@@ -141,7 +138,7 @@ internal fun LiquidSwipeReveal(
  * pops off, growing into its tile as it springs to its spot (the first action at the right edge, the next ones
  * to its left, a haptic tick each). Sliding back, the card's end swallows them again. Tiles are the card's
  * height, on the same level. It is one Cohesion group drawn flat (no glass, no offscreen pass), so the necks are
- * the same smooth merge as the glass top bar's; with the glass switch on the tiles also stretch under the finger.
+ * the same smooth merge as the glass top bar's; the tiles also stretch under the finger.
  * Releasing past half the reveal keeps them out; a long fling never runs an action. TalkBack gets every action as
  * a custom action on the row.
  *
@@ -171,7 +168,6 @@ internal fun LiquidSwipeActions(
 ) {
     val density = LocalDensity.current
     val view = LocalView.current
-    val stretchy = LocalKrewdGlass.current.on
     // The card's offset. Drags write it straight away; only the settle after a release animates it, and a new
     // drag cancels that settle, so a late drag step can never cancel the spring back (which left the card stuck).
     var offset by remember { mutableFloatStateOf(0f) }
@@ -265,7 +261,7 @@ internal fun LiquidSwipeActions(
         if (endActive) {
             actions.forEachIndexed { i, action ->
                 SwipeTile(
-                    index = i, drops = drops, frame = frame, group = group, stretchy = stretchy, corner = cardCorner,
+                    index = i, drops = drops, frame = frame, group = group, corner = cardCorner,
                     icon = action.icon, label = action.label, showLabel = showLabels, tint = action.tint, enabled = endOpen,
                     onClick = { action.onClick(close) },
                 )
@@ -274,7 +270,7 @@ internal fun LiquidSwipeActions(
         if (startActive) {
             startActions.forEachIndexed { i, action ->
                 SwipeTile(
-                    index = i, drops = startDrops, frame = frame, group = group, stretchy = stretchy, corner = cardCorner,
+                    index = i, drops = startDrops, frame = frame, group = group, corner = cardCorner,
                     icon = action.icon, label = action.label, showLabel = showLabels, tint = action.tint, enabled = startOpen,
                     onClick = { action.onClick(close) }, mirrored = true,
                 )
@@ -334,7 +330,6 @@ private fun BoxScope.SwipeTile(
     drops: SwipeDrops,
     frame: MutableLongState,
     group: GlassGroupState,
-    stretchy: Boolean,
     corner: Dp,
     @DrawableRes icon: Int,
     label: String,
@@ -345,8 +340,6 @@ private fun BoxScope.SwipeTile(
     mirrored: Boolean = false,
 ) {
     val pull = rememberGlassPullState(TILE_PULL)
-    // The card's own corner, so a drop hidden in its end never pokes out at a corner.
-    val shape = RoundedCornerShape(corner)
     Box(
         Modifier
             .matchParentSize()
@@ -365,14 +358,8 @@ private fun BoxScope.SwipeTile(
                     placeable.place((center - w / 2f).roundToInt(), (rowH - h) / 2)
                 }
             }
-            .glassPart(group, GlassShape.rounded(corner), if (stretchy) pull else null)
-            .then(
-                if (stretchy) {
-                    Modifier.glassPullGesture(pull, enabled, onTap = onClick)
-                } else {
-                    Modifier.clip(shape).clickable(enabled = enabled, onClick = onClick)
-                },
-            )
+            .glassPart(group, GlassShape.rounded(corner), pull)
+            .glassPullGesture(pull, enabled, onTap = onClick)
             .semantics {
                 role = Role.Button
                 contentDescription = label
@@ -382,7 +369,7 @@ private fun BoxScope.SwipeTile(
     ) {
         Column(
             Modifier
-                .then(if (stretchy) Modifier.glassPullContent(pull) else Modifier)
+                .glassPullContent(pull)
                 .graphicsLayer {
                     frame.longValue
                     val e = drops.exposure(index)

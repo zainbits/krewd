@@ -79,7 +79,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -350,19 +349,6 @@ private fun TabButtons(count: Int, onNew: () -> Unit, onAll: () -> Unit, modifie
 }
 
 @Composable
-private fun SmallPill(modifier: Modifier = Modifier, color: Color = MaterialTheme.colorScheme.surfaceContainerHigh, content: @Composable () -> Unit) {
-    Surface(
-        modifier = modifier.height(SMALL_PILL),
-        shape = CircleShape,
-        color = color,
-        border = androidx.compose.foundation.BorderStroke(ShellDimensions.PILL_BORDER_WIDTH, MaterialTheme.colorScheme.outlineVariant),
-        shadowElevation = 1.dp,
-    ) {
-        Box(contentAlignment = Alignment.Center) { content() }
-    }
-}
-
-@Composable
 private fun TabCount(count: Int, onClick: () -> Unit, modifier: Modifier = Modifier) {
     KrewdPill(modifier.width(SMALL_PILL), onClick = onClick, height = SMALL_PILL, contentAlignment = Alignment.Center) {
         Box(
@@ -618,33 +604,19 @@ private fun ControlsRow(
     onAll: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
-    val glassOn = LocalKrewdGlass.current.on
-    val row: @Composable (@Composable RowScope.() -> Unit) -> Unit = { content ->
-        // Above the page (zIndex), so a button stretched toward it is drawn over it, not cut off by it.
-        val modifier = Modifier.fillMaxWidth().zIndex(1f).padding(horizontal = 10.dp, vertical = 6.dp)
-        // Glass: one liquid bar over the page (the browser's own glass source, the tab strip and the page).
-        // Back, Forward and Reload touch and flow into each other; the others sit a small gap apart and flow
-        // in only when stretched into them.
-        if (glassOn) LiquidRow(modifier, horizontalArrangement = Arrangement.spacedBy(0.dp), content = content)
-        else Row(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically, content = content)
-    }
-    val gap = if (glassOn) 6.dp else 0.dp
-    row {
+    val gap = 6.dp
+    // One liquid bar over the page (the browser's own glass source, the tab strip and the page; flat while the glass
+    // is off), above the page (zIndex) so a button stretched toward it is drawn over it, not cut off by it.
+    // Back, Forward and Reload touch and flow into each other; the others sit a small gap apart and flow in only
+    // when stretched into them.
+    LiquidRow(
+        Modifier.fillMaxWidth().zIndex(1f).padding(horizontal = 10.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(0.dp),
+    ) {
         if (landscape) TabCount(tabCount, onAll, modifier = Modifier.padding(end = gap))
-        if (glassOn) {
-            KrewdIconPill(onClick = { onNav("back") }, icon = R.drawable.ic_chevron_left_24, contentDescription = "Back", enabled = !viewOnly, size = SMALL_PILL)
-            KrewdIconPill(onClick = { onNav("forward") }, icon = R.drawable.ic_chevron_right_24, contentDescription = "Forward", enabled = !viewOnly, size = SMALL_PILL)
-            KrewdIconPill(onClick = { onNav("reload") }, icon = R.drawable.ic_refresh_24, contentDescription = "Reload", enabled = !viewOnly, size = SMALL_PILL, iconSize = 20.dp)
-        } else {
-            // Glass off: the plain single pill with three buttons.
-            SmallPill {
-                Row {
-                    IconButton(onClick = { onNav("back") }, enabled = !viewOnly, modifier = Modifier.size(SMALL_PILL)) { Icon(painterResource(R.drawable.ic_chevron_left_24), contentDescription = "Back") }
-                    IconButton(onClick = { onNav("forward") }, enabled = !viewOnly, modifier = Modifier.size(SMALL_PILL)) { Icon(painterResource(R.drawable.ic_chevron_right_24), contentDescription = "Forward") }
-                    IconButton(onClick = { onNav("reload") }, enabled = !viewOnly, modifier = Modifier.size(SMALL_PILL)) { Icon(painterResource(R.drawable.ic_refresh_24), contentDescription = "Reload", modifier = Modifier.size(20.dp)) }
-                }
-            }
-        }
+        KrewdIconPill(onClick = { onNav("back") }, icon = R.drawable.ic_chevron_left_24, contentDescription = "Back", enabled = !viewOnly, size = SMALL_PILL)
+        KrewdIconPill(onClick = { onNav("forward") }, icon = R.drawable.ic_chevron_right_24, contentDescription = "Forward", enabled = !viewOnly, size = SMALL_PILL)
+        KrewdIconPill(onClick = { onNav("reload") }, icon = R.drawable.ic_refresh_24, contentDescription = "Reload", enabled = !viewOnly, size = SMALL_PILL, iconSize = 20.dp)
         // The pill's own tap starts editing, so the bar stretches like the rest (no square highlight of its own).
         KrewdPill(Modifier.weight(1f).padding(start = gap), height = SMALL_PILL, onClick = if (editing || viewOnly) null else ({ onEditing(true) })) {
             UrlField(tab, editing && !viewOnly, { if (!viewOnly) onEditing(it) }, onGo, onCopy)

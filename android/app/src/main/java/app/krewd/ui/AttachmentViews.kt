@@ -52,7 +52,6 @@ import app.krewd.data.ImageRef
 import app.krewd.data.PendingFile
 import app.krewd.data.humanSize
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.LocalContentColor
@@ -71,7 +70,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import io.github.zainbits.cohesion.GlassBackdrop
 import io.github.zainbits.vitreous.GlassShape
-import io.github.zainbits.vitreous.GlassSurface
 import io.github.zainbits.cohesion.GlassStyle
 import io.github.zainbits.cohesion.glassPullExempt
 import io.github.zainbits.vitreous.LocalGlassPull
@@ -117,7 +115,7 @@ fun rememberCamera(onTaken: (Uri) -> Unit): () -> Unit {
 }
 
 /**
- * The composer's + menu: take a photo or attach files. A glass card when glass is on, as the delivery menu.
+ * The composer's + menu: take a photo or attach files. A glass card (flat while the glass is off), as the delivery menu.
  */
 @Composable
 fun AddCard(backdrop: GlassBackdrop?, onCamera: () -> Unit, onFiles: () -> Unit, modifier: Modifier = Modifier) {
@@ -127,16 +125,7 @@ fun AddCard(backdrop: GlassBackdrop?, onCamera: () -> Unit, onFiles: () -> Unit,
             AddOption(R.drawable.ic_attach_24, "Attach files", onFiles)
         }
     }
-    if (backdrop != null) {
-        GlassSurface(backdrop = backdrop, modifier = modifier.width(208.dp), shape = GlassShape.rounded(22.dp)) { body() }
-    } else {
-        Surface(
-            modifier = modifier.width(208.dp),
-            shape = RoundedCornerShape(22.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHighest,
-            shadowElevation = 3.dp,
-        ) { body() }
-    }
+    KrewdPanel(backdrop = backdrop, shape = GlassShape.rounded(22.dp), modifier = modifier.width(208.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest) { body() }
 }
 
 @Composable
@@ -413,7 +402,6 @@ private fun HandedFile(file: Attachment, load: FileLoad?, onOpen: () -> Unit, on
     // Downloading: the chip itself does nothing (its buttons pause and cancel). Otherwise download, resume or open.
     val tap: (() -> Unit)? = if (load is FileLoad.Running) null else onOpen
     val longTap: (() -> Unit)? = peek?.let { show -> { show(file, bounds) } }
-    val glassOn = LocalKrewdGlass.current.on
     val body: @Composable () -> Unit = {
         val exempt = Modifier.glassPullExempt(LocalGlassPull.current)
         Row(
@@ -474,30 +462,8 @@ private fun HandedFile(file: Attachment, load: FileLoad?, onOpen: () -> Unit, on
     val chip = Modifier
         .widthIn(max = 300.dp)
         .onGloballyPositioned { bounds = it.boundsInWindow() }
-    if (glassOn) {
-        // Stretch without glass: a flat fill (no backdrop, no edge light), like Krewd's solid buttons.
-        val fill = colors.surfaceContainerHigh
-        val flat = remember(fill) { GlassStyle(solidColor = fill) }
-        GlassSurface(
-            backdrop = null,
-            modifier = chip,
-            shape = GlassShape.Capsule,
-            style = flat,
-            elastic = true,
-            onClick = tap,
-            onLongClick = longTap,
-        ) { body() }
-    } else {
-        // Glass off (Settings, battery saver or heat): the plain pill, no stretch.
-        Surface(
-            shape = CircleShape,
-            color = colors.surfaceContainerHigh,
-            border = androidx.compose.foundation.BorderStroke(1.dp, colors.outlineVariant),
-            modifier = chip,
-        ) {
-            Box(Modifier.combinedClickable(enabled = tap != null || longTap != null, onLongClick = longTap, onClick = tap ?: {})) { body() }
-        }
-    }
+    // Stretch without glass: a flat fill (no backdrop), like Krewd's solid buttons.
+    KrewdPanel(backdrop = null, shape = GlassShape.Capsule, modifier = chip, elastic = true, onClick = tap, onLongClick = longTap) { body() }
 }
 
 /** A small round button inside a file chip (pause, resume, cancel), with a full-size touch target. */
@@ -550,15 +516,17 @@ fun FilePeekCard(file: Attachment, chip: Rect, backdrop: GlassBackdrop?, onClose
                 p.place(x, y)
             }
         }
-        if (backdrop != null) {
-            // The Glass clarity setting plus 10 (at most 100), so the name reads over anything; the phone's
-            // contrast setting applies as for all glass.
-            val g = LocalKrewdGlass.current
-            val contrast = LocalGlassContrast.current
-            val style = remember(g.clarity, g.dark, g.tint, contrast) { GlassStyle.forClarity((g.clarity + 0.10f).coerceAtMost(1f), g.dark, contrast, g.tint) }
-            GlassSurface(backdrop = backdrop, modifier = place, shape = GlassShape.rounded(16.dp), style = style) { body() }
-        } else {
-            Surface(modifier = place, shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest, shadowElevation = 3.dp) { body() }
-        }
+        // On glass: the Glass clarity setting plus 10 (at most 100), so the name reads over anything; the phone's
+        // contrast setting applies as for all glass.
+        val g = LocalKrewdGlass.current
+        val contrast = LocalGlassContrast.current
+        val style = remember(g.clarity, g.dark, g.tint, contrast) { GlassStyle.forClarity((g.clarity + 0.10f).coerceAtMost(1f), g.dark, contrast, g.tint) }
+        KrewdPanel(
+            backdrop = backdrop,
+            shape = GlassShape.rounded(16.dp),
+            modifier = place,
+            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+            glassStyle = style,
+        ) { body() }
     }
 }

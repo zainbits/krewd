@@ -216,7 +216,7 @@ fun SettingsScreen(state: UiState, viewModel: KrewdViewModel, padding: PaddingVa
                             if (glass.throttled) {
                                 "Off while battery saver is on (or the phone is hot), to save power."
                             } else {
-                                "See-through title bar, composer and nav bar that stretch when pulled. Off: plain panels. Battery saver turns it off by itself."
+                                "See-through title bar, composer and nav bar. Off: the same panels in solid colour, still stretchy, which saves power. Battery saver turns it off by itself."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,

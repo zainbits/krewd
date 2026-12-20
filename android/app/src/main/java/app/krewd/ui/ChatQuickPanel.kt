@@ -31,7 +31,7 @@ fun ChatQuickPanel(
     modifier: Modifier = Modifier,
 ) {
     val pull = LocalGlassPull.current
-    CompositionLocalProvider(LocalOnGlass provides LocalKrewdGlass.current.on) {
+    CompositionLocalProvider(LocalOnGlass provides true) {
         Column(
             modifier
                 .fillMaxWidth()

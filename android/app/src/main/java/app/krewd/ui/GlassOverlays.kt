@@ -30,10 +30,8 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -61,17 +59,16 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import io.github.zainbits.cohesion.GlassBackdrop
 import io.github.zainbits.vitreous.GlassShape
-import io.github.zainbits.vitreous.GlassSurface
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /*
  * Krewd's floating sheets and menus, drawn in the app's own window so they can be liquid glass over the screen
  * behind them (a system bottom sheet or dropdown is a separate window that glass cannot see through). With the
- * glass off they are plain Material cards in the same places.
+ * glass off they are the same panels drawn flat ([KrewdPanel]).
  */
 
-/** True inside a glass sheet or menu: controls there draw their own solid backgrounds so they read over the glass. */
+/** True inside a floating sheet, menu or panel (glass or flat): controls there draw their own solid backgrounds so they read over it. */
 val LocalOnGlass = compositionLocalOf { false }
 
 /** Closes a [GlassSheet] with its animation; [close] then calls the sheet's onDismiss. */
@@ -110,7 +107,6 @@ fun GlassSheet(
         }
     }
     BackHandler { state.close() }
-    val glassOn = LocalKrewdGlass.current.on && backdrop != null
     Box(Modifier.fillMaxSize()) {
         Box(
             Modifier
@@ -154,17 +150,7 @@ fun GlassSheet(
                     }
                 }
             }
-            if (glassOn) {
-                GlassSurface(backdrop = backdrop, modifier = Modifier.fillMaxWidth(), shape = GlassShape.rounded(32.dp)) { body() }
-            } else {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(32.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                    shadowElevation = 6.dp,
-                ) { body() }
-            }
+            KrewdPanel(backdrop = backdrop, shape = GlassShape.rounded(32.dp), modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainer) { body() }
         }
     }
 }
@@ -191,7 +177,6 @@ val LocalGlassMenuHost = compositionLocalOf<GlassMenuHost?> { null }
 fun GlassMenuLayer(host: GlassMenuHost) {
     val spec = host.open ?: return
     BackHandler { spec.onDismiss() }
-    val glassOn = LocalKrewdGlass.current.on && spec.backdrop != null
     val density = LocalDensity.current
     val margin = with(density) { 8.dp.roundToPx() }
     val top = WindowInsets.statusBars.getTop(density) + margin
@@ -207,16 +192,12 @@ fun GlassMenuLayer(host: GlassMenuHost) {
                         Column(Modifier.padding(vertical = 8.dp), content = spec.content)
                     }
                 }
-                if (glassOn) {
-                    GlassSurface(backdrop = spec.backdrop, modifier = Modifier.width(spec.width), shape = GlassShape.rounded(22.dp)) { body() }
-                } else {
-                    Surface(
-                        modifier = Modifier.width(spec.width),
-                        shape = RoundedCornerShape(22.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        shadowElevation = 3.dp,
-                    ) { body() }
-                }
+                KrewdPanel(
+                    backdrop = spec.backdrop,
+                    shape = GlassShape.rounded(22.dp),
+                    modifier = Modifier.width(spec.width),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                ) { body() }
             },
             // The layer fills the window from its origin, so the anchor's window pixels are this layout's pixels.
             modifier = Modifier.fillMaxSize(),
