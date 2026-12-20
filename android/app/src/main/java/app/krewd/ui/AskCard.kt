@@ -54,7 +54,72 @@ import kotlin.math.roundToInt
  */
 @Composable
 fun AskCard(ask: AgentAsk, viewModel: KrewdViewModel, shape: RoundedCornerShape, who: String? = null, onOpen: (() -> Unit)? = null) {
-    if (ask.wantsLocation) LocationAskCard(ask, viewModel, shape, who, onOpen) else TextAskCard(ask, viewModel, shape, who, onOpen)
+    when {
+        ask.wantsLocation -> LocationAskCard(ask, viewModel, shape, who, onOpen)
+        ask.wantsPhone -> PhoneAskCard(ask, viewModel, shape, who, onOpen)
+        else -> TextAskCard(ask, viewModel, shape, who, onOpen)
+    }
+}
+
+/**
+ * A phone question (`krewd phone start`): the agent's reason, then Allow on each phone whose Krewd phone control is
+ * on (this phone first), or how to turn it on when none is. A phone another chat is using cannot be picked.
+ */
+@Composable
+private fun PhoneAskCard(ask: AgentAsk, viewModel: KrewdViewModel, shape: RoundedCornerShape, who: String?, onOpen: (() -> Unit)?) {
+    val context = LocalContext.current
+    var busy by rememberSaveable(ask.id) { mutableStateOf(false) }
+    var error by rememberSaveable(ask.id) { mutableStateOf<String?>(null) }
+    val me = viewModel.deviceId()
+    // This phone can always be allowed: its service is off until a chat uses it, then turns on (PhoneControl).
+    val phones = listOfNotNull(me?.let { id -> app.krewd.data.PhoneChoice(id, "this phone", ask.phones.firstOrNull { it.id == id }?.busy) }) +
+        ask.phones.filter { it.id != me }
+    fun allow(id: String) {
+        busy = true
+        error = null
+        viewModel.allowPhone(ask, id) { problem ->
+            busy = false
+            error = problem
+            if (problem == null && id == me && !app.krewd.phone.PhoneControl.turnOn(context)) {
+                // Krewd may not switch it on by itself (no one-time adb grant): the owner flips it once now.
+                android.widget.Toast.makeText(context, "Turn on Krewd phone control. It turns itself off when the agent is done.",
+                    android.widget.Toast.LENGTH_LONG).show()
+                runCatching { context.startActivity(app.krewd.phone.PhoneControl.settingsIntent()) }
+            }
+        }
+    }
+    val content: @Composable () -> Unit = {
+        Column(Modifier.padding(start = 18.dp, end = 16.dp, top = 15.dp, bottom = 13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(painterResource(R.drawable.ic_phone_act), contentDescription = null, tint = LocalKrewdColors.current.needs, modifier = Modifier.size(18.dp))
+                Text(if (who != null) "$who wants to use your phone" else "Wants to use your phone", style = MaterialTheme.typography.labelLarge,
+                    color = LocalKrewdColors.current.needs)
+            }
+            Text(ask.question, style = MaterialTheme.typography.bodyLarge)
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium) }
+            Text("For this chat only: it reads the screen, takes screenshots when it needs to, taps, types and opens apps. " +
+                "Phone control turns on now and off when it is done, with Stop in the status bar meanwhile. Every step " +
+                "shows here, and it asks before sending anything. Payment apps refuse to pay while it is on: tap Stop first.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (me == null) {
+                Text("Pair this phone with Krewd (Settings > Security) to allow it here.", style = MaterialTheme.typography.bodySmall)
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(onClick = { viewModel.cancelAsk(ask) }, enabled = !busy) { Text("Decline") }
+            }
+            phones.forEach { phone ->
+                val label = if (phone.id == me) "Allow on this phone" else "Allow on ${phone.name}"
+                Button(onClick = { allow(phone.id) }, enabled = !busy && phone.busy == null, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (phone.busy != null) "${phone.name}: another chat is using it" else label)
+                }
+            }
+        }
+    }
+    if (onOpen != null) {
+        Surface(onClick = onOpen, shape = shape, color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) { content() }
+    } else {
+        Surface(shape = shape, color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) { content() }
+    }
 }
 
 @Composable

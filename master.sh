@@ -288,6 +288,8 @@ PY
     || warn "$workdir/AGENTS.md has an older Krewd section (no side sessions)" "add the side-session rules from deploy/agents-section.md"
   grep -qs "krewd remind" "$workdir/AGENTS.md" && ok "Krewd's agent instructions cover reminders" \
     || warn "$workdir/AGENTS.md has an older Krewd section (no reminders)" "add the Reminders rules from deploy/agents-section.md"
+  grep -qs "krewd phone" "$workdir/AGENTS.md" && ok "Krewd's agent instructions cover phone control" \
+    || warn "$workdir/AGENTS.md has an older Krewd section (no phone control)" "add the Phone control rule from deploy/agents-section.md"
   [[ "$(readlink -f "$HOME/.local/bin/krewd" 2>/dev/null)" == "$(readlink -f "$REPO/deploy/krewd-cli.sh")" ]] && ok "krewd command (~/.local/bin/krewd)" \
     || warn "the krewd command is not installed" "./master.sh setup (links ~/.local/bin/krewd to deploy/krewd-cli.sh)"
   [[ -e "$HOME/.agents/skills/browser-harness" ]] && ok "browser-harness skill is installed" \
@@ -479,7 +481,13 @@ app() {
   local signer; signer="$(ls "${ANDROID_HOME:-$HOME/Android/Sdk}"/build-tools/*/apksigner 2>/dev/null | sort -V | tail -n 1)"
   [[ -n "$signer" ]] && "$signer" verify --print-certs "$apk" 2>/dev/null | grep -m1 "SHA-256" | sed 's/^/Signed: /'
   if has adb && adb get-state >/dev/null 2>&1; then
-    ask "Install on the connected phone ($(adb get-serialno))?" && adb install -r "$apk"
+    if ask "Install on the connected phone ($(adb get-serialno))?" && adb install -r "$apk"; then
+      # Phone control turns its accessibility service on only while a chat uses the phone (payment apps refuse
+      # one that stays on); switching it on needs this permission, which only adb can give. It stays through updates.
+      adb shell pm grant app.krewd android.permission.WRITE_SECURE_SETTINGS \
+        && say "Phone control can turn itself on after Allow (WRITE_SECURE_SETTINGS given)." \
+        || say "${Y}Could not give WRITE_SECURE_SETTINGS: phone control needs the owner to switch it on after Allow.${N}"
+    fi
   else
     say "No phone on adb. Copy the APK to the phone, or connect it and run this again."
   fi

@@ -399,6 +399,21 @@ class KrewdViewModel(private val app: Application) {
         loop = scope.launch(Dispatchers.IO) { runLoop(settings) }
     }
 
+    /**
+     * The connection in use, for the phone control service ([app.krewd.phone.PhoneLink]): when the app has none (the
+     * service may have started the process), it starts one and waits up to [timeoutMs] for it. Null when Krewd is not
+     * set up or cannot be reached.
+     */
+    suspend fun apiForPhone(timeoutMs: Long): KrewdApi? {
+        api?.let { return it }
+        if (!_state.value.settings.configured) return null
+        if (loop?.isActive != true) withContext(Dispatchers.Main) { if (loop?.isActive != true) connect() }
+        return withTimeoutOrNull(timeoutMs) { apiFlow.first { it != null } }
+    }
+
+    /** This phone's device id once paired (the phone a phone question's Allow names). */
+    fun deviceId(): String? = creds.deviceId.takeIf { creds.paired }
+
     fun saveSettings(settings: ConnectionSettings) {
         // Another server (a new token): nothing kept from the old one shows.
         if (settings.token != prefs.load().token) cache.clear()
@@ -1076,7 +1091,7 @@ class KrewdViewModel(private val app: Application) {
                 }
                 live[sid]?.let {
                     it.waiting = ask.pending
-                    it.activity = if (!ask.pending) "Continuing" else if (ask.wantsLocation) "Needs you: share your location" else "Needs your answer: ${ask.question}"
+                    it.activity = if (!ask.pending) "Continuing" else if (ask.wantsLocation) "Needs you: share your location" else if (ask.wantsPhone) "Needs you: allow phone control" else "Needs your answer: ${ask.question}"
                     pushLive()
                 }
                 if (ask.pending && ask.wantsLocation) autoShareLocations()
@@ -3716,6 +3731,28 @@ class KrewdViewModel(private val app: Application) {
             }
             done(error)
         }
+    }
+
+    /** Allows an agent's phone question on [phoneId] (this phone or another of the owner's with phone control on). */
+    fun allowPhone(ask: AgentAsk, phoneId: String, done: (String?) -> Unit) {
+        val client = api ?: return done("Not connected to Krewd")
+        scope.launch {
+            val error = try {
+                withContext(Dispatchers.IO) {
+                    client.send("POST", "/api/asks/${ask.id}/answer", JSONObject().put("phone", phoneId).toString(), emptyMap(), 20_000)
+                }
+                _state.update { s -> s.copy(asks = s.asks.filterNot { it.id == ask.id }) }
+                null
+            } catch (e: Exception) {
+                e.message ?: "Could not allow it"
+            }
+            done(error)
+        }
+    }
+
+    /** Ends a chat's phone control from the app (Settings, or the chat). */
+    fun stopPhone(sessionId: String) = act { client ->
+        client.send("POST", "/api/phone/release", JSONObject().put("session_id", sessionId).toString(), emptyMap(), 20_000)
     }
 
     fun cancelAsk(ask: AgentAsk) = act { client ->

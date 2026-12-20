@@ -43,6 +43,7 @@ class MainActivity : ComponentActivity() {
         viewModel.inForeground = true
         // Keeps the connection while Krewd is in Recents; started here, where a foreground start is allowed.
         if (viewModel.state.value.settings.configured) LiveService.start(this)
+        app.krewd.phone.PhoneControl.poke() // phone control's link, if it waits to try again
     }
 
     override fun onResume() {

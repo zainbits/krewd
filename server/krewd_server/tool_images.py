@@ -56,6 +56,15 @@ def split(value: Any) -> tuple[Any, list[tuple[str, str]]]:
     return walk(value), found
 
 
+NAMED_RE = re.compile(r"tool-images/([0-9a-f]{8}-[0-9a-f]{20}\.(?:png|jpg|gif|webp))")
+
+
+def named_in(text: str, session_id: Any) -> list[str]:
+    """Images of this chat that a tool's output names by path (`krewd phone shot` prints the screenshot's path)."""
+    prefix = str(session_id)[:8] + "-"
+    return list(dict.fromkeys(n for n in NAMED_RE.findall(text or "")[:MAX_IMAGES] if n.startswith(prefix)))
+
+
 def is_empty(value: Any) -> bool:
     return value in (None, "", [], {}) or (isinstance(value, dict) and all(is_empty(v) for v in value.values()))
 

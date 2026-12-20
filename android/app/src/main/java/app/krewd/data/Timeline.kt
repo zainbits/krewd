@@ -330,6 +330,7 @@ class Timeline {
                     else -> NoticeItem("compact-${event.seq}", "Context compacted: a fresh agent session continues from the handover above", isError = false)
                 },
             )
+            "phone_stop" -> add(NoticeItem("phone-stop-${event.seq}", "You stopped phone control on ${p.optString("phone", "the phone")}", isError = false))
             "turn_end" -> {
                 closePlan()
                 changes(event.seq)?.let(::add)

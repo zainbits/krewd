@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Notices a switch between Wi-Fi, mobile data and VPN, to reconnect at once instead of waiting for a timeout. -->
@@ -28,6 +29,20 @@
     <!-- Voice input: the microphone while the owner has it on in a chat (a "Listening" notification shows). -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+
+    <!-- Phone control: its Live Update (a status bar chip with Stop while an agent uses the phone), and turning its
+         accessibility service on after the owner's Allow (WRITE_SECURE_SETTINGS can only be given over adb, once:
+         `adb shell pm grant app.krewd android.permission.WRITE_SECURE_SETTINGS`; without it the owner flips the switch). -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />
+
+    <!-- Phone control (`krewd phone open`): the apps an agent may open, found by their launcher entry. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
 
     <application
         android:name=".KrewdApplication"
@@ -107,6 +122,24 @@
             android:name=".voice.VoiceService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+        <!-- Phone control: an agent uses this phone only for a chat the owner allowed (Allow on its question), with a
+             Live Update and Stop. On only while that chat uses the phone (payment apps refuse an accessibility service
+             from outside the Play Store): Allow turns it on, and it turns itself off when the chat is done. -->
+        <receiver
+            android:name=".phone.PhoneStopReceiver"
+            android:exported="false" />
+        <service
+            android:name=".phone.PhoneControlService"
+            android:exported="true"
+            android:label="@string/phone_control_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/phone_control_service" />
+        </service>
         <!-- Pictures shared from the image viewer: copies in the cache, readable only through a granted link. -->
         <provider
             android:name="androidx.core.content.FileProvider"

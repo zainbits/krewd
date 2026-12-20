@@ -26,12 +26,15 @@ private val KrewdShapes = Shapes(
     extraLarge = RoundedCornerShape(28.dp),
 )
 
-/** Colours the wallpaper palette has no slot for: the amber of "needs you" and the green of "online". */
+/**
+ * Colours the wallpaper palette has no slot for: the amber of "needs you", the green of "online", and the lavender of
+ * [saw], used only for "a picture of the owner's phone screen went to the agent" (phone control's screenshots).
+ */
 @Immutable
-data class KrewdColors(val needs: Color, val onNeeds: Color, val needsContainer: Color, val ok: Color)
+data class KrewdColors(val needs: Color, val onNeeds: Color, val needsContainer: Color, val ok: Color, val saw: Color)
 
-private val DarkKrewd = KrewdColors(needs = Color(0xFFFFCB6B), onNeeds = Color(0xFF2A2008), needsContainer = Color(0xFF3D3013), ok = Color(0xFF7EE2A8))
-private val LightKrewd = KrewdColors(needs = Color(0xFFE9A426), onNeeds = Color(0xFF2A1C00), needsContainer = Color(0xFFFFE7B8), ok = Color(0xFF1E9E5A))
+private val DarkKrewd = KrewdColors(needs = Color(0xFFFFCB6B), onNeeds = Color(0xFF2A2008), needsContainer = Color(0xFF3D3013), ok = Color(0xFF7EE2A8), saw = Color(0xFFE2B8FF))
+private val LightKrewd = KrewdColors(needs = Color(0xFFE9A426), onNeeds = Color(0xFF2A1C00), needsContainer = Color(0xFFFFE7B8), ok = Color(0xFF1E9E5A), saw = Color(0xFF8E4EC6))
 
 val LocalKrewdColors = staticCompositionLocalOf { DarkKrewd }
 

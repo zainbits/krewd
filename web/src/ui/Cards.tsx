@@ -1,6 +1,6 @@
 /** What needs the owner, as cards (the app's NeedsCards.kt and TasksScreen.kt): approvals, Needs you items, proposals, sign-ins, questions. */
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
-import { Alarm, ArrowSquareOut, ChatCircleDots, Check, Clock, Key, MapPin, PaperPlaneRight, X } from '@phosphor-icons/react'
+import { Alarm, ArrowSquareOut, ChatCircleDots, Check, Clock, DeviceMobile, Key, MapPin, PaperPlaneRight, X } from '@phosphor-icons/react'
 import type { Approval, Ask, EngineInfo, NeedItem, Proposal, SecretAsk, Session, SharedLocation } from '../lib/models'
 import { approvalAllows } from '../lib/models'
 import { DiffBlock } from './Diff'
@@ -214,6 +214,7 @@ function SecretDialog({ ask, onClose }: { ask: SecretAsk; onClose: () => void })
  */
 export function AskCard({ ask, session, engines, inChat }: { ask: Ask; session?: Session; engines: EngineInfo[]; inChat?: boolean }) {
   if (ask.kind === 'location') return <LocationAskCard ask={ask} session={session} engines={engines} inChat={inChat} />
+  if (ask.kind === 'phone') return <PhoneAskCard ask={ask} session={session} engines={engines} inChat={inChat} />
   return <TextAskCard ask={ask} session={session} engines={engines} inChat={inChat} />
 }
 
@@ -306,6 +307,47 @@ function LocationAskCard({ ask, session, engines, inChat }: { ask: Ask; session?
           <span className="muted small grow">Shared once, for this task. The agent gets the coordinates and a map link.</span>
           <Button disabled={!!busy} onClick={() => store.cancelAsk(ask)}>Decline</Button>
           <Button variant="needs" icon={<MapPin />} disabled={!!busy} onClick={share}>{busy ?? 'Share location'}</Button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * A phone question (`krewd phone start`, the app's PhoneAskCard): the agent's reason, Decline, and Allow on each of
+ * the owner's phones whose Krewd phone control is on. With none on, it says how to turn it on (on the phone).
+ */
+function PhoneAskCard({ ask, session, engines, inChat }: { ask: Ask; session?: Session; engines: EngineInfo[]; inChat?: boolean }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const phones = ask.phones ?? []
+  const allow = async (id: string) => {
+    if (busy) return
+    setBusy(true)
+    setError(null)
+    const problem = await store.answerAsk(ask, { phone: id })
+    setBusy(false)
+    if (problem) setError(problem)
+  }
+  return (
+    <div className={`card ask-card${inChat ? ' compact' : ''}`} onClick={() => !inChat && navigate(`/chat/${ask.session_id}`)}>
+      <div className="card-head">
+        <DeviceMobile weight="fill" className="need-icon" />
+        <span className="ellipsis grow">{inChat ? 'Wants to use your phone' : [engines.find((e) => e.id === session?.engine)?.name ?? 'Agent', session?.title].filter(Boolean).join(' · ')}</span>
+      </div>
+      {!inChat && <div className="muted small">Wants to use your phone</div>}
+      <div className="body-l ask-question">{ask.question}</div>
+      <div className="col" onClick={(e) => e.stopPropagation()}>
+        {error && <div className="notice error">{error}</div>}
+        {phones.length === 0 && <div className="muted small">Allow it in the Krewd app on the phone: phone control is off until a chat uses it, then turns on there.</div>}
+        <div className="actions">
+          <span className="muted small grow">For this chat only: it reads the screen, takes screenshots when needed, taps and types. Stop is in the phone's status bar.</span>
+          <Button disabled={busy} onClick={() => store.cancelAsk(ask)}>Decline</Button>
+          {phones.map((p) => (
+            <Button key={p.id} variant="needs" icon={<DeviceMobile />} disabled={busy || !!p.busy} onClick={() => allow(p.id)}>
+              {p.busy ? `${p.name}: in use` : `Allow on ${p.name}`}
+            </Button>
+          ))}
         </div>
       </div>
     </div>

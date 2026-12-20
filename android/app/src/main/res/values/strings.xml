@@ -1,3 +1,6 @@
 <resources>
     <string name="app_name">Krewd</string>
+    <string name="phone_control_label">Krewd phone control</string>
+    <string name="phone_control_summary">Lets a Krewd agent use this phone for a chat you allow</string>
+    <string name="phone_control_description">When an agent in Krewd asks to use this phone and you tap Allow, it can read what is on the screen, take screenshots, tap, type, scroll and open apps for that chat. A Live Update with Stop shows in the status bar while it does, and the chat shows every step. Nothing happens without your Allow, password fields are never read or typed into, and it ends when you tap Stop, the agent is done, or after 15 minutes without use. Krewd turns this service on when you tap Allow and it turns itself off when the chat is done, because payment and banking apps refuse to work while it is on. The screen text and screenshots go to your own Krewd server and from there to the agent you chose.</string>
 </resources>

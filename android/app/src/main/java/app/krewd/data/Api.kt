@@ -512,6 +512,21 @@ class KrewdApi(
         return socket
     }
 
+    /**
+     * Opens this phone's link for phone control (/api/phone/link, see phone/PhoneLink.kt) and says hello with the
+     * phone's session. The caller reads `ready`, `grant`, `release`, `cmd`, `pong` and `error` messages from it.
+     */
+    fun openPhoneLink(name: String, timeoutMs: Int): LiveSocket {
+        val socket = LiveSocket.connect(baseUrl.trimEnd('/') + "/api/phone/link", pin, timeoutMs)
+        try {
+            socket.send(JSONObject().put("type", "hello").put("token", bearer()).put("name", name).toString())
+        } catch (e: Exception) {
+            socket.close()
+            throw e
+        }
+        return socket
+    }
+
     /** The session ran out while the live connection was open (its `error` said 401): the next [openLive] makes a new one. */
     fun dropSession() {
         if (creds.paired) creds.session = null

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Phone control: the agent took a screenshot (a camera). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="16dp" android:height="16dp" android:viewportWidth="16" android:viewportHeight="16">
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.5" android:fillColor="#00000000"
+        android:pathData="M4.2,3.6h7.6a2.4,2.4 0,0 1,2.4 2.4v4.6a2.4,2.4 0,0 1,-2.4 2.4h-7.6a2.4,2.4 0,0 1,-2.4 -2.4v-4.6a2.4,2.4 0,0 1,2.4 -2.4z" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M8,8.3m-2.4,0a2.4,2.4 0,1 1,4.8 0a2.4,2.4 0,1 1,-4.8 0" />
+    <path android:strokeColor="#FFFFFFFF" android:strokeWidth="1.4" android:strokeLineJoin="round"
+        android:pathData="M5.6,3.6l0.9,-1.4h3l0.9,1.4" />
+</vector>

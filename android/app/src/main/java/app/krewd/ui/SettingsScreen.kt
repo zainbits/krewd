@@ -25,6 +25,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -249,6 +250,7 @@ fun SettingsScreen(state: UiState, viewModel: KrewdViewModel, padding: PaddingVa
             }
         }
         item { AutoShareLocationCard(state.autoShareLocation, viewModel) }
+        item { PhoneControlCard(viewModel) }
         item {
             SectionCard {
                 Text("Chats & storage", style = MaterialTheme.typography.titleMedium)
@@ -416,5 +418,73 @@ private fun AutoShareLocationCard(on: Boolean, viewModel: KrewdViewModel) {
             })
         }
         problem?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+    }
+}
+
+
+/**
+ * Phone control (`krewd phone`): whether this phone's Krewd phone control service is on and linked, the chat using
+ * the phone now with Stop, and the way to the Accessibility settings that turn it on or off.
+ */
+@Composable
+private fun PhoneControlCard(viewModel: KrewdViewModel) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val control = app.krewd.phone.PhoneControl
+    val linked by control.linked.collectAsStateWithLifecycle()
+    val holder by control.grant.collectAsStateWithLifecycle()
+    val pill by control.pill(context).collectAsStateWithLifecycle()
+    val grant = holder
+    var on by remember { mutableStateOf(control.enabled(context)) }
+    var automatic by remember { mutableStateOf(control.canSwitch(context)) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+        on = control.enabled(context)
+        automatic = control.canSwitch(context)
+        onPauseOrDispose {}
+    }
+    SectionCard {
+        Text("Phone control", style = MaterialTheme.typography.titleMedium)
+        Text(
+            "Lets an agent use this phone for a chat when you tap Allow on its request: it reads the screen as text, " +
+                "takes a screenshot only when it needs one, taps, types and opens apps. It is on only while a chat " +
+                "uses the phone, with Stop in the status bar: payment and banking apps refuse to work while it is on.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            when {
+                grant != null -> "In use by \"${grant.second.ifBlank { "a chat" }}\""
+                on && linked -> "On · waiting for a chat (turns off by itself)"
+                on -> "On · connecting to Krewd…"
+                else -> "Off until a chat asks"
+            },
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Text(
+            if (automatic) "Turns on by itself when you tap Allow."
+            else "After Allow you turn it on in Accessibility settings each time. To have Krewd do it, run once on the " +
+                "computer with this phone on adb: adb shell pm grant app.krewd android.permission.WRITE_SECURE_SETTINGS " +
+                "(./master.sh app does it when it installs).",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text("Show a pill on screen", style = MaterialTheme.typography.bodyLarge)
+                Text(
+                    "Also a small pill over the apps with what the agent does and Stop, to watch closely. Drag it anywhere.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Switch(checked = pill == true, onCheckedChange = { control.setPill(context, it) })
+        }
+        grant?.let { (sessionId, _) ->
+            Button(onClick = { control.stop(); viewModel.stopPhone(sessionId) }, modifier = Modifier.fillMaxWidth()) { Text("Stop") }
+        }
+        if (on && grant == null) {
+            OutlinedButton(onClick = { runCatching { context.startActivity(control.settingsIntent()) } }, modifier = Modifier.fillMaxWidth()) {
+                Text("Accessibility settings")
+            }
+        }
     }
 }

@@ -145,9 +145,13 @@ export interface Ask {
   status: string  // pending, answered, cancelled, expired
   answer?: string | null
   expires_at?: number
-  /** "text" (typed answer) or "location" (`krewd location`: the device's current position, shared with Share). */
-  kind?: 'text' | 'location'
+  /** "text" (typed answer), "location" (`krewd location`: the device's current position, shared with Share) or
+   *  "phone" (`krewd phone start`: Allow on one of the owner's phones with phone control on). */
+  kind?: 'text' | 'location' | 'phone'
   location?: SharedLocation | null
+  /** A phone question: the phones whose Krewd phone control is on now; `busy` is the chat using one. */
+  phones?: { id: string; name: string; busy?: string | null }[]
+  phone?: string | null
 }
 
 export interface SharedLocation {

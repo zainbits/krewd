@@ -25,6 +25,10 @@
     krewd sudo --reason TEXT [--chat-id CHAT] -- COMMAND [ARG]...   an admin command the owner approves on the phone
     krewd ask --text QUESTION [--placeholder TEXT] [--multiline] [--timeout S]   a normal answer from the owner
     krewd location --reason TEXT [--timeout S]   the owner's current location, shared from the phone each time
+    krewd phone start --reason TEXT          ask to use the owner's phone (Allow on the phone); then:
+    krewd phone screen [--changes] [--bounds] | shot | tap N | tap X Y | long N | type [--into N] TEXT [--enter]
+    krewd phone scroll up|down|left|right [--in N] | swipe X1 Y1 X2 Y2 | back | home | recents | notifications
+    krewd phone open APP | apps [WORDS] | wait [SECONDS] | status | stop
     krewd security status | revoke PHONE | remove-key ID | reset   the owner's phones, browsers and keys (this machine only)
     krewd browser tabs                       the agents' Brave tabs with their view (vertical or horizontal)
     krewd browser view TAB vertical|horizontal   lay a tab out for the phone or the normal window
@@ -66,6 +70,16 @@ A location request (`krewd location`) asks the owner to share where they are now
 every time (the phone's system permission is asked only once). It prints the coordinates, accuracy, time, the
 address when the phone could name it, and a map link; use them in searches. It is only for this task: never
 store it in memory or files unless the owner asks, and ask again next time instead of reusing an old one.
+
+Phone control (`krewd phone`) lets you use the owner's Android phone through Krewd's accessibility service on it,
+for a task that needs a phone app (WhatsApp, a bank or delivery app), not for anything the browser can do.
+`krewd phone start --reason "..."` asks the owner; they tap Allow on the phone to use. Then read the screen as
+text (`screen`: numbered elements such as `[12] Button "Send"`; `--changes` for only what changed since the last
+read) and act on the numbers (`tap 12`, `type --into 7 "hello"`, `scroll down`). Take a screenshot (`shot`) only
+when the text is not enough (a picture, a map, an unlabelled icon): it shows everything on the screen,
+notifications too, and the owner sees each one in the chat. Ask the owner in the chat before you send, pay, post,
+book or delete anything, exactly as in the browser. Never type a password or a one-time code: ask the owner to
+type it on the phone. `krewd phone stop` when you are done; the owner can stop it at any time from the phone.
 
 A Needs you card (`krewd needs add`) is something the owner must do or decide: a popup to answer, a form due
 by a time. KEY is stable (the same popup on every run is one card: `zoho-timesheet-2026-11`); the same key again
@@ -219,6 +233,13 @@ def _base() -> tuple[str, str]:
     return f"http://127.0.0.1:{port}", token
 
 
+def _problem(d: dict[str, Any]) -> str:
+    """One validation error as `field: message` (a whole-request check has no field)."""
+    where = ".".join(map(str, d.get("loc", [])[1:]))
+    msg = str(d.get("msg", "")).removeprefix("Value error, ")
+    return f"{where}: {msg}" if where else msg
+
+
 def call(method: str, path: str, body: dict[str, Any] | None = None, timeout: float = 30) -> Any:
     base, token = _base()
     data = json.dumps(body).encode() if body is not None else None
@@ -235,7 +256,7 @@ def call(method: str, path: str, body: dict[str, Any] | None = None, timeout: fl
         except Exception:
             detail = exc.reason
         if isinstance(detail, list):  # pydantic validation errors
-            detail = "; ".join(f"{'.'.join(map(str, d.get('loc', [])[1:]))}: {d.get('msg')}" for d in detail)
+            detail = "; ".join(_problem(d) for d in detail)
         raise CliError(f"Krewd said {exc.code}: {detail}") from None
     except urllib.error.URLError as exc:
         raise CliError(f"Krewd is not answering on {base} ({exc.reason}). `./master.sh status` in its repo.") from None
@@ -743,6 +764,83 @@ def _location(args: argparse.Namespace) -> int:
     return 0
 
 
+def _phone(args: argparse.Namespace) -> int:
+    """Phone control: ask for the owner's phone, then read and use its screen (see phone.py)."""
+    import time
+
+    action = args.phone_action
+    if action == "start":
+        body = _asker(args, {"question": args.reason, "kind": "phone", "timeout": args.timeout})
+        ask = call("POST", "/api/asks", body)
+        print("Asked the owner to allow phone control (they tap Allow in the Krewd app on the phone). Waiting...",
+              file=sys.stderr, flush=True)
+        try:
+            while ask["status"] == "pending" and time.time() < ask["expires_at"] + 5:
+                ask = call("GET", f"/api/asks/{ask['id']}/wait?timeout=25")
+        except KeyboardInterrupt:
+            ask = call("POST", f"/api/asks/{ask['id']}/cancel")
+        if ask["status"] == "pending":
+            ask = call("POST", f"/api/asks/{ask['id']}/cancel")
+        if ask["status"] != "answered":
+            print(f"Not allowed: {ask['status']}. Do not try another way to reach the phone; tell the owner in the chat.",
+                  file=sys.stderr)
+            return 1
+        print(ask["answer"])
+        return 0
+    if action == "status":
+        state = call("GET", "/api/phone")
+        if not state["phones"]:
+            print("No phone is linked now. That is normal: a phone turns phone control on only while a chat uses it "
+                  "(`krewd phone start` asks).")
+        for phone in state["phones"]:
+            print(f"{phone['name']}: linked" + (f", in use by chat {phone['busy']}" if phone.get("busy") else ", free"))
+        return 0
+    if action == "stop":
+        state = call("POST", "/api/phone/release", _asker(args, {}))
+        print("Phone control ended." if state["released"] else "This chat was not using a phone.")
+        return 0
+    op, cmd_args, timeout = action, {}, 20.0
+    if action == "screen":
+        cmd_args = {"changes": args.changes, "bounds": args.bounds}
+    elif action in ("tap", "long"):
+        if len(args.target) == 1:
+            cmd_args = {"ref": args.target[0]}
+        elif len(args.target) == 2:
+            cmd_args = {"x": args.target[0], "y": args.target[1]}
+        else:
+            raise CliError(f"{action} takes an element number (from `krewd phone screen`) or X Y")
+    elif action == "type":
+        cmd_args = {"text": args.text, "enter": args.enter, "append": args.append}
+        if args.into is not None:
+            cmd_args["ref"] = args.into
+    elif action == "scroll":
+        cmd_args = {"direction": args.direction}
+        if args.into is not None:
+            cmd_args["ref"] = args.into
+    elif action == "swipe":
+        cmd_args = {"x": args.x1, "y": args.y1, "x2": args.x2, "y2": args.y2, "ms": args.ms}
+    elif action in ("back", "home", "recents", "notifications", "enter"):
+        op, cmd_args = "key", {"key": action}
+    elif action == "open":
+        cmd_args = {"app": " ".join(args.app)}
+    elif action == "apps":
+        cmd_args = {"query": " ".join(args.words)} if args.words else {}
+    elif action == "wait":
+        cmd_args = {"seconds": args.seconds}
+        timeout = args.seconds + 10
+    result = call("POST", "/api/phone/command", _asker(args, {"op": op, "args": cmd_args, "timeout": timeout}),
+                  timeout=timeout + 15)
+    if not result["ok"]:
+        print(result["text"], file=sys.stderr)
+        return 1
+    if op == "shot":
+        print(f"Screenshot saved: {result['path']}\nOpen that file to look at it. It shows everything on the screen "
+              "(notifications too); the owner sees it in the chat.")
+        return 0
+    print(result["text"])
+    return 0
+
+
 def _browsers(args: argparse.Namespace) -> int:
     """People's own browsers: list, add, use (this chat), start, stop."""
     action = args.browser_action
@@ -907,6 +1005,42 @@ def main(argv: list[str] | None = None) -> int:
     loc.add_argument("--reason", required=True, help="why you need it, one line (shown to the owner)")
     loc.add_argument("--timeout", type=int, default=600, help="seconds to wait (30 to 3600, default 600)")
     loc.add_argument("--chat-id", dest="from_chat", help="your chat's id (default: your agent session's chat)")
+
+    ph = sub.add_parser("phone", help="use the owner's Android phone (after they allow it): read and act on its screen")
+    phsub = ph.add_subparsers(dest="phone_action", required=True)
+    def phone_cmd(name: str, help_: str) -> argparse.ArgumentParser:
+        sp = phsub.add_parser(name, help=help_)
+        sp.add_argument("--chat-id", dest="from_chat", help="your chat's id (default: your agent session's chat)")
+        return sp
+    st = phone_cmd("start", "ask the owner to let this chat use their phone (Allow on the phone)")
+    st.add_argument("--reason", required=True, help="why you need the phone, one line (shown to the owner)")
+    st.add_argument("--timeout", type=int, default=600, help="seconds to wait (30 to 3600, default 600)")
+    phone_cmd("status", "the phones with phone control on, and which chat uses each")
+    phone_cmd("stop", "end this chat's phone control")
+    sc = phone_cmd("screen", "the screen as numbered text (the elements you can act on)")
+    sc.add_argument("--changes", action="store_true", help="only what changed since your last read")
+    sc.add_argument("--bounds", action="store_true", help="add each element's centre as @x,y")
+    phone_cmd("shot", "a screenshot (only when the text is not enough); prints the file to open")
+    for name, help_ in (("tap", "tap an element by its number, or a point X Y"), ("long", "long-press an element or X Y")):
+        phone_cmd(name, help_).add_argument("target", type=int, nargs="+", help="N (from screen) or X Y")
+    ty = phone_cmd("type", "type text into a field (replaces what is there)")
+    ty.add_argument("text")
+    ty.add_argument("--into", type=int, help="the field's number (default: the focused field)")
+    ty.add_argument("--append", action="store_true", help="add to the field's text instead of replacing it")
+    ty.add_argument("--enter", action="store_true", help="press the keyboard's action key after (send, search, go)")
+    sr = phone_cmd("scroll", "scroll the screen or one list")
+    sr.add_argument("direction", choices=["up", "down", "left", "right"])
+    sr.add_argument("--in", dest="into", type=int, help="the list's number (default: the biggest scrollable one)")
+    sw = phone_cmd("swipe", "swipe from X1 Y1 to X2 Y2")
+    for name in ("x1", "y1", "x2", "y2"):
+        sw.add_argument(name, type=int)
+    sw.add_argument("--ms", type=int, default=300, help="how long the swipe takes (default 300)")
+    for name, help_ in (("back", "the Back button"), ("home", "the Home screen"), ("recents", "the recent apps"),
+                        ("notifications", "pull down the notifications"), ("enter", "the keyboard's action key")):
+        phone_cmd(name, help_)
+    phone_cmd("open", "open an app by its name or package").add_argument("app", nargs="+")
+    phone_cmd("apps", "list the phone's apps (optionally only those matching WORDS)").add_argument("words", nargs="*")
+    phone_cmd("wait", "wait until the screen changes (or SECONDS pass)").add_argument("seconds", type=float, nargs="?", default=5)
 
     sec = sub.add_parser("security", help="the owner's phones, browsers and passkeys (from this machine)")
     secsub = sec.add_subparsers(dest="security_action", required=True)
@@ -1079,6 +1213,8 @@ def main(argv: list[str] | None = None) -> int:
             return _ask(args)
         if args.cmd == "location":
             return _location(args)
+        if args.cmd == "phone":
+            return _phone(args)
         if args.cmd == "sudo":
             return _sudo(args)
         if args.cmd == "browser":

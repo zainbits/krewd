@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Krewd phone control (phone/PhoneControlService.kt): reads windows and screenshots, performs gestures. Events only
+     tell it when the screen changes (for `krewd phone wait` and settling after an action). Not an accessibility tool,
+     so views an app marks as sensitive stay hidden from it. -->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/phone_control_description"
+    android:summary="@string/phone_control_summary"
+    android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged|typeWindowsChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagRetrieveInteractiveWindows|flagReportViewIds|flagIncludeNotImportantViews"
+    android:canRetrieveWindowContent="true"
+    android:canPerformGestures="true"
+    android:canTakeScreenshot="true"
+    android:notificationTimeout="150"
+    android:isAccessibilityTool="false" />

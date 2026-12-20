@@ -691,9 +691,14 @@ data class AgentAsk(
     /** "text" (a typed answer) or "location" (`krewd location`: this phone's current position, shared with Share). */
     val kind: String = "text",
     val location: SharedLocation? = null,
+    /** A phone question (`krewd phone start`): the phones whose Krewd phone control is on now. */
+    val phones: List<PhoneChoice> = emptyList(),
+    /** A phone question that was answered: the phone the owner allowed. */
+    val phone: String? = null,
 ) {
     val pending: Boolean get() = status == "pending"
     val wantsLocation: Boolean get() = kind == "location"
+    val wantsPhone: Boolean get() = kind == "phone"
 
     companion object {
         fun from(o: JSONObject) = AgentAsk(
@@ -706,7 +711,16 @@ data class AgentAsk(
             answer = o.optStringOrNull("answer"),
             kind = o.optStringOrNull("kind") ?: "text",
             location = o.optJSONObject("location")?.let(SharedLocation::from),
+            phones = o.optJSONArray("phones").objects().map(PhoneChoice::from),
+            phone = o.optStringOrNull("phone"),
         )
+    }
+}
+
+/** A phone an agent could use (its Krewd phone control is on): [busy] is the chat using it now, if any. */
+data class PhoneChoice(val id: String, val name: String, val busy: String?) {
+    companion object {
+        fun from(o: JSONObject) = PhoneChoice(o.optString("id"), o.optString("name"), o.optStringOrNull("busy"))
     }
 }
 

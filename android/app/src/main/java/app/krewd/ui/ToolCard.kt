@@ -45,6 +45,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -60,6 +61,7 @@ import app.krewd.data.TextItem
 import app.krewd.data.ToolItem
 import app.krewd.data.WorkItem
 import org.json.JSONArray
+import app.krewd.LocalKrewdColors
 import org.json.JSONObject
 
 /*
@@ -82,8 +84,24 @@ private object Term {
 }
 
 internal enum class ToolKind(val label: String) {
-    Shell("Shell"), Read("Read"), Edit("Edit"), Search("Search"), Web("Web"), Think("Think"), Other("Tool"), Work("Work"), Files("Files")
+    Shell("Shell"), Read("Read"), Edit("Edit"), Search("Search"), Web("Web"), Think("Think"), Other("Tool"), Work("Work"), Files("Files"),
+    /** Phone control (`krewd phone`, see PhoneSteps.kt): the screen read as text, a screenshot, anything else. */
+    PhoneRead("Screen read"), PhoneShot("Screenshot"), Phone("Phone"),
 }
+
+internal val ToolKind.isPhone: Boolean get() = this == ToolKind.PhoneRead || this == ToolKind.PhoneShot || this == ToolKind.Phone
+
+private fun PhoneStepKind.toolKind(): ToolKind = when (this) {
+    PhoneStepKind.Read -> ToolKind.PhoneRead
+    PhoneStepKind.Shot -> ToolKind.PhoneShot
+    PhoneStepKind.Act -> ToolKind.Phone
+}
+
+/** A `krewd phone` step's kind, checked by a plain search first (a closed row counts hundreds of calls). */
+private fun phoneKindOf(item: ToolItem): ToolKind? =
+    if (item.input?.contains("krewd phone") == true || item.title.contains("krewd phone")) {
+        phoneKind(item.input?.let { runCatching { JSONObject(it).optString("command") }.getOrNull() }?.takeIf { it.isNotBlank() } ?: item.title)?.toolKind()
+    } else null
 
 /** What a tool call shows: a shell command with its console output, or a few labelled fields. */
 internal class ToolView(
@@ -95,7 +113,7 @@ internal class ToolView(
 )
 
 /** The kind of a call without reading its input as JSON (a closed row counts hundreds of them). */
-internal fun quickKind(item: ToolItem): ToolKind = when (item.kind) {
+internal fun quickKind(item: ToolItem): ToolKind = phoneKindOf(item) ?: when (item.kind) {
     "execute" -> ToolKind.Shell
     "read" -> ToolKind.Read
     "edit", "delete", "move" -> ToolKind.Edit
@@ -131,7 +149,8 @@ internal fun toolView(item: ToolItem): ToolView {
         ?.filter { it.second.isNotBlank() }?.toList()
         ?: if (shell || item.input == null) emptyList() else listOf("input" to item.input)
     return ToolView(
-        kind = if (shell) ToolKind.Shell else quickKind(item).let { if (it == ToolKind.Shell) ToolKind.Other else it },
+        kind = (if (shell) phoneKind(command ?: item.title)?.toolKind() else null)
+            ?: if (shell) ToolKind.Shell else quickKind(item).let { if (it == ToolKind.Shell || it == ToolKind.Phone || it == ToolKind.PhoneRead || it == ToolKind.PhoneShot) ToolKind.Other else it },
         command = if (shell) command ?: item.title else null,
         description = json?.display("description")?.takeIf { it.isNotBlank() },
         fields = fields,
@@ -140,9 +159,11 @@ internal fun toolView(item: ToolItem): ToolView {
 }
 
 /** A run's steps in words: "3 reads, 1 search, 2 commands". */
-internal fun workSummary(tools: List<ToolItem>): String {
+internal fun workSummary(tools: List<ToolItem>): String = workSummaryOf(tools.map(::quickKind))
+
+internal fun workSummaryOf(kinds: List<ToolKind>): String {
     val counts = IntArray(ToolKind.entries.size)
-    for (tool in tools) counts[quickKind(tool).ordinal]++
+    for (kind in kinds) counts[kind.ordinal]++
     fun part(kind: ToolKind, one: String, many: String) = counts[kind.ordinal].let { n -> if (n == 0) null else "$n ${if (n == 1) one else many}" }
     return listOfNotNull(
         part(ToolKind.Read, "read", "reads"),
@@ -152,7 +173,27 @@ internal fun workSummary(tools: List<ToolItem>): String {
         part(ToolKind.Edit, "edit", "edits"),
         part(ToolKind.Think, "note", "notes"),
         part(ToolKind.Other, "tool", "tools"),
+        part(ToolKind.PhoneRead, "screen read", "screen reads"),
+        part(ToolKind.PhoneShot, "screenshot", "screenshots"),
+        part(ToolKind.Phone, "phone action", "phone actions"),
     ).joinToString(", ")
+}
+
+private val SHOTS = Regex("\\b\\d+ screenshots?\\b")
+
+/** A run's summary with its screenshot count in the lavender kept for screenshots. */
+@Composable
+private fun summaryText(text: String): AnnotatedString {
+    val saw = LocalKrewdColors.current.saw
+    return buildAnnotatedString {
+        var at = 0
+        for (m in SHOTS.findAll(text)) {
+            append(text.substring(at, m.range.first))
+            withStyle(SpanStyle(color = saw)) { append(m.value) }
+            at = m.range.last + 1
+        }
+        append(text.substring(at))
+    }
 }
 
 /** "0.8 s" is not worth a word; "3.1 s", "42 s", "2 min 5 s" are. */
@@ -177,7 +218,8 @@ internal fun errorLine(output: String?): String? {
 
 /** One line for a step: what the agent said it is doing (Claude Code describes its commands), else the command or title. */
 private fun stepLine(item: ToolItem, view: ToolView): Pair<String, Boolean> =
-    view.description?.let { it to false }
+    view.command?.takeIf { view.kind.isPhone }?.let { phoneLine(it, item.output, !item.failed) to false }
+        ?: view.description?.let { it to false }
         ?: view.command?.let { it.trim().lineSequence().first() to true }
         ?: (item.title.lineSequence().firstOrNull().orEmpty() to false)
 
@@ -237,7 +279,7 @@ internal fun WorkCard(item: WorkItem, busy: Boolean, live: Boolean, images: @Com
                         )
                     } else {
                         Text(
-                            if (thinking) "Thinking…" else workSummary(tools).replaceFirstChar { it.uppercase() },
+                            if (thinking) AnnotatedString("Thinking…") else summaryText(workSummary(tools).replaceFirstChar { it.uppercase() }),
                             style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
                             color = if (thinking) scheme.onSurfaceVariant else Color.Unspecified,
                             maxLines = 1,
@@ -248,7 +290,7 @@ internal fun WorkCard(item: WorkItem, busy: Boolean, live: Boolean, images: @Com
                     val took = remember(tools) { durationText(tools.sumOf { it.ms ?: 0L }) }
                     val second = buildAnnotatedString {
                         fun dot() { if (length > 0) append(" · ") }
-                        if (!solo && (running != null || thinking)) append(workSummary(tools))
+                        if (!solo && (running != null || thinking)) append(summaryText(workSummary(tools)))
                         if (!solo && failed > 0) { dot(); withStyle(SpanStyle(color = scheme.error)) { append("$failed failed") } }
                         if (solo && failed > 0) { dot(); withStyle(SpanStyle(color = scheme.error)) { append(lead.exit?.takeIf { it != 0 }?.let { "exit $it" } ?: "failed") } }
                         if (running == null && took != null) { dot(); append(took) }
@@ -347,7 +389,7 @@ private fun StepRow(item: ToolItem, busy: Boolean, images: @Composable (ToolItem
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { hold(); open = !open }) {
         Row(Modifier.padding(vertical = 8.dp, horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
             Box(Modifier.breathingAlpha(going)) {
-                ToolGlyph(view.kind, if (item.failed) scheme.error else if (going) scheme.primary else scheme.onSurfaceVariant, 15.dp)
+                ToolGlyph(view.kind, if (item.failed) scheme.error else if (going) scheme.primary else if (view.kind == ToolKind.PhoneShot) LocalKrewdColors.current.saw else scheme.onSurfaceVariant, 15.dp)
             }
             Text(
                 line,
@@ -358,7 +400,8 @@ private fun StepRow(item: ToolItem, busy: Boolean, images: @Composable (ToolItem
                 color = if (going) scheme.onSurfaceVariant else Color.Unspecified,
                 modifier = Modifier.weight(1f).shimmer(going),
             )
-            if (item.images.isNotEmpty() && !open) Text("picture", style = MaterialTheme.typography.labelSmall, color = scheme.onSurfaceVariant)
+            if (item.images.isNotEmpty() && !open) Text("picture", style = MaterialTheme.typography.labelSmall,
+                color = if (view.kind == ToolKind.PhoneShot) LocalKrewdColors.current.saw else scheme.onSurfaceVariant)
             when {
                 going -> LiveTimer(item.started)
                 item.failed -> Text(
@@ -523,35 +566,48 @@ private fun FieldList(fields: List<Pair<String, String>>) {
 private fun Strip(tools: List<ToolItem>, busy: Boolean, modifier: Modifier = Modifier) {
     val scheme = MaterialTheme.colorScheme
     val quiet = scheme.outline.copy(alpha = 0.55f)
+    val readLine = scheme.outline.copy(alpha = 0.8f)
     val edit = diffColors().addSign.copy(alpha = 0.85f)
+    val saw = LocalKrewdColors.current.saw
     val going = busy && tools.any { !it.done }
     val pulse: State<Float>? = if (going) {
         rememberInfiniteTransition(label = "strip").animateFloat(1f, 0.35f, infiniteRepeatable(tween(600), RepeatMode.Reverse), label = "tick")
     } else null
+    val kinds = remember(tools) { tools.map(::quickKind) }
     Canvas(modifier.fillMaxWidth().height(8.dp)) {
         val tick = 5.dp.toPx()
         val step = tick + 2.dp.toPx()
         val slots = maxOf(1, minOf(tools.size, ((size.width + 2.dp.toPx()) / step).toInt()))
         val radius = CornerRadius(2.dp.toPx())
+        val ring = 1.2.dp.toPx()
         for (slot in 0 until slots) {
-            // 0 quiet, 1 edit, 2 running, 3 failed
+            // The strongest call in the slot wins: 5 failed, 4 running, 3 screenshot, 2 edit, 1 screen read, 0 quiet.
             var level = 0
             for (i in slot * tools.size / slots until (slot + 1) * tools.size / slots) {
                 val tool = tools[i]
                 level = maxOf(level, when {
-                    tool.failed -> 3
-                    busy && !tool.done -> 2
-                    tool.kind == "edit" || tool.kind == "delete" || tool.kind == "move" -> 1
+                    tool.failed -> 5
+                    busy && !tool.done -> 4
+                    kinds[i] == ToolKind.PhoneShot -> 3
+                    tool.kind == "edit" || tool.kind == "delete" || tool.kind == "move" -> 2
+                    kinds[i] == ToolKind.PhoneRead -> 1
                     else -> 0
                 })
             }
-            val color = when (level) {
-                3 -> scheme.error
-                2 -> scheme.primary.copy(alpha = pulse?.value ?: 1f)
-                1 -> edit
-                else -> quiet
+            val at = Offset(slot * step, 0f)
+            when (level) {
+                1 -> drawRoundRect(readLine, Offset(at.x + ring / 2, ring / 2), Size(tick - ring, size.height - ring), radius, style = Stroke(ring))
+                else -> drawRoundRect(
+                    when (level) {
+                        5 -> scheme.error
+                        4 -> scheme.primary.copy(alpha = pulse?.value ?: 1f)
+                        3 -> saw
+                        2 -> edit
+                        else -> quiet
+                    },
+                    at, Size(tick, size.height), radius,
+                )
             }
-            drawRoundRect(color, Offset(slot * step, 0f), Size(tick, size.height), radius)
         }
     }
 }
@@ -611,6 +667,24 @@ private fun DrawScope.glyph(kind: ToolKind, color: Color) {
             drawRoundRect(color, Offset(2.5f, 3f), Size(11f, 10f), CornerRadius(2f), style = Stroke(1.4f))
             path { moveTo(5f, 6.5f); lineTo(7f, 8f); lineTo(5f, 9.5f) }
             line(8.5f, 10f, 11f, 10f)
+        }
+        ToolKind.PhoneRead -> {
+            drawRoundRect(color, Offset(3f, 1.8f), Size(10f, 12.4f), CornerRadius(2.2f), style = Stroke(1.4f))
+            line(5.5f, 5.5f, 10.5f, 5.5f)
+            line(5.5f, 8f, 10.5f, 8f)
+            line(5.5f, 10.5f, 8.5f, 10.5f)
+        }
+        ToolKind.PhoneShot -> {
+            drawRoundRect(color, Offset(1.8f, 3.6f), Size(12.4f, 9.4f), CornerRadius(2.4f), style = stroke)
+            drawCircle(color, 2.4f, Offset(8f, 8.3f))
+            path { moveTo(5.6f, 3.6f); lineTo(6.5f, 2.2f); lineTo(9.5f, 2.2f); lineTo(10.4f, 3.6f) }
+        }
+        ToolKind.Phone -> {
+            drawCircle(color.copy(alpha = color.alpha * 0.55f), 3.6f, Offset(7f, 6f), style = Stroke(1.3f))
+            drawCircle(color, 1.4f, Offset(7f, 6f))
+            line(7f, 7.5f, 7f, 13.5f)
+            line(7f, 13.5f, 9f, 12f)
+            line(7f, 13.5f, 5.4f, 11.9f)
         }
         ToolKind.Files -> {
             path { moveTo(5f, 2.5f); lineTo(10f, 2.5f); lineTo(13f, 5.5f); lineTo(13f, 13.5f); lineTo(5f, 13.5f); close() }

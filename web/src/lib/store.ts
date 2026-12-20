@@ -984,7 +984,7 @@ export class Store {
   }
 
   /** Answers an agent's question; the answer goes back to the agent and stays in the chat. Null when it worked. */
-  async answerAsk(ask: Ask, answer: string | { location: SharedLocation }): Promise<string | null> {
+  async answerAsk(ask: Ask, answer: string | { location: SharedLocation } | { phone: string }): Promise<string | null> {
     try {
       const body = typeof answer === 'string' ? { text: answer } : answer
       await this.api.call<Ask>('POST', `/api/asks/${ask.id}/answer`, { body, retry: false })

@@ -4,6 +4,7 @@ local token, from this machine); see security.py."""
 from __future__ import annotations
 
 import asyncio
+import base64
 import mimetypes
 import os
 import time
@@ -38,6 +39,8 @@ from .locations import LOCATION_SCRIPT, Invalid as LocationInvalid, Locations
 from .profiles import ProfileError
 from .routines import Invalid
 from .voice import ENROLL_MAX_BYTES, LIVE_MAX_BYTES, VoiceError
+from .phone import DEFAULT_TIMEOUT as PHONE_TIMEOUT, KEYS as PHONE_KEYS, MAX_TIMEOUT as PHONE_MAX_TIMEOUT, OPS as PHONE_OPS, \
+    Link as PhoneLink, PhoneError, Phones
 
 LONG_POLL_MAX_SECONDS = 30
 # The live connection (/api/live): the first message must come within LIVE_HELLO_SECONDS; a client pings at least
@@ -47,6 +50,8 @@ LIVE_HELLO_SECONDS = 10
 LIVE_IDLE_SECONDS = 600
 LIVE_SEND_SECONDS = 20
 LIVE_WAIT_SECONDS = 300
+# A phone's link (/api/phone/link) pings every 60 s (20 s while it is in use): one silent this long is gone.
+PHONE_LINK_IDLE_SECONDS = 150
 # The clients' connection logs (temporary, for debugging reconnects): one line per entry, the file kept small.
 CLIENT_LOG_MAX_BYTES = 2_000_000
 CLIENT_LOG_MAX_ENTRIES = 500
@@ -442,7 +447,7 @@ class SudoOutput(BaseModel):
 
 class AskNew(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
-    kind: Literal["text", "location"] = "text"
+    kind: Literal["text", "location", "phone"] = "text"
     placeholder: str = Field(default="", max_length=200)
     multiline: bool = False
     timeout: int = Field(default=ASK_SECONDS, ge=30, le=ASK_MAX_SECONDS)
@@ -464,6 +469,56 @@ class SharedLocation(BaseModel):
 class AskAnswer(BaseModel):
     text: str | None = Field(default=None, min_length=1, max_length=20_000)
     location: SharedLocation | None = None
+    phone: uuid.UUID | None = None  # a phone question: the phone the owner allows (one of the ask's `phones`)
+
+
+class PhoneCommand(BaseModel):
+    """One `krewd phone` command for the chat's granted phone (see phone.py)."""
+    op: Literal[PHONE_OPS]  # type: ignore[valid-type]
+    args: dict[str, Any] = Field(default_factory=dict)
+    timeout: float = Field(default=PHONE_TIMEOUT, ge=1, le=PHONE_MAX_TIMEOUT)
+    session_id: uuid.UUID | None = None
+    agent_session: str | None = Field(default=None, max_length=200)
+
+    @model_validator(mode="after")
+    def check_args(self) -> "PhoneCommand":
+        a = self.args
+        if len(json.dumps(a)) > 20_000:
+            raise ValueError("arguments too long")
+        def num(name: str, lo: float, hi: float, required: bool = False) -> None:
+            v = a.get(name)
+            if v is None:
+                if required:
+                    raise ValueError(f"{self.op} needs {name}")
+                return
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not lo <= v <= hi:
+                raise ValueError(f"{name} must be a number from {lo:g} to {hi:g}")
+        num("ref", 1, 100_000)
+        num("x", 0, 100_000)
+        num("y", 0, 100_000)
+        num("x2", 0, 100_000)
+        num("y2", 0, 100_000)
+        num("ms", 1, 10_000)
+        num("seconds", 0, 60)
+        if self.op in ("tap", "long") and a.get("ref") is None and (a.get("x") is None or a.get("y") is None):
+            raise ValueError(f"{self.op} needs an element number or x and y")
+        if self.op == "type" and not isinstance(a.get("text"), str):
+            raise ValueError("type needs text")
+        if self.op == "scroll" and a.get("direction") not in ("up", "down", "left", "right"):
+            raise ValueError("scroll needs a direction: up, down, left or right")
+        if self.op == "swipe":
+            for name in ("x", "y", "x2", "y2"):
+                num(name, 0, 100_000, required=True)
+        if self.op == "key" and a.get("key") not in PHONE_KEYS:
+            raise ValueError(f"key must be one of {', '.join(PHONE_KEYS)}")
+        if self.op == "open" and not (isinstance(a.get("app"), str) and a["app"].strip()):
+            raise ValueError("open needs an app name or package")
+        return self
+
+
+class PhoneRelease(BaseModel):
+    session_id: uuid.UUID | None = None
+    agent_session: str | None = Field(default=None, max_length=200)
 
 
 class PromptText(BaseModel):
@@ -478,12 +533,13 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
         for name in fleet.names():
             watch_browser(name)
         idle_task = asyncio.create_task(stop_idle_loop())
+        phone_task = asyncio.create_task(phone_expiry_loop())
         try:
             yield
         finally:
-            for task in [*watchers.values(), idle_task]:
+            for task in [*watchers.values(), idle_task, phone_task]:
                 task.cancel()
-            for task in [*watchers.values(), idle_task]:
+            for task in [*watchers.values(), idle_task, phone_task]:
                 with suppress(asyncio.CancelledError):
                     await task
             await fleet.close()
@@ -535,6 +591,23 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
     security = Security(hub.settings, hub.pool, token, tls.pin(cert) if hub.settings.tls != "off" and cert.is_file() else None)
     secrets_ = Secrets()
     asks_ = Asks()
+
+    async def phones_changed() -> None:
+        """A phone's link came or went, or a grant changed: open phone questions list the phones again."""
+        for ask in asks_.pending():
+            if ask.kind == "phone":
+                await emit_ask(ask)
+        seq = await hub.emit(None, "phone", phones_.state())
+        # Only the newest phone state matters to a client: older ones are dead weight.
+        await hub.pool.execute("delete from events where session_id is null and kind = 'phone' and seq < $1", seq)
+
+    def save_phone_image(session_id: uuid.UUID, raw: bytes) -> str:
+        names = hub.tool_images.save(session_id, [(base64.b64encode(raw).decode(), "image/jpeg")])
+        if not names:
+            raise PhoneError("the phone's picture could not be saved", 500)
+        return names[0]
+
+    phones_ = Phones(save_phone_image, phones_changed)
     # A chat waiting for the owner's answer does not fold its browser view (hub._fold_views).
     hub.owner_waits = lambda session_id: (any(r.session_id == session_id for r in secrets_.pending())
                                           or any(a.session_id == session_id for a in asks_.pending()))
@@ -594,6 +667,10 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
     @app.exception_handler(AlertInvalid)
     async def alert_invalid(_: Request, exc: AlertInvalid) -> JSONResponse:
         return JSONResponse({"detail": str(exc)}, status_code=422)
+
+    @app.exception_handler(PhoneError)
+    async def phone_error(_, exc: PhoneError):
+        return JSONResponse(status_code=exc.status, content={"detail": str(exc)})
 
     @app.exception_handler(Conflict)
     async def conflict(_, exc: Conflict):
@@ -978,6 +1055,8 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
     # questions to the owner (`krewd ask`): the answer is normal text, back to the agent and kept in the chat
 
     async def emit_ask(ask: Ask) -> None:
+        if ask.kind == "phone" and ask.status == "pending":
+            ask.phones = phones_.available()
         await hub.emit(ask.session_id, "ask", ask.json())
 
     @app.post("/api/asks", dependencies=auth, status_code=201)
@@ -986,7 +1065,7 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
         ask = asks_.add(Ask(id=uuid.uuid4(), session_id=session_id, question=body.question.strip(), kind=body.kind,
                             placeholder=body.placeholder.strip(), multiline=body.multiline, seconds=body.timeout))
         await emit_ask(ask)
-        title = "{title} asks for your location" if ask.kind == "location" else "{title} asks you"
+        title = {"location": "{title} asks for your location", "phone": "{title} wants to use your phone"}.get(ask.kind, "{title} asks you")
         await hub._alert_chat(session_id, "ask", "action", title, ask.question, ref_id=str(ask.id))
         return ask.json()
 
@@ -1022,6 +1101,21 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
                 raise HTTPException(422, "this question is answered with a location")
             ask.location = body.location.model_dump(exclude_none=True)
             ask.answer = location_text(ask.location)
+        elif ask.kind == "phone":
+            if body.phone is None:
+                raise HTTPException(422, "this question is answered with the phone to use")
+            title = (await hub.get_session(ask.session_id)).get("title") or ""
+            # Allow on the answering phone itself works while its service is off: the phone turns it on now.
+            waking = body.phone == principal.device_id
+            device_name = None
+            if waking and security.paired:
+                device = next((d for d in await security.devices(None) if d["id"] == str(body.phone)), None)
+                device_name = (device or {}).get("name")
+            grant = await phones_.grant(ask.session_id, body.phone, ask.question, title, waking=waking, name=device_name)
+            name = grant.phone_name
+            ask.phone = str(body.phone)
+            ask.answer = (f"Allowed: you may use the owner's phone ({name}) with `krewd phone` until you run "
+                          f"`krewd phone stop`, the owner taps Stop, or 15 minutes pass without a command.")
         elif body.text is None or not body.text.strip():
             raise HTTPException(422, "expected {text}")
         else:
@@ -1041,6 +1135,135 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
             ask.done.set()
             await emit_ask(ask)
         return ask.json()
+
+    # phone control (`krewd phone`, phone.py): the agent uses the owner's phone through its accessibility service
+
+    def this_machine(request: Request, principal: Principal) -> None:
+        if principal.kind not in ("local", "setup") or krewd_tls(request):
+            raise HTTPException(403, "only the krewd command on this machine drives a phone")
+
+    @app.get("/api/phone", dependencies=auth)
+    async def phone_state() -> dict[str, Any]:
+        return phones_.state()
+
+    @app.post("/api/phone/command")
+    async def phone_command(body: PhoneCommand, request: Request, principal: Principal = Depends(require_token)) -> dict[str, Any]:
+        """One command on the chat's granted phone, answered when the phone has done it (or failed)."""
+        this_machine(request, principal)
+        session_id = await asking_chat(body.session_id, body.agent_session)
+        result = await phones_.command(session_id, body.op, body.args, body.timeout)
+        if result.get("image"):
+            result["path"] = str(hub.tool_images.root / result["image"])
+        return result
+
+    @app.post("/api/phone/release")
+    async def phone_release(body: PhoneRelease, request: Request, principal: Principal = Depends(require_token)) -> dict[str, Any]:
+        """Ends a chat's phone control: the agent (`krewd phone stop`) or the owner from the app."""
+        if principal.kind == "device":
+            if body.session_id is None:
+                raise HTTPException(422, "name the chat")
+            session_id = body.session_id
+            why = "stopped by the owner"
+        else:
+            this_machine(request, principal)
+            session_id = await asking_chat(body.session_id, body.agent_session)
+            why = "the agent is done"
+        grant = await phones_.release(session_id, why)
+        return {"released": grant is not None, **phones_.state()}
+
+    async def phone_expiry_loop() -> None:
+        """Ends grants unused for 15 minutes, and those of chats that were deleted."""
+        while True:
+            await asyncio.sleep(30)
+            try:
+                await phones_.expire()
+                for grant in list(phones_.grants.values()):
+                    try:
+                        await hub.get_session(grant.session_id)
+                    except NotFound:
+                        await phones_.release(grant.session_id, "the chat was deleted")
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                log.exception("phone grant check failed")
+
+    @app.websocket("/api/phone/link")
+    async def phone_link(ws: WebSocket) -> None:
+        """A phone's link while its Krewd phone control service is on (see phone.py and docs/api.md, Phone control).
+
+        First message `{"type": "hello", "token": <phone session>, "name": <model>}`; only a paired phone's session.
+        The server sends `ready`, `grant`, `release` and `cmd` messages; the phone sends `result` (a command's
+        answer), `stop` (the owner tapped Stop on the pill) and `ping` (answered with `pong`, the token checked again).
+        """
+        await ws.accept()
+        host = ws.client.host if ws.client else None
+        tls_ = bool(ws.scope.get("krewd_tls"))
+        send_lock = asyncio.Lock()
+        link: PhoneLink | None = None
+
+        async def send(message: dict[str, Any]) -> None:
+            async with send_lock:
+                await asyncio.wait_for(ws.send_json(message), LIVE_SEND_SECONDS)
+
+        try:
+            hello = await asyncio.wait_for(ws.receive_json(), LIVE_HELLO_SECONDS)
+            if not isinstance(hello, dict) or hello.get("type") != "hello":
+                await ws.close(4400)
+                return
+            token = str(hello.get("token") or "")
+            try:
+                principal = security.authenticate(token, host, tls_)
+            except SecurityError as exc:
+                with suppress(Exception):
+                    await send({"type": "error", "status": exc.status, "detail": str(exc)})
+                    await ws.close(4401)
+                return
+            if principal.kind != "device" or principal.device_id is None:
+                with suppress(Exception):
+                    await send({"type": "error", "status": 403, "detail": "only a paired phone links for phone control"})
+                    await ws.close(4403)
+                return
+            devices = {d["id"]: d for d in await security.devices(None)} if security.paired else {}
+            device = devices.get(str(principal.device_id)) or {}
+            if device.get("kind") not in (None, "phone"):
+                await ws.close(4403)
+                return
+            name = str(device.get("name") or hello.get("name") or "Phone")[:80]
+            link = PhoneLink(principal.device_id, name, send)
+            held = phones_.holder(principal.device_id)
+            await send({"type": "ready", "version": __version__, "name": name,
+                        "grant": {**held.json(name), "title": held.title} if held else None})
+            await phones_.connect(link)
+            while True:
+                message = await asyncio.wait_for(ws.receive_json(), PHONE_LINK_IDLE_SECONDS)
+                if not isinstance(message, dict):
+                    continue
+                kind = message.get("type")
+                if kind == "result":
+                    phones_.answer(principal.device_id, message)
+                elif kind == "stop":
+                    grant = await phones_.stopped_on_phone(principal.device_id)
+                    if grant is not None:
+                        await hub.emit(grant.session_id, "phone_stop", {"by": "owner", "phone": name})
+                elif kind == "ping":
+                    try:
+                        security.authenticate(token, host, tls_)
+                    except SecurityError as exc:
+                        with suppress(Exception):
+                            await send({"type": "error", "status": exc.status, "detail": str(exc)})
+                            await ws.close(4401)
+                        return
+                    await send({"type": "pong", "id": message.get("id")})
+        except (WebSocketDisconnect, TimeoutError, ConnectionError):
+            pass
+        except ValueError:  # not JSON
+            with suppress(Exception):
+                await ws.close(4400)
+        finally:
+            if link is not None:
+                await phones_.disconnect(link)
+            with suppress(Exception):
+                await ws.close()
 
     @app.get("/api/profiles", dependencies=auth)
     async def profiles() -> dict[str, Any]:

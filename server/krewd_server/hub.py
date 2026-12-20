@@ -30,7 +30,7 @@ from .browser import blank_url
 from . import routines as rtn
 from .alerts import Alerts, run_level
 from .acp import AcpError, AcpProcess, MethodNotFound
-from .tool_images import ToolImages, is_empty, split as split_images
+from .tool_images import ToolImages, is_empty, named_in, split as split_images
 from . import refs
 from .attachments import Attachments, UnknownUpload, prompt_blocks
 from . import storage as store
@@ -2722,6 +2722,9 @@ class Hub(RemindersMixin):
                 tool["diffs"] = await asyncio.to_thread(file_diffs.locate, tool["diffs"], "new")
         # Images come back as base64 (content blocks, or raw output): saved as files, never shown as text.
         names = self.tool_images.save(rt.id, images or raw_images)
+        if "krewd phone" in str(tool.get("input") or "") and isinstance(tool.get("output"), str):
+            # A phone screenshot: the command printed where it saved it; the step shows that picture.
+            names += [n for n in named_in(tool["output"], rt.id) if self.tool_images.path(n) is not None]
         if names:
             tool["images"] = list(dict.fromkeys(tool.get("images", []) + names))
         if tool != before:
