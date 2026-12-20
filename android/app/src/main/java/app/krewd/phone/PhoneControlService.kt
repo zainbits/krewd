@@ -277,7 +277,7 @@ class PhoneControlService : AccessibilityService() {
             withContext(Dispatchers.Main) { show(doing, true) }
             try {
                 when (op) {
-                    "screen" -> ok(ScreenText.read(this, args.optBoolean("bounds")).also { refs = it.refs; names = it.names }.text)
+                    "screen" -> ok(readScreen(args.optBoolean("bounds")).also { refs = it.refs; names = it.names }.text)
                     "shot" -> screenshot()
                     "tap" -> tap(args, long = false)
                     "long" -> tap(args, long = true)
@@ -322,13 +322,17 @@ class PhoneControlService : AccessibilityService() {
             val action = if (long) AccessibilityNodeInfo.ACTION_LONG_CLICK else AccessibilityNodeInfo.ACTION_CLICK
             var target: AccessibilityNodeInfo? = node
             var depth = 0
-            while (target != null && depth < 6 && !(if (long) target.isLongClickable else target.isClickable)) {
+            fun takes(n: AccessibilityNodeInfo) = if (long) n.isLongClickable || n.offers(action) else n.isClickable || n.offers(action)
+            while (target != null && depth < 6 && !takes(target)) {
                 target = target.parent
                 depth++
             }
-            val done = target?.performAction(action) == true
+            // A web page (Chrome, an app's WebView) reports a link's click as done and then ignores it: tap it instead.
+            val done = !inWebPage(node) && target?.performAction(action) == true
             if (!done) {
                 val r = Rect().also(node::getBoundsInScreen)
+                val metrics = resources.displayMetrics
+                if (!r.intersect(0, 0, metrics.widthPixels, metrics.heightPixels)) throw Problem("element $n is off the screen: scroll to it first")
                 gesture(r.exactCenterX(), r.exactCenterY(), r.exactCenterX(), r.exactCenterY(), if (long) 700 else 60)
             }
             settle()
@@ -391,20 +395,76 @@ class PhoneControlService : AccessibilityService() {
             "left" -> AccessibilityAction.ACTION_SCROLL_LEFT
             else -> AccessibilityAction.ACTION_SCROLL_RIGHT
         }
+        val before = layout(target)
         var done = target.performAction(action.id)
         if (!done && direction in setOf("up", "down")) {
             done = target.performAction(if (direction == "down") AccessibilityNodeInfo.ACTION_SCROLL_FORWARD else AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
         }
-        if (!done) {
+        if (done) settle()
+        // Some apps (YouTube's feed) answer the scroll action and do not move: then a finger's swipe does it.
+        if (!done || layout(target) == before) {
             val r = Rect().also(target::getBoundsInScreen)
             val (dx, dy) = when (direction) { "up" -> 0f to 1f; "down" -> 0f to -1f; "left" -> 1f to 0f; else -> -1f to 0f }
             val cx = r.exactCenterX(); val cy = r.exactCenterY()
             gesture(cx - dx * r.width() * 0.3f, cy - dy * r.height() * 0.3f, cx + dx * r.width() * 0.3f, cy + dy * r.height() * 0.3f, 350)
+            settle()
         }
-        settle()
-        ok("Scrolled $direction" + (refs.indexOf(target).takeIf { it >= 0 }?.let { " in ${describe(it + 1, target)}" } ?: ""))
+        val moved = layout(target) != before
+        ok((if (moved) "Scrolled $direction" else "Nothing moved scrolling $direction (the end of the list?)") +
+            (refs.indexOf(target).takeIf { it >= 0 }?.let { " in ${describe(it + 1, target)}" } ?: ""))
     } catch (e: Problem) {
         fail(e.message!!)
+    }
+
+    /**
+     * Where the things inside a list are and what they say, to tell whether a scroll moved it. Digits are left out, so a
+     * playing video's clock or a counter does not count as moving.
+     */
+    private fun layout(list: AccessibilityNodeInfo): String {
+        list.refresh()
+        val out = StringBuilder()
+        var seen = 0
+        fun walk(node: AccessibilityNodeInfo, depth: Int) {
+            if (seen >= 60 || depth > 4) return
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i) ?: continue
+                child.refresh() // fresh bounds, not the cached ones from before the scroll
+                if (!child.isVisibleToUser) continue
+                seen++
+                val r = Rect().also(child::getBoundsInScreen)
+                val said = (child.text ?: child.contentDescription)?.toString().orEmpty().filterNot(Char::isDigit).take(40)
+                out.append(r.left).append(',').append(r.top).append(':').append(said).append('|')
+                walk(child, depth + 1)
+            }
+        }
+        walk(list, 0)
+        return out.toString()
+    }
+
+    /** Whether [node] is part of a web page (Chrome's pages and apps' WebViews report their root as a WebView). */
+    private fun inWebPage(node: AccessibilityNodeInfo): Boolean {
+        var n: AccessibilityNodeInfo? = node
+        var depth = 0
+        while (n != null && depth < 60) {
+            if (n.className?.toString() == "android.webkit.WebView") return true
+            n = n.parent
+            depth++
+        }
+        return false
+    }
+
+    /**
+     * The screen as text. Right after an app or a chat opens, its window can be there before anything is in it: an empty
+     * read is tried again for up to [EMPTY_WAIT_MS] before it is answered.
+     */
+    private suspend fun readScreen(bounds: Boolean): ScreenRead {
+        val until = SystemClock.elapsedRealtime() + EMPTY_WAIT_MS
+        var read = ScreenText.read(this, bounds)
+        while (read.refs.isEmpty() && !ScreenText.krewdShown(this) && SystemClock.elapsedRealtime() < until) {
+            delay(300)
+            read = ScreenText.read(this, bounds)
+        }
+        return read
     }
 
     private fun biggestScrollable(): AccessibilityNodeInfo? {
@@ -599,6 +659,9 @@ class PhoneControlService : AccessibilityService() {
 
         /** Commands that touch, type into or picture the screen: refused while Krewd itself is on it. */
         private val TOUCHING = setOf("tap", "long", "type", "scroll", "swipe", "shot")
+
+        /** An empty screen read is tried again for this long (see readScreen). */
+        private const val EMPTY_WAIT_MS = 3_000L
 
         /** A screenshot's longer side at most (a 1080 x 2400 screen becomes 720 x 1600): readable, and small to send. */
         private const val MAX_SIDE = 1600

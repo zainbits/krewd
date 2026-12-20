@@ -101,8 +101,8 @@ internal data class NodeFacts(
             description = node.contentDescription?.toString(),
             hint = node.hintText?.toString(),
             state = node.stateDescription?.toString(),
-            clickable = node.isClickable,
-            longClickable = node.isLongClickable,
+            clickable = node.isClickable || node.offers(AccessibilityNodeInfo.ACTION_CLICK),
+            longClickable = node.isLongClickable || node.offers(AccessibilityNodeInfo.ACTION_LONG_CLICK),
             editable = node.isEditable,
             scrollable = node.isScrollable,
             checkable = node.isCheckable,
@@ -115,6 +115,9 @@ internal data class NodeFacts(
         )
     }
 }
+
+/** Whether the node lists [action] among its actions (some apps' rows take a click without being marked clickable). */
+internal fun AccessibilityNodeInfo.offers(action: Int): Boolean = actionList.any { it.id == action }
 
 /** One element's line: `[12] Button "Send" (disabled) @540,2210`. [merged] names a row by the texts inside it. */
 internal fun elementLine(number: Int, facts: NodeFacts, merged: String?, centre: Pair<Int, Int>?): String = buildString {
@@ -131,6 +134,9 @@ internal object ScreenText {
     const val MAX_ELEMENTS = 600
     const val MAX_CHARS = 60_000
     private const val MAX_DEPTH = 80
+
+    /** At most this many rows a read asks for their label (see [askedLabel]). */
+    private const val MAX_ASKED = 40
 
     fun read(service: AccessibilityService, withBounds: Boolean): ScreenRead {
         val refs = ArrayList<AccessibilityNodeInfo>()
@@ -151,6 +157,7 @@ internal object ScreenText {
         }.sortedByDescending { it.layer }
         var total = 0
         var cut = 0
+        var asked = 0
         for ((i, window) in shown.withIndex()) {
             val root = window.root ?: continue
             if (root.packageName?.toString() == service.packageName) continue // never Krewd's own windows
@@ -158,7 +165,11 @@ internal object ScreenText {
             val consumed = HashSet<AccessibilityNodeInfo>() // a node equals another copy of the same element
             fun walk(node: AccessibilityNodeInfo, depth: Int, indent: Int) {
                 if (depth > MAX_DEPTH || !node.isVisibleToUser) return
-                val facts = NodeFacts.of(node)
+                var facts = NodeFacts.of(node)
+                if (asked < MAX_ASKED && asksForLabel(node, facts)) {
+                    asked++
+                    askedLabel(node)?.let { facts = facts.copy(text = null, description = it) }
+                }
                 var childIndent = indent
                 if (facts.worthListing && node !in consumed) {
                     if (total >= MAX_ELEMENTS) { cut++; return }
@@ -200,6 +211,27 @@ internal object ScreenText {
 
     const val KREWD_SHOWN = "Krewd itself is on the screen: agents cannot read, see or touch it. Leave it with " +
         "`krewd phone back`, `home` or `open APP`"
+
+    /**
+     * A tappable row the app draws itself, with no text and nothing inside it (Telegram's chat list): such apps write
+     * what the row says only when an accessibility event about it is sent. Selecting it for a moment sends one (Android
+     * lets a service give accessibility focus only while a screen reader runs); the description it wrote is read and the
+     * selection cleared again. Asked on every read, since a recycled row keeps the description of the chat it showed
+     * before.
+     */
+    private fun asksForLabel(node: AccessibilityNodeInfo, facts: NodeFacts): Boolean =
+        facts.text == null && node.childCount == 0 && (facts.clickable || facts.longClickable) && facts.role == "Item" &&
+            !facts.selected && node.offers(AccessibilityNodeInfo.ACTION_SELECT)
+
+    private fun askedLabel(node: AccessibilityNodeInfo): String? = runCatching {
+        if (!node.performAction(AccessibilityNodeInfo.ACTION_SELECT)) return@runCatching null
+        try {
+            node.refresh()
+            node.contentDescription?.toString()?.takeIf { it.isNotBlank() } ?: node.text?.toString()?.takeIf { it.isNotBlank() }
+        } finally {
+            node.performAction(AccessibilityNodeInfo.ACTION_CLEAR_SELECTION)
+        }
+    }.getOrNull()
 
     /** A row's name from the texts inside it (up to 4), which are then not listed again. */
     private fun mergedLabel(node: AccessibilityNodeInfo, consumed: MutableSet<AccessibilityNodeInfo>): String? {
