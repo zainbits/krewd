@@ -76,3 +76,18 @@ test('changed words: a replaced line marks what differs, a rewritten one marks n
   assert.deepEqual(p, [{ text: 'const total = price * ', color: '#1', mark: false }, { text: 'qty', color: '#2', mark: true }])
   assert.deepEqual(pieces(rows[0], null).map((x) => [x.text, x.mark]), [['const total = price * ', false], ['2', true]])
 })
+
+test('copied steps: a terminal log, a tail with what was left out, and a runnable list of commands', async () => {
+  const { stepLog, tailLines, runText } = await import('./copy.ts')
+  const shell = (command: string, output: string | null, exit = 0, status = 'completed'): ToolItem => ({
+    type: 'tool', key: command, title: command, kind: 'execute', status, input: JSON.stringify({ command }), output, images: [], diffs: [], exit,
+  })
+  assert.equal(stepLog(shell('ls -la', 'a\nb', 1, 'failed')), '$ ls -la\na\nb\n(exit 1)')
+  const long = Array.from({ length: 50 }, (_, i) => `line ${i + 1}`).join('\n')
+  const tail = tailLines(long, 40).split('\n')
+  assert.equal(tail[0], '… 10 earlier lines')
+  assert.equal(tail.length, 41)
+  const read: ToolItem = { type: 'tool', key: 'r', title: 'Read /tmp/x.txt', kind: 'read', status: 'completed', input: JSON.stringify({ path: '/tmp/x.txt' }), output: 'hello', images: [], diffs: [] }
+  assert.equal(runText([shell('cd /tmp', null), read, shell('make', 'ok')], false), 'cd /tmp\n# Read /tmp/x.txt\nmake')
+  assert.equal(runText([shell('echo a', 'a'), shell('echo b', 'b')], true), '$ echo a\na\n(exit 0)\n\n$ echo b\nb\n(exit 0)')
+})

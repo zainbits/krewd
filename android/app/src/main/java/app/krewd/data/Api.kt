@@ -750,6 +750,9 @@ class KrewdApi(
         obj("DELETE", "/api/reminders/$id")
     }
 
+    /** Forgets every fired reminder whose agent is not working; their chats stay. The number forgotten. */
+    fun clearReminders(): Int = obj("POST", "/api/reminders/clear", JSONObject()).optInt("deleted")
+
     /** Starts a fired reminder's agent now, in a new chat. */
     fun runReminder(id: String): Reminder = Reminder.from(obj("POST", "/api/reminders/$id/run", JSONObject()))
 

@@ -261,6 +261,16 @@ class RemindersMixin:
         await self.pool.execute("delete from reminders where id = $1", reminder_id)
         await self.emit(None, "reminder", {"id": str(row["id"]), "deleted": True})
 
+    async def clear_fired_reminders(self) -> int:
+        """Forget every fired reminder whose agent is not still starting or working. Their chats stay."""
+        rows = await self.pool.fetch(
+            """delete from reminders where status = 'fired'
+               and coalesce(agent_status, '') not in ('queued', 'running') returning id"""
+        )
+        for row in rows:
+            await self.emit(None, "reminder", {"id": str(row["id"]), "deleted": True})
+        return len(rows)
+
     async def _reminder_changed(self, row: asyncpg.Record) -> dict[str, Any]:
         item = reminder_json(row)
         await self.emit(None, "reminder", item)

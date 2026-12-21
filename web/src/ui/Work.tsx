@@ -9,11 +9,12 @@
  * across it, and a timer counts from the tool event's `started`. All of it is CSS animation except the timer's text,
  * which changes once a second; with the system's reduced motion the icon holds its glow and the line stands still.
  */
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { CaretDown } from '@phosphor-icons/react'
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react'
+import { CaretDown, Check, Copy } from '@phosphor-icons/react'
 import { isDone, type TextItem, type ToolItem, type WorkItem } from '../lib/timeline'
 import { durationText, elapsedText, ERROR_WORDS, errorLine, quickKind, stepLine, toolView, workSummary, type ToolKind, type ToolView } from '../lib/tools'
-import { Button, Chip, Chips, cx } from './kit'
+import { CARD_OUTPUT_LINES, fieldsText, lineCount, runText, stepLog } from '../lib/copy'
+import { Button, Chip, Chips, cx, IconButton, Menu, MenuItem, Popover, PopCard, Segments } from './kit'
 
 const PAGE = 40
 const TAIL_LINES = 14
@@ -74,6 +75,73 @@ function Summary({ text }: { text: string }) {
 
 const exitText = (t: ToolItem) => (t.exit !== undefined && t.exit !== 0 ? `exit ${t.exit}` : 'failed')
 
+const copyText = (text: string) => navigator.clipboard.writeText(text).catch((e) => console.warn('copy failed', e))
+
+/** A small Copy button that shows a tick for a moment. `text` is read at the click (the whole output, not what shows). */
+function CopyButton({ label, text, words }: { label: string; text: () => string; words?: boolean }) {
+  const [copied, setCopied] = useState(false)
+  useEffect(() => {
+    if (!copied) return
+    const t = setTimeout(() => setCopied(false), 1500)
+    return () => clearTimeout(t)
+  }, [copied])
+  const click = (e: MouseEvent) => { e.stopPropagation(); void copyText(text()).then(() => setCopied(true)) }
+  if (!words) return <IconButton size="s" label={label} onClick={click}>{copied ? <Check /> : <Copy />}</IconButton>
+  return <button type="button" className={cx('copy-btn', copied && 'copied')} title={label} onClick={click}>{copied ? <Check /> : <Copy />}{copied ? 'Copied' : 'Copy'}</button>
+}
+
+/** A right click on a step: copy its command, output, both, or its fields. A step still running offers no output. */
+function StepCopyMenu({ item, running, close }: { item: ToolItem; running: boolean; close: () => void }) {
+  const view = toolView(item)
+  const pick = (text: string) => { void copyText(text); close() }
+  const output = running ? null : view.output
+  const path = view.fields.find(([k]) => k === 'path' || k === 'file_path' || k === 'url')
+  return (
+    <Menu label="Copy" wide>
+      {view.command !== null ? (
+        <>
+          <MenuItem icon={<Copy />} onClick={() => pick(view.command!.trim())}>Copy command</MenuItem>
+          {output && <MenuItem icon={<Copy />} hint={lineCount(output)} onClick={() => pick(output)}>Copy output</MenuItem>}
+          {output && <MenuItem icon={<Copy />} hint="As a terminal log" onClick={() => pick(stepLog(item, view))}>Copy command and output</MenuItem>}
+        </>
+      ) : (
+        <>
+          {path && <MenuItem icon={<Copy />} onClick={() => pick(path[1])}>{path[0] === 'url' ? 'Copy link' : 'Copy path'}</MenuItem>}
+          {view.fields.length > 0 && <MenuItem icon={<Copy />} hint={view.fields.map(([k]) => k).join(', ')} onClick={() => pick(fieldsText(view))}>Copy all fields</MenuItem>}
+          {output && <MenuItem icon={<Copy />} hint={lineCount(output)} onClick={() => pick(output)}>Copy result</MenuItem>}
+          <MenuItem icon={<Copy />} hint="Title, fields and result" onClick={() => pick(stepLog(item, view))}>Copy everything</MenuItem>
+        </>
+      )}
+    </Menu>
+  )
+}
+
+const steps = (n: number) => (n === 1 ? '1 step' : `${n} steps`)
+
+/** The copy chip of an opened run: every step its filter shows, as commands or as logs with their output. */
+function RunCopyCard({ tools, what, close }: { tools: ToolItem[]; what: string; close: () => void }) {
+  const [mode, setMode] = useState<'commands' | 'output'>('output')
+  const text = useMemo(() => runText(tools, mode === 'output'), [tools, mode])
+  return (
+    <PopCard label={`Copy ${what}`} title={`Copy ${what}`}>
+      <Segments label="What to copy" wide value={mode} onChange={setMode}
+        options={[{ id: 'commands', label: 'Commands only' }, { id: 'output', label: 'With output' }]} />
+      <pre className="copy-preview">{text}</pre>
+      <div className="copy-foot">
+        <span className="muted">{mode === 'output' ? `${steps(tools.length)} · each output to its last ${CARD_OUTPUT_LINES} lines` : `${steps(tools.length)} · one per line`}</span>
+        <Button size="s" onClick={() => { void copyText(text); close() }}><Copy /> Copy</Button>
+      </div>
+    </PopCard>
+  )
+}
+
+/** Opens a popover on a right click (and keeps the browser's own menu away). */
+function useContextPop() {
+  const [open, setOpen] = useState(false)
+  const onContextMenu = (e: MouseEvent) => { e.preventDefault(); setOpen(true) }
+  return { open, close: () => setOpen(false), onContextMenu }
+}
+
 /**
  * A run of the agent's work. `busy`: the chat's turn is running, so a call that is not done is still going (in an
  * idle chat it was cut off); `live`: this is the chat's last row, so a closing thought means the agent thinks now.
@@ -97,9 +165,11 @@ export function WorkCard({ item, busy, live, images }: { item: WorkItem; busy: b
   if (solo && failed > 0) second.push(<span key="f" className="error-ink">{exitText(lead)}</span>)
   if (!running && took) second.push(<Fragment key="t">{took}</Fragment>)
   const { line, mono } = stepLine(lead, leadView)
+  const pop = useContextPop()
   return (
     <div className={cx('work-card', solo && failed > 0 && 'failed')}>
-      <button className="work-head" onClick={() => setOpen(!open)} aria-expanded={open}>
+      <Popover open={pop.open} onClose={pop.close} placement="down-end" trigger={
+      <button className="work-head" onClick={() => setOpen(!open)} onContextMenu={pop.onContextMenu} aria-expanded={open} title="Right-click to copy">
         <GlyphTile running={!!running || thinking} tone={!running && !thinking && solo && failed > 0 ? 'error' : undefined}>
           <ToolGlyph kind={running ? leadView.kind : thinking ? 'think' : solo ? leadView.kind : 'work'} />
         </GlyphTile>
@@ -115,7 +185,9 @@ export function WorkCard({ item, busy, live, images }: { item: WorkItem; busy: b
         </span>
         {running && <LiveTimer started={running.started} />}
         <Chevron open={open} />
-      </button>
+      </button>}>
+        {solo ? <StepCopyMenu item={lead} running={!!running} close={pop.close} /> : <RunCopyCard tools={tools} what={`all ${tools.length} steps`} close={pop.close} />}
+      </Popover>
       {open && (solo
         ? <div className="work-solo"><StepDetail item={lead} view={leadView} />{images(lead)}</div>
         : <Steps item={item} tools={tools} kinds={kinds} busy={busy} images={images} />)}
@@ -137,19 +209,33 @@ function Steps({ item, tools, kinds, busy, images }: { item: WorkItem; tools: To
   const failed = tools.filter((t) => t.status === 'failed')
   const shells = tools.filter((_, i) => kinds[i] === 'shell')
   const reads = tools.filter((_, i) => kinds[i] === 'read')
-  const steps: (ToolItem | TextItem)[] = filter === 'failed' ? failed : filter === 'shell' ? shells : filter === 'read' ? reads : item.steps
+  const picked = filter === 'failed' ? failed : filter === 'shell' ? shells : filter === 'read' ? reads : tools
+  const steps: (ToolItem | TextItem)[] = filter === null ? item.steps : picked
+  const [copying, setCopying] = useState(false)
+  const n = picked.length
+  const what = filter === 'failed' ? (n === 1 ? '1 failed step' : `${n} failed steps`)
+    : filter === 'shell' ? (n === 1 ? '1 command' : `${n} commands`)
+    : filter === 'read' ? (n === 1 ? '1 read' : `${n} reads`) : `all ${n} steps`
   const shown = steps.slice(Math.max(0, steps.length - PAGE * pages))
   const earlier = steps.length - shown.length
   return (
     <div className="work-steps">
-      {tools.length > 12 && (
-        <Chips>
-          <Chip selected={filter === null} onClick={() => pick(null)}>All {tools.length}</Chip>
-          {failed.length > 0 && <Chip selected={filter === 'failed'} onClick={() => pick('failed')}>Failed {failed.length}</Chip>}
-          {shells.length > 0 && shells.length < tools.length && <Chip selected={filter === 'shell'} onClick={() => pick('shell')}>Commands {shells.length}</Chip>}
-          {reads.length > 0 && reads.length < tools.length && <Chip selected={filter === 'read'} onClick={() => pick('read')}>Reads {reads.length}</Chip>}
-        </Chips>
-      )}
+      <div className="work-steps-head">
+        {tools.length > 12 && (
+          <Chips>
+            <Chip selected={filter === null} onClick={() => pick(null)}>All {tools.length}</Chip>
+            {failed.length > 0 && <Chip selected={filter === 'failed'} onClick={() => pick('failed')}>Failed {failed.length}</Chip>}
+            {shells.length > 0 && shells.length < tools.length && <Chip selected={filter === 'shell'} onClick={() => pick('shell')}>Commands {shells.length}</Chip>}
+            {reads.length > 0 && reads.length < tools.length && <Chip selected={filter === 'read'} onClick={() => pick('read')}>Reads {reads.length}</Chip>}
+          </Chips>
+        )}
+        <span className="grow" />
+        {/* Copies what the filter shows (thoughts are left out). */}
+        <Popover open={copying} onClose={() => setCopying(false)} placement="down-end"
+          trigger={<IconButton size="s" label="Copy these steps" onClick={() => setCopying(!copying)}><Copy /></IconButton>}>
+          <RunCopyCard tools={picked} what={what} close={() => setCopying(false)} />
+        </Popover>
+      </div>
       {earlier > 0 && <Button variant="text" size="s" className="earlier" onClick={() => setPages(pages + 1)}>Show {Math.min(PAGE, earlier)} earlier of {earlier}</Button>}
       {shown.map((s) => (s.type === 'tool' ? <StepRow key={s.key} item={s} busy={busy} images={images} /> : <ThoughtStep key={s.key} item={s} />))}
     </div>
@@ -164,14 +250,18 @@ function StepRow({ item, busy, images }: { item: ToolItem; busy: boolean; images
   const going = busy && !isDone(item)
   const failed = item.status === 'failed'
   const took = durationText(item.ms)
+  const pop = useContextPop()
   return (
     <div className="step">
-      <button className="step-row" onClick={() => setOpen(!open)} aria-expanded={open}>
+      <Popover open={pop.open} onClose={pop.close} placement="down-end" trigger={
+      <button className="step-row" onClick={() => setOpen(!open)} onContextMenu={pop.onContextMenu} aria-expanded={open}>
         <span className={cx('step-glyph', going && 'breathing', failed ? 'error-ink' : going ? 'primary-ink' : view.kind === 'phoneShot' && 'saw-ink')}><ToolGlyph kind={view.kind} size={15} /></span>
         <span className={cx('step-line', mono && 'mono', going && 'shimmer')}>{line}</span>
         {item.images.length > 0 && !open && <span className={cx('step-meta', view.kind === 'phoneShot' && 'saw-ink')}>picture</span>}
         {going ? <LiveTimer started={item.started} /> : failed ? <span className="step-meta error-ink strong">{exitText(item)}</span> : took && <span className="step-meta">{took}</span>}
-      </button>
+      </button>}>
+        <StepCopyMenu item={item} running={going} close={pop.close} />
+      </Popover>
       {failed && !open && <div className="step-error"><ErrorLine text={errorLine(view.output)} /></div>}
       {open && <div className="step-detail"><StepDetail item={item} view={view} />{images(item)}</div>}
     </div>
@@ -199,7 +289,7 @@ function StepDetail({ item, view }: { item: ToolItem; view: ToolView }) {
   if (view.command !== null) return <Terminal command={view.command} output={view.output} failed={failed} foot={foot} />
   return (
     <>
-      {view.fields.length > 0 && <dl className="fields">{view.fields.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>}
+      {view.fields.length > 0 && <dl className="fields">{view.fields.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd><CopyButton label={`Copy ${k}`} text={() => v} /></div>)}</dl>}
       {view.output && <Terminal command={null} output={view.output} failed={failed} foot={foot} />}
     </>
   )
@@ -213,8 +303,21 @@ export function Terminal({ command, output, failed, foot }: { command: string | 
   const shown = more && !all ? lines.slice(-TAIL_LINES) : lines
   return (
     <div className={cx('terminal', failed && 'failed')}>
-      {command && <div className={cx('term-cmd', !all && 'clamp')}><span className="term-prompt">$</span> {command.trim()}</div>}
+      {command && (
+        <div className="term-cmd-row">
+          <div className={cx('term-cmd', !all && 'clamp')}><span className="term-prompt">$</span> {command.trim()}</div>
+          <CopyButton label="Copy command" text={() => command.trim()} />
+        </div>
+      )}
       {command && output && <hr />}
+      {/* The copy takes the whole output, also while only its end is shown. */}
+      {output && (
+        <div className="term-out-head">
+          <span className="term-muted">{command ? 'output' : 'result'} · {lineCount(output)}</span>
+          <span className="grow" />
+          <CopyButton words label={command ? 'Copy output' : 'Copy result'} text={() => output} />
+        </div>
+      )}
       {/* Of a failed call only the lines that read like the error are red: the rest stays readable. */}
       {output && <pre>{failed ? shown.map((l, i) => <Fragment key={i}>{ERROR_WORDS.test(l) ? <span className="term-error">{l}</span> : l}{i < shown.length - 1 && '\n'}</Fragment>) : shown.join('\n')}</pre>}
       {command && !output && <div className="term-muted">no output</div>}

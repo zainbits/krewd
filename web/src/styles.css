@@ -278,7 +278,12 @@ kbd { font-family: var(--mono); font-size: 12px; background: var(--surface-conta
 @keyframes tick-pulse { 50% { opacity: .35; } }
 .work-solo { display: flex; flex-direction: column; gap: 8px; padding: 0 10px 10px; }
 .work-steps { display: flex; flex-direction: column; padding: 0 10px 6px; }
-.work-steps > .chips { padding-bottom: 6px; }
+.work-steps-head { display: flex; align-items: center; gap: 8px; padding-bottom: 6px; }
+.work-steps-head > .chips { min-width: 0; }
+/* A row that opens a copy menu on right click: the popover's anchor spans the whole row. */
+.work-card > .popover-anchor, .step > .popover-anchor { display: flex; width: 100%; }
+.copy-preview { margin: 8px 0; max-height: 140px; overflow: hidden; padding: 8px 10px; border-radius: 10px; background: #0f1114; color: #a9b4c0; font: 11.5px/1.45 var(--mono); white-space: pre-wrap; word-break: break-word; }
+.copy-foot { display: flex; align-items: center; gap: 10px; justify-content: space-between; font-size: 12px; }
 .work-steps .earlier { align-self: flex-start; }
 .step { border-top: 1px solid color-mix(in srgb, var(--outline-variant) 50%, transparent); }
 .step-row { display: flex; align-items: center; gap: 9px; width: 100%; padding: 8px 4px; text-align: left; min-width: 0; border-radius: 8px; }
@@ -347,11 +352,18 @@ kbd { font-family: var(--mono); font-size: 12px; background: var(--surface-conta
 .term-prompt { color: #7ee787; font-weight: 700; }
 .term-error { color: #ff7b72; }
 .term-muted { color: #6e7681; font-size: 11px; }
+.term-cmd-row { display: flex; align-items: flex-start; gap: 6px; }
+.term-cmd-row .term-cmd { flex: 1; min-width: 0; padding-top: 3px; }
+.term-cmd-row .icon-btn, .fields .icon-btn { color: #6e7681; flex: none; }
+.term-out-head { display: flex; align-items: center; gap: 8px; font-size: 10.5px; }
+.copy-btn { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 999px; color: #a9b4c0; font: 11.5px var(--font); }
+.copy-btn:hover { background: rgba(255,255,255,.08); }
+.copy-btn.copied { color: var(--primary); }
 .term-foot { display: flex; align-items: center; gap: 8px; font-size: 11px; }
 .term-more { color: #a9b4c0; font: 11px var(--mono); padding: 2px 4px; border-radius: 6px; }
 .term-more:hover { background: rgba(255,255,255,.08); }
 .fields { margin: 0; display: flex; flex-direction: column; gap: 6px; padding: 0 4px; }
-.fields div { display: grid; grid-template-columns: 110px 1fr; gap: 10px; font-size: 13px; }
+.fields div { display: grid; grid-template-columns: 110px 1fr auto; gap: 10px; align-items: start; font-size: 13px; }
 .fields dt { color: var(--on-surface-variant); }
 .fields dd { margin: 0; font-family: var(--mono); font-size: 12.5px; white-space: pre-wrap; word-break: break-word; max-height: 300px; overflow: auto; }
 .handed-files { display: flex; flex-direction: column; gap: 6px; }

@@ -136,3 +136,23 @@ async def test_reminders_api(hub):
         assert [x["id"] for x in (await client.get("/api/reminders", headers=h)).json()] == [rid]
         assert (await client.delete(f"/api/reminders/{rid}", headers=h)).status_code == 200
         assert (await client.get(f"/api/reminders/{rid}", headers=h)).status_code == 404
+
+
+async def test_clear_fired_reminders(hub):
+    """Clear done forgets fired reminders, never pending ones or one whose agent still works."""
+    soon = datetime.now(UTC) + timedelta(days=1)
+    pending = await hub.create_reminder("Still to come", soon + timedelta(days=5), agent=False)
+    done = await hub.create_reminder("Done one", soon, agent=False)
+    busy = await hub.create_reminder("Agent working", soon, agent=False)
+    await hub.pool.execute(
+        "update reminders set status = 'fired', fired_at = now() where id = any($1::uuid[])",
+        [uuid.UUID(done["id"]), uuid.UUID(busy["id"])],
+    )
+    await hub.pool.execute("update reminders set agent_status = 'running' where id = $1", uuid.UUID(busy["id"]))
+    app = create_app(hub, TOKEN, lifespan_hub=False)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        h = {"Authorization": f"Bearer {TOKEN}"}
+        r = await client.post("/api/reminders/clear", headers=h)
+        assert r.status_code == 200 and r.json() == {"deleted": 1}
+    left = {x["id"] for x in await hub.list_reminders()}
+    assert left == {pending["id"], busy["id"]}

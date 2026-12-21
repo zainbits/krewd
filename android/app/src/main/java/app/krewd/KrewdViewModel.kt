@@ -1474,6 +1474,12 @@ class KrewdViewModel(private val app: Application) {
         _state.update { s -> s.copy(reminders = s.reminders.filterNot { it.id == id }) }
     }
 
+    /** Clear done: forgets the fired reminders whose agent is not working (the server's `/api/reminders/clear`). */
+    fun clearDoneReminders() = act { client ->
+        client.clearReminders()
+        _state.update { s -> s.copy(reminders = s.reminders.filter { it.pending || it.agentBusy }) }
+    }
+
     fun runReminderAgent(id: String) = act { client ->
         keepReminder(client.runReminder(id))
         _state.update { it.copy(message = "Started: the agent works in a new chat") }

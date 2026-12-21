@@ -102,10 +102,16 @@ fun RemindersCard(state: UiState, viewModel: KrewdViewModel) {
                 )
             }
         }
-        FilledTonalButton(onClick = { editing = "" }, enabled = online) {
-            Icon(painterResource(R.drawable.ic_add_24), contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("New reminder")
+        val done = state.reminders.count { !it.pending && !it.agentBusy }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            FilledTonalButton(onClick = { editing = "" }, enabled = online) {
+                Icon(painterResource(R.drawable.ic_add_24), contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("New reminder")
+            }
+            Spacer(Modifier.weight(1f))
+            // Fired reminders are only history (their chats stay), so one tap forgets them all.
+            if (done > 0) TextButton(onClick = { viewModel.clearDoneReminders() }, enabled = online) { Text("Clear $done done") }
         }
         state.reminders.forEach { r ->
             Surface(

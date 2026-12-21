@@ -217,6 +217,7 @@ A reminder is a text and a time, fired once (`reminders.py`; repeating jobs are 
 | `GET /api/reminders/{id}` | | the reminder |
 | `PATCH /api/reminders/{id}` | any of `text, due_at, agent, instructions, chats, engine, timezone` | the reminder; 409 once it has fired |
 | `DELETE /api/reminders/{id}` | | `{ok}`: cancels a pending one or forgets a fired one (its chat stays) |
+| `POST /api/reminders/clear` | | `{deleted}`: forgets every fired reminder whose agent is not starting or working (their chats stay) |
 | `POST /api/reminders/{id}/run` | | the reminder (202) with its agent started in a new chat; 409 before it fired or while its agent works |
 
 Reminder: `{id, text, due_at, timezone, agent, instructions, chats: [{id, title}], engine, source_session_id, created_by, status: pending|fired, fired_at, late, agent_status: null|queued|running|done|error|cancelled|expired, session_id (the agent's chat), summary (its reply, clipped), created_at, updated_at}`. A `reminder` event (no chat) carries each change, or `{id, deleted: true}`. Agents set them with `krewd remind --at WHEN --text ...` and manage them with `krewd reminders list|show|update|cancel|run`.

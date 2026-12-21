@@ -1585,6 +1585,10 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
             body.engine, body.timezone, source, body.by,
         )
 
+    @app.post("/api/reminders/clear", dependencies=auth)
+    async def clear_reminders() -> dict[str, Any]:
+        return {"deleted": await hub.clear_fired_reminders()}
+
     @app.get("/api/reminders/{reminder_id}", dependencies=auth)
     async def reminder(reminder_id: uuid.UUID) -> dict[str, Any]:
         return await hub.get_reminder(reminder_id)

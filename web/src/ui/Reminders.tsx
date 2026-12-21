@@ -44,10 +44,13 @@ export function ReminderSection() {
   const reminders = useStore((s) => s.reminders)
   const [open, setOpen] = useState<Reminder | 'new' | null>(null)
   const current = open && open !== 'new' ? reminders.find((r) => r.id === open.id) ?? null : null
+  const done = reminders.filter((r) => r.status === 'fired' && r.agent_status !== 'queued' && r.agent_status !== 'running').length
   return (
     <>
       <div className="section-row">
         <SectionTitle text="Reminders" count={reminders.filter((r) => r.status === 'pending').length || undefined} />
+        {/* Fired reminders are only history (their chats stay), so one click forgets them all. */}
+        {done > 0 && <Button variant="text" size="s" onClick={() => void store.request('Clearing done reminders', 'POST', '/api/reminders/clear')}>Clear {done} done</Button>}
         <Button variant="text" size="s" icon={<Plus />} onClick={() => setOpen('new')}>New reminder</Button>
       </div>
       {reminders.length === 0 && <p className="muted empty">No reminders. Add one, or tell an agent “remind me tomorrow at 10 to …”.</p>}

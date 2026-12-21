@@ -8,7 +8,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.HorizontalDivider
@@ -45,6 +48,8 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -230,9 +235,12 @@ private const val TAIL_LINES = 14
  * A run of the agent's work. [busy]: the chat's turn is running, so a call that is not done is still going (in an
  * idle chat it was cut off); [live]: this is the chat's last row, so a closing thought means the agent is thinking now.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun WorkCard(item: WorkItem, busy: Boolean, live: Boolean, images: @Composable (ToolItem) -> Unit) {
     var open by rememberSaveable(item.key) { mutableStateOf(false) }
+    var copying by remember { mutableStateOf(false) }
+    val haptics = LocalHapticFeedback.current
     val scheme = MaterialTheme.colorScheme
     val hold = LocalHoldRow.current
     val tools = remember(item) { item.tools }
@@ -250,7 +258,10 @@ internal fun WorkCard(item: WorkItem, busy: Boolean, live: Boolean, images: @Com
     ) {
         Column {
             Row(
-                Modifier.fillMaxWidth().clickable { hold(item.key); open = !open }.padding(10.dp),
+                Modifier.fillMaxWidth().combinedClickable(
+                    onLongClickLabel = "Copy",
+                    onLongClick = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); copying = true },
+                ) { hold(item.key); open = !open }.padding(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -304,6 +315,10 @@ internal fun WorkCard(item: WorkItem, busy: Boolean, live: Boolean, images: @Com
                 if (running != null) LiveTimer(running.started)
                 Chevron(open)
             }
+            if (copying) {
+                if (solo) StepCopySheet(lead, running = running != null) { copying = false }
+                else RunCopySheet(tools, "all ${tools.size} steps") { copying = false }
+            }
             if (open) {
                 if (solo) {
                     Column(Modifier.padding(start = 10.dp, end = 10.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -325,24 +340,48 @@ private fun Steps(item: WorkItem, busy: Boolean, images: @Composable (ToolItem) 
     var pages by rememberSaveable(item.key) { mutableIntStateOf(1) }
     val scheme = MaterialTheme.colorScheme
     val tools = item.tools
+    var copying by remember { mutableStateOf(false) }
+    val picked = when (filter) {
+        "failed" -> tools.filter { it.failed }
+        "shell" -> tools.filter { quickKind(it) == ToolKind.Shell }
+        "read" -> tools.filter { quickKind(it) == ToolKind.Read }
+        else -> tools
+    }
     Column(Modifier.padding(start = 10.dp, end = 10.dp, bottom = 6.dp)) {
-        if (tools.size > 12) {
-            val failed = tools.count { it.failed }
-            val shells = tools.count { quickKind(it) == ToolKind.Shell }
-            val reads = tools.count { quickKind(it) == ToolKind.Read }
-            Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (tools.size > 12) {
+                val failed = tools.count { it.failed }
+                val shells = tools.count { quickKind(it) == ToolKind.Shell }
+                val reads = tools.count { quickKind(it) == ToolKind.Read }
                 FilterChip("All ${tools.size}", filter == null) { hold(); filter = null; pages = 1 }
                 if (failed > 0) FilterChip("Failed $failed", filter == "failed") { hold(); filter = "failed"; pages = 1 }
-                if (shells in 1 until tools.size) FilterChip("Commands $shells", filter == "shell") { hold(); filter = "shell"; pages = 1 }
+                if (shells in 1 until tools.size) FilterChip(if (reads in 1 until tools.size && failed > 0) "Cmds $shells" else "Commands $shells", filter == "shell") { hold(); filter = "shell"; pages = 1 }
                 if (reads in 1 until tools.size) FilterChip("Reads $reads", filter == "read") { hold(); filter = "read"; pages = 1 }
             }
+            Spacer(Modifier.weight(1f))
+            // Copies what the filter shows (thoughts are left out).
+            Box(
+                Modifier.clip(RoundedCornerShape(50)).background(scheme.surfaceContainerHighest)
+                    .clickable(onClickLabel = "Copy these steps") { hold(); copying = true }.padding(horizontal = 9.dp, vertical = 5.dp),
+            ) {
+                androidx.compose.material3.Icon(
+                    androidx.compose.ui.res.painterResource(app.krewd.R.drawable.ic_copy_24),
+                    contentDescription = "Copy steps",
+                    tint = scheme.onSurfaceVariant,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
         }
-        val steps = when (filter) {
-            "failed" -> tools.filter { it.failed }
-            "shell" -> tools.filter { quickKind(it) == ToolKind.Shell }
-            "read" -> tools.filter { quickKind(it) == ToolKind.Read }
-            else -> item.steps
+        if (copying) {
+            val what = when (filter) {
+                "failed" -> if (picked.size == 1) "1 failed step" else "${picked.size} failed steps"
+                "shell" -> if (picked.size == 1) "1 command" else "${picked.size} commands"
+                "read" -> if (picked.size == 1) "1 read" else "${picked.size} reads"
+                else -> "all ${picked.size} steps"
+            }
+            RunCopySheet(picked, what) { copying = false }
         }
+        val steps = if (filter == null) item.steps else picked
         val shown = steps.takeLast(PAGE * pages)
         val earlier = steps.size - shown.size
         if (earlier > 0) {
@@ -379,14 +418,23 @@ private fun FilterChip(label: String, selected: Boolean, onClick: () -> Unit) {
 }
 
 /** One call in an opened run: its kind, what it did in a line, how it ended; a tap shows the rest. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun StepRow(item: ToolItem, busy: Boolean, images: @Composable (ToolItem) -> Unit, hold: () -> Unit) {
     var open by rememberSaveable(item.key) { mutableStateOf(false) }
+    var copying by remember { mutableStateOf(false) }
+    val haptics = LocalHapticFeedback.current
     val scheme = MaterialTheme.colorScheme
     val view = remember(item.input, item.output, item.kind, item.title) { toolView(item) }
     val (line, mono) = stepLine(item, view)
     val going = busy && !item.done
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable { hold(); open = !open }) {
+    if (copying) StepCopySheet(item, running = busy && !item.done) { copying = false }
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).combinedClickable(
+            onLongClickLabel = "Copy",
+            onLongClick = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); copying = true },
+        ) { hold(); open = !open },
+    ) {
         Row(Modifier.padding(vertical = 8.dp, horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
             Box(Modifier.breathingAlpha(going)) {
                 ToolGlyph(view.kind, if (item.failed) scheme.error else if (going) scheme.primary else if (view.kind == ToolKind.PhoneShot) LocalKrewdColors.current.saw else scheme.onSurfaceVariant, 15.dp)
@@ -488,20 +536,36 @@ private fun Terminal(command: String?, output: String?, failed: Boolean, foot: S
             SelectionContainer {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (command != null) {
-                        Text(
-                            buildAnnotatedString {
-                                withStyle(SpanStyle(color = Term.Prompt, fontWeight = FontWeight.Bold)) { append("$ ") }
-                                withStyle(SpanStyle(color = Term.Command)) { append(command.trim()) }
-                            },
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 12.5.sp,
-                            lineHeight = 18.sp,
-                            maxLines = if (all) Int.MAX_VALUE else 12,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        Row(verticalAlignment = Alignment.Top) {
+                            Text(
+                                buildAnnotatedString {
+                                    withStyle(SpanStyle(color = Term.Prompt, fontWeight = FontWeight.Bold)) { append("$ ") }
+                                    withStyle(SpanStyle(color = Term.Command)) { append(command.trim()) }
+                                },
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 12.5.sp,
+                                lineHeight = 18.sp,
+                                maxLines = if (all) Int.MAX_VALUE else 12,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).padding(top = 2.dp),
+                            )
+                            androidx.compose.foundation.text.selection.DisableSelection {
+                                CopyButton("Copy command", { command.trim() }, Term.Muted, iconOnly = true)
+                            }
+                        }
                     }
                     if (shown != null) {
                         if (command != null) Box(Modifier.fillMaxWidth().height(1.dp).background(Term.Border))
+                        // The copy takes the whole output, also while only its end is shown.
+                        androidx.compose.foundation.text.selection.DisableSelection {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    (if (command != null) "output" else "result") + " · " + lines.size + if (lines.size == 1) " line" else " lines",
+                                    color = Term.Muted, fontFamily = FontFamily.Monospace, fontSize = 10.5.sp, modifier = Modifier.weight(1f),
+                                )
+                                CopyButton(if (command != null) "Copy output" else "Copy result", { output.orEmpty() }, Term.Output)
+                            }
+                        }
                         // Of a failed call only the lines that read like the error are red: the rest stays readable.
                         val text = remember(shown, failed) {
                             if (!failed) androidx.compose.ui.text.AnnotatedString(shown) else buildAnnotatedString {
@@ -551,8 +615,9 @@ private fun FieldList(fields: List<Pair<String, String>>) {
                     fontFamily = FontFamily.Monospace,
                     maxLines = 8,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).padding(top = 3.dp),
                 )
+                CopyButton("Copy $key", { value }, MaterialTheme.colorScheme.onSurfaceVariant, iconOnly = true)
             }
         }
     }
