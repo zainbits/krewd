@@ -49,6 +49,7 @@ A sign-in request (`krewd secret request`) asks the owner for a password, a one-
 the phone. The agent never sees it: the owner types it there, Krewd types it into the page's fields and submits
 the form, and the command prints only the outcome and the page it landed on. KIND is username, email, password,
 otp or text (default: username and password); the fields are found by themselves, or give a CSS selector.
+A code split over one box per character is one otp field: Krewd types a character into each box.
 
 A secret for a command (`krewd secret run`) asks the owner on the phone the same way, then runs COMMAND with the
 values: on its standard input, one per line (default), or in the environment variables named by --env (one per

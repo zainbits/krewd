@@ -105,6 +105,25 @@ FIND_FIELD = r"""(kind, selector) => {
   if (password) { const before = texty.filter(i => i.compareDocumentPosition(password) & Node.DOCUMENT_POSITION_FOLLOWING); if (named && before.includes(named)) return named; if (before.length) return before[before.length - 1]; }
   return named || texty[0] || null;
 }"""
+# A code split over one box per character (four to eight small inputs, the page moving focus itself or not), called
+# on the OTP field found: the boxes in page order, or [] when it stands alone. Boxes are inputs the selector matches
+# when it matches several, else the inputs in the nearest of the field's four closest ancestors that holds more than
+# one like it (all maxlength 1, or the same type, name, aria-label and data-testid with digits left out), each narrow.
+SPLIT_BOXES = r"""function (selector) {
+  const visible = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(el).visibility !== 'hidden' && !el.disabled && !el.readOnly; };
+  const boxy = (i) => ['text', 'tel', 'number', 'password', ''].includes(i.type) && visible(i);
+  const sig = (i) => [i.type, i.name, i.getAttribute('aria-label') || '', i.getAttribute('data-testid') || ''].join('|').replace(/\d+/g, '');
+  const narrow = (i) => i.maxLength === 1 || i.getBoundingClientRect().width <= 90;
+  let group = [];
+  if (selector) { const all = [...document.querySelectorAll(selector)].filter(boxy); if (all.length > 1) group = all; }
+  for (let box = this.parentElement, up = 0; !group.length && box && up < 4; up++, box = box.parentElement) {
+    const like = [...box.querySelectorAll('input')].filter(boxy).filter(i => this.maxLength === 1 ? i.maxLength === 1 : sig(i) === sig(this));
+    if (like.length > 1) group = like;
+  }
+  return group.length >= 2 && group.length <= 12 && group.every(narrow) ? group : [];
+}"""
+# How many boxes hold exactly one character (lengths only: a value is never read back).
+SPLIT_FILLED = r"""function () { return [...this].filter(b => b.value.length === 1).length; }"""
 # Focuses a field and empties it, so the typed value replaces what was there.
 PREPARE_FIELD = r"""function () {
   this.scrollIntoView({block: 'center'}); this.focus();
@@ -576,6 +595,9 @@ class Browser:
             object_id = found.get("result", {}).get("objectId")
             if not object_id or found.get("result", {}).get("subtype") == "null":
                 raise LookupError(f"no {kind} field found on the page" + (f" for {selector}" if selector else ""))
+            if kind == "otp" and len(value) > 1 and await self._fill_split(link, object_id, selector, value):
+                last = object_id
+                continue
             await link.call("Runtime.callFunctionOn", {"objectId": object_id, "functionDeclaration": PREPARE_FIELD})
             await link.call("Input.insertText", {"text": value})
             last = object_id
@@ -591,6 +613,34 @@ class Browser:
             })
             if not clicked.get("result", {}).get("value"):
                 raise LookupError(f"no submit button found for {submit}")
+
+    async def _fill_split(self, link: TabLink, field_id: str, selector: str | None, value: str) -> bool:
+        """A code split over one box per character: types each character into its own box, in page order, then checks
+        every box holds one. False when the field stands alone; LookupError (before any submit) when boxes stay empty."""
+        found = await link.call("Runtime.callFunctionOn", {
+            "objectId": field_id, "functionDeclaration": SPLIT_BOXES, "arguments": [{"value": selector}], "returnByValue": False,
+        })
+        group_id = found.get("result", {}).get("objectId")
+        if not group_id:
+            return False
+        props = await link.call("Runtime.getProperties", {"objectId": group_id, "ownProperties": True})
+        boxes = [p["value"]["objectId"] for p in sorted(
+            (p for p in props.get("result", []) if p.get("name", "").isdigit() and p.get("value", {}).get("objectId")),
+            key=lambda p: int(p["name"]),
+        )]
+        if len(boxes) < 2:
+            return False
+        # Each box is focused itself, so it works whether or not the page moves focus on each character.
+        for box, char in zip(boxes, value):
+            await link.call("Runtime.callFunctionOn", {"objectId": box, "functionDeclaration": PREPARE_FIELD})
+            await link.call("Input.insertText", {"text": char})
+        checked = await link.call("Runtime.callFunctionOn", {
+            "objectId": group_id, "functionDeclaration": SPLIT_FILLED, "returnByValue": True,
+        })
+        filled = checked.get("result", {}).get("value")
+        if filled != len(boxes) or len(value) != len(boxes):
+            raise LookupError(f"split OTP: filled {filled} of {len(boxes)} boxes; nothing was submitted")
+        return True
 
     async def _mouse(self, link: TabLink, event: dict[str, Any], x: float, y: float) -> dict[str, Any]:
         """move (with held set while a button is down: drags and selections), down, up, click (clicks 1 or 2)."""
