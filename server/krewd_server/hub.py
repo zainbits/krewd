@@ -1084,6 +1084,12 @@ class Hub(RemindersMixin):
         if engine not in self.settings.engines:
             raise NotFound(f"unknown engine {engine}")
         session_id = uuid.uuid4()
+        # The agent's last listed options with this chat's picks as their values: until its agent session opens, the
+        # chat shows what was picked, not the agent's defaults. Every pick is kept (another model may offer a level
+        # this list does not have); the agent's session decides when it opens.
+        listed = (self.engine_info.get(engine) or {}).get("config_options")
+        if listed:
+            listed = rebase_config(listed, config or {}, mode)[0]
         await self.pool.execute(
             """insert into sessions (id, engine, title, title_locked, mode, auto_approve, config_wanted, agent,
                    config_options, commands, run_chat)
@@ -1096,7 +1102,7 @@ class Hub(RemindersMixin):
             auto_approve,
             config or {},
             (self.engine_info.get(engine) or {}).get("agent"),
-            (self.engine_info.get(engine) or {}).get("config_options"),
+            listed,
             (self.engine_info.get(engine) or {}).get("commands"),
             run_chat,
         )
@@ -1153,8 +1159,9 @@ class Hub(RemindersMixin):
             rt = self.runtimes.get(session_id)
             proc = self.procs.get(rt.engine) if rt else None
             if rt and proc and proc.alive and rt.agent_session and rt.generation == proc.generation:
-                for config_id, value in changes["config"].items():
-                    await self._apply_config(rt, proc, config_id, value)
+                # The new picks always; the chat's earlier picks again where a model switch has just reset them.
+                wanted = await self.pool.fetchval("select config_wanted from sessions where id = $1", session_id)
+                await self._apply_wanted(rt, proc, wanted or {}, force=set(changes["config"]))
             else:
                 # No live agent session (idle since a restart, or its agent not started): the pick is sent when the
                 # session reopens for its next step. Show it now; otherwise the app keeps the old value and a model
@@ -2244,6 +2251,11 @@ class Hub(RemindersMixin):
             self.by_agent_session[(rt.engine, rt.agent_session)] = rt.id
             modes = result.get("modes") or {}
             options = normalise_config(result.get("configOptions"))
+            agent_options = options
+            # The chat shows its own picks over the new session's defaults while they are sent below, so the apps
+            # never show the agent's default effort or model for a moment and then the pick.
+            row = await self.pool.fetchrow("select config_wanted, mode from sessions where id = $1", rt.id)
+            shown = rebase_config(options, row["config_wanted"] or {}, row["mode"] or modes.get("currentModeId"))[0]
             await self.pool.execute(
                 """update sessions set agent_session = $2, modes = $3, mode = coalesce(mode, $4),
                        config_options = $5, agent = $6 where id = $1""",
@@ -2251,7 +2263,7 @@ class Hub(RemindersMixin):
                 rt.agent_session,
                 modes or None,
                 modes.get("currentModeId"),
-                options,
+                shown,
                 proc.init_result.get("agentInfo"),
             )
             await self._remember_engine(rt.engine, config_options=options or None, modes=modes or None)
@@ -2284,18 +2296,51 @@ class Hub(RemindersMixin):
                 await self.pool.execute(
                     "update sessions set config_options = $2, config_wanted = $3 where id = $1", rt.id, options, wanted
                 )
+            agent_options = options or None
         else:
             return proc
         row = await self.pool.fetchrow("select mode, config_wanted, config_options from sessions where id = $1", rt.id)
         if row["mode"]:
             await self._apply_mode(rt, proc, row["mode"])
-        current = {o["id"]: o.get("current") for o in row["config_options"] or []}
-        for config_id, value in (row["config_wanted"] or {}).items():
-            # A reopened session may not remember the pick, so it is sent again; a new one only if it differs.
-            if reopened or current.get(config_id) != value:
-                await self._apply_config(rt, proc, config_id, value, emit=False)
+        # A reopened session may not remember the picks, so they are all sent again; a new one only where it differs.
+        wanted = row["config_wanted"] or {}
+        await self._apply_wanted(rt, proc, wanted, force=set(wanted) if reopened else set(),
+                                 agent_options=agent_options if agent_options is not None else row["config_options"])
         await self.emit_session(rt.id)
         return proc
+
+    async def _apply_wanted(
+        self, rt: Runtime, proc: AcpProcess, wanted: dict[str, Any], force: set[str],
+        agent_options: list[dict[str, Any]] | None = None,
+    ) -> None:
+        """Sends a chat's picks to its agent: the model first, then each other pick the agent does not already have
+        (ids in `force` always). Each pick is compared with the agent's options as its previous answer left them: a
+        model switch can reset other options (claude-agent-acp puts effort back to Default for a model without its
+        own effort setting), so one snapshot from before the switch would skip a pick the switch has just undone.
+        The options are stored once, at the end, as the agent reports them: the apps go on showing the picks
+        meanwhile instead of a default that lasts until the next pick lands."""
+        if agent_options is None:
+            agent_options = await self.pool.fetchval("select config_options from sessions where id = $1", rt.id)
+        agent = [dict(o) for o in agent_options or []]
+
+        def find(config_id: str) -> dict[str, Any] | None:
+            return next((o for o in agent if o.get("id") == config_id), None)
+
+        order = sorted(wanted, key=lambda k: (find(k) or {}).get("category") != "model")
+        for config_id in order:
+            value = wanted[config_id]
+            option = find(config_id)
+            if config_id not in force and option is not None:
+                if option.get("current") == value:
+                    continue
+                if option.get("options") and not any(c.get("value") == value for c in option["options"]):
+                    continue  # not offered now (a level another model has): nothing to send, nothing to report
+            ok, reported = await self._apply_config(rt, proc, config_id, value, emit=False, store=False)
+            if reported is not None:
+                agent = [dict(o) for o in reported]
+            elif ok and option is not None:
+                option["current"] = value
+        await self.pool.execute("update sessions set config_options = $2 where id = $1", rt.id, agent or None)
 
     async def _apply_mode(self, rt: Runtime, proc: AcpProcess, mode: str) -> None:
         try:
@@ -2303,7 +2348,11 @@ class Hub(RemindersMixin):
         except AcpError as exc:
             await self.emit(rt.id, "error", {"message": f"Could not switch to mode {mode}: {exc}"})
 
-    async def _apply_config(self, rt: Runtime, proc: AcpProcess, config_id: str, value: Any, emit: bool = True) -> None:
+    async def _apply_config(
+        self, rt: Runtime, proc: AcpProcess, config_id: str, value: Any, emit: bool = True, store: bool = True
+    ) -> tuple[bool, list[dict[str, Any]] | None]:
+        """Sends one pick. Returns whether the agent took it and the options it reported after it (None when it did
+        not list them). `store`: write the result to the chat now (else the caller stores its final options)."""
         try:
             result = await proc.request(
                 "session/set_config_option",
@@ -2312,22 +2361,24 @@ class Hub(RemindersMixin):
             )
         except AcpError as exc:
             await self.emit(rt.id, "error", {"message": f"Could not set {config_id} to {value}: {exc}"})
-            return
-        if result.get("configOptions"):
-            options = normalise_config(result["configOptions"])
-            await self.pool.execute("update sessions set config_options = $2 where id = $1", rt.id, options)
-        else:
-            await self.pool.execute(
-                """update sessions set config_options = (
-                       select jsonb_agg(case when o->>'id' = $2 then o || jsonb_build_object('current', $3::jsonb)
-                                        else o end)
-                       from jsonb_array_elements(config_options) o) where id = $1 and config_options is not null""",
-                rt.id,
-                config_id,
-                value,
-            )
+            return False, None
+        options = normalise_config(result["configOptions"]) if (result or {}).get("configOptions") else None
+        if store:
+            if options is not None:
+                await self.pool.execute("update sessions set config_options = $2 where id = $1", rt.id, options)
+            else:
+                await self.pool.execute(
+                    """update sessions set config_options = (
+                           select jsonb_agg(case when o->>'id' = $2 then o || jsonb_build_object('current', $3::jsonb)
+                                            else o end)
+                           from jsonb_array_elements(config_options) o) where id = $1 and config_options is not null""",
+                    rt.id,
+                    config_id,
+                    value,
+                )
         if emit:
             await self.emit_session(rt.id)
+        return True, options
 
     # turns
 

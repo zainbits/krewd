@@ -47,6 +47,8 @@ async def hub(tmp_path):
             "fake": Engine(id="fake", name="Fake", command=[sys.executable, str(FAKE)]),
             "native": Engine(id="native", name="Fake with /compact", command=[sys.executable, str(FAKE)],
                              env={"FAKE_COMMANDS": "compact,review"}),
+            "seeded": Engine(id="seeded", name="Fake with a per-model effort", command=[sys.executable, str(FAKE)],
+                             env={"FAKE_SEED_EFFORT": "high"}),
         },
         default_engine="fake",
         data_dir=tmp_path / "data",
@@ -203,6 +205,34 @@ async def test_config_picks_reach_the_agent(hub):
     await hub.update_session(sid, {"config": {"effort": "high"}})
     await wait_for(hub, sid, "session", lambda p: {o["id"]: o["current"] for o in p["config_options"]}.get("effort") == "high")
     assert (await hub.get_session(sid))["config"] == {"model": "big", "effort": "high"}
+
+
+async def test_effort_pick_survives_the_model_switch(hub):
+    # The agent starts on "small" with effort high (its own setting), so the pick equals the new session's value;
+    # switching to "big" then resets effort to default. Krewd must still send the pick after the switch.
+    session = await hub.create_session("first calls", engine="seeded", config={"model": "big", "effort": "high"})
+    sid = uuid.UUID(session["id"])
+    text = await wait_for(hub, sid, "text", lambda p: "calls=" in p["text"])
+    assert "calls=model:big,effort:high" in text["text"]  # the model first, then the effort
+    await wait_for(hub, sid, "turn_end")
+    current = {o["id"]: o["current"] for o in (await hub.get_session(sid))["config_options"]}
+    assert current == {"model": "big", "effort": "high"}
+
+
+async def test_new_chat_shows_its_picks_from_the_start(hub):
+    for _ in range(100):  # the agent's options are known once it was probed
+        if next(e for e in hub.engines() if e["id"] == "seeded")["config_options"]:
+            break
+        await asyncio.sleep(0.05)
+    session = await hub.create_session("first", engine="seeded", config={"model": "big", "effort": "high"})
+    picks = {"model": "big", "effort": "high"}
+    assert {o["id"]: o["current"] for o in session["config_options"]} == picks
+    sid = uuid.UUID(session["id"])
+    await wait_for(hub, sid, "turn_end")
+    # Never the agent's default for a moment: every state of the chat the apps were sent shows the picks.
+    shown = [{o["id"]: o["current"] for o in e["payload"]["config_options"] or []}
+             for e in await hub.events(0, sid) if e["kind"] == "session"]
+    assert shown and all(s == picks for s in shown), shown
 
 
 async def test_config_picks_return_after_agent_restart(hub):

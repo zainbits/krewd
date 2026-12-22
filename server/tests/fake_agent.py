@@ -32,8 +32,19 @@ MODELS = ["gw-small", "gw-big"] if os.environ.get("ANTHROPIC_AUTH_TOKEN") or os.
     else ["small", "big"]
 
 
+# The effort a new session starts with for the first model, like Claude Code's per-model effort settings
+# (FAKE_SEED_EFFORT="high"). Switching model resets an effort that was not picked to that model's own ("default" for
+# the others), as claude-agent-acp does; a picked one is kept.
+SEED_EFFORT = os.environ.get("FAKE_SEED_EFFORT", "default")
+pinned: set[str] = set()
+
+
+def seed_effort(model: str) -> str:
+    return SEED_EFFORT if model == MODELS[0] else "default"
+
+
 def config_options(sid: str) -> list[dict]:
-    values = config.setdefault(sid, {"model": MODELS[0], "effort": "default"})
+    values = config.setdefault(sid, {"model": MODELS[0], "effort": seed_effort(MODELS[0])})
     return [
         {"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": values["model"],
          "options": [{"value": m, "name": m.title()} for m in MODELS]},
@@ -286,6 +297,10 @@ async def main() -> None:
             config_calls.append((sid, key, value))
             config_options(sid)
             config[sid][key] = value
+            if key == "effort":
+                (pinned.add if value != "default" else pinned.discard)(sid)
+            elif key == "model" and sid not in pinned:
+                config[sid]["effort"] = seed_effort(value)
             send({"jsonrpc": "2.0", "id": rid, "result": {"configOptions": config_options(sid)}})
         elif method == "session/delete":
             deleted.add(params["sessionId"])
