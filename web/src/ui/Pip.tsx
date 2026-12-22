@@ -34,7 +34,7 @@ export function BrowserPip({ chatId, tabId, label, live, top, bottom }: { chatId
   const [area, setArea] = useState({ w: 0, h: 0 })
   const [drag, setDrag] = useState<{ x: number; y: number } | null>(null)
   const [width, setWidth] = useState<number | null>(null)  // while resizing
-  const status = useTabStream(tabId, canvas, high, () => store.pipGone(tabId))
+  const status = useTabStream(tabId, canvas, high, () => store.pipGone(tabId))  // no full-size frames: it is small
   // Connecting (no picture yet), Reconnecting (a few failed tries), then why it stays down.
   const connecting = status === CONNECTING
 

@@ -3,10 +3,14 @@
  * a tab live (`/browser/<tab id>`): the server's screencast drawn on a canvas, with this computer's mouse, wheel and
  * keyboard going straight into the page (typed text is never kept anywhere), back, forward, reload, an address
  * field, new and closed tabs. While an agent's turn uses the tab it is view only, with Stop for that turn.
+ * The picture and the input share one socket per tab (`useTabStream`, docs/api.md "A tab's socket"): frames no
+ * larger than the canvas shows, each confirmed so a slow link gets a smaller picture instead of a late one, and
+ * input with no request per event.
  */
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useRef, useState, type MutableRefObject, type RefObject } from 'react'
 import { ArrowLeft, ArrowRight, ArrowClockwise, Broom, Plus, X, SquaresFour, DeviceMobile, Sparkle } from '@phosphor-icons/react'
 import { ApiError } from '../lib/api'
+import { canvasSize, parseTabFrame, type TabFrame } from '../lib/tabFrame'
 import { store, useStore } from '../lib/store'
 import { navigate } from './nav'
 import { Button, IconButton, Pill } from './kit'
@@ -170,56 +174,172 @@ async function readFrames(body: ReadableStream<Uint8Array>, onFrame: (jpeg: Uint
   }
 }
 
-/**
- * Streams a tab live onto [canvas]: reconnects after a drop, pauses while this browser tab is hidden, draws only the
- * newest frame when decoding falls behind. Returns what to say over it (null while frames arrive).
- */
 export const CONNECTING = 'Connecting to the tab…'
 
+/** Input up a tab's socket while it is open. False: not open, so the caller sends a request instead. */
+export interface TabLink {
+  input(event: Record<string, unknown>, onResult?: (result: { ok: boolean; status?: number; detail?: string }) => void): boolean
+}
+
+/** The socket ended before it was ready: an older server without it, or no connection (the old stream tells which). */
+class NoSocket extends Error {}
+
+/** The server sends a frame or a keepalive at least every 10 s: nothing for this long is a dead link. */
+const SILENT_MS = 30_000
+
 /**
- * Streams a tab into `canvas`. The status: CONNECTING before the first picture, "Reconnecting…" for the first failed
- * tries, then why it stays down ("No connection", "The browser is not running"); null while frames come.
+ * Streams a tab into `canvas`: reconnects after a drop, pauses while this browser tab is hidden, draws only the
+ * newest frame when decoding falls behind. The status: CONNECTING before the first picture, "Reconnecting…" for the
+ * first failed tries, then why it stays down ("No connection", "The browser is not running"); null while frames come.
+ * `sharp`: also a full-size frame once the page is still (the Browser page, not the small picture-in-picture).
+ * `link` is set while input can go up the same socket.
  */
-export function useTabStream(id: string, canvas: RefObject<HTMLCanvasElement | null>, high: boolean, onGone: () => void): string | null {
+export function useTabStream(
+  id: string, canvas: RefObject<HTMLCanvasElement | null>, high: boolean, onGone: () => void,
+  opts: { sharp?: boolean; link?: MutableRefObject<TabLink | null> } = {},
+): string | null {
   const [status, setStatus] = useState<string | null>(CONNECTING)
   const gone = useRef(onGone)
   gone.current = onGone
+  const sharp = !!opts.sharp
+  const link = opts.link
   useEffect(() => {
     setStatus(CONNECTING)
     let stopped = false
     let abort: AbortController | null = null
+    let socket: WebSocket | null = null
+    let noSocket = false  // an older server: the multipart stream, and a request per input
     let drawing = false
-    let waiting: { jpeg: Uint8Array<ArrayBuffer> } | null = null
-    const draw = async (jpeg: Uint8Array<ArrayBuffer>) => {
-      if (drawing) { waiting = { jpeg }; return }  // only the newest frame is drawn when decoding falls behind
+    let waiting: { picture: Uint8Array<ArrayBuffer>; frame: TabFrame | null } | null = null
+    let shown: { w: number; h: number } | null = null  // the viewport the canvas was sized for
+
+    // The pixels the picture covers on this screen: the server sends frames no larger.
+    const box = () => {
+      const r = canvas.current?.getBoundingClientRect()
+      const dpr = window.devicePixelRatio || 1
+      return r && r.width > 8 && r.height > 8 ? { width: Math.round(r.width * dpr), height: Math.round(r.height * dpr) } : { width: 0, height: 0 }
+    }
+    const draw = async (picture: Uint8Array<ArrayBuffer>, frame: TabFrame | null) => {
+      if (drawing) { waiting = { picture, frame }; return }  // only the newest frame is drawn when decoding falls behind
       drawing = true
       try {
-        const pic = await createImageBitmap(new Blob([jpeg], { type: 'image/jpeg' }))
+        const pic = await createImageBitmap(new Blob([picture], { type: frame?.mime ?? 'image/jpeg' }))
         const c = canvas.current
         if (c && !stopped) {
-          if (c.width !== pic.width || c.height !== pic.height) { c.width = pic.width; c.height = pic.height }
-          c.getContext('2d')?.drawImage(pic, 0, 0)
+          // The canvas keeps one size while frames come smaller (the page moves) and full size (it is still), so
+          // nothing around it jumps; it grows only for a picture larger than it, and follows a new layout.
+          const want = (frame && canvasSize(frame.w, frame.h)) || { width: pic.width, height: pic.height }
+          const sameView = frame && shown && shown.w === frame.w && shown.h === frame.h
+          const width = sameView ? Math.max(c.width, pic.width) : Math.max(want.width, pic.width)
+          const height = sameView ? Math.max(c.height, pic.height) : Math.max(want.height, pic.height)
+          if (c.width !== width || c.height !== height) { c.width = width; c.height = height }
+          shown = frame ? { w: frame.w, h: frame.h } : null
+          const ctx = c.getContext('2d')
+          if (ctx) { ctx.imageSmoothingQuality = 'high'; ctx.drawImage(pic, 0, 0, c.width, c.height) }
         }
         pic.close()
         setStatus(null)
       } catch { /* a broken frame: the next one comes */ }
+      // Confirmed once drawn (a frame skipped for a newer one is confirmed by that one's number): the server
+      // sends the next only while few are unconfirmed, which is how it learns what the link carries.
+      if (frame && socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'ack', n: frame.n }))
       drawing = false
       const next = waiting
       waiting = null
-      if (next) void draw(next.jpeg)
+      if (next) void draw(next.picture, next.frame)
     }
+
+    /** The tab's socket: resolves never, rejects when it ends (NoSocket when it never got ready). */
+    const runSocket = (token: string, onReady: () => void) => new Promise<void>((_, reject) => {
+      let ready = false
+      let nextId = 1
+      const results = new Map<number, (r: any) => void>()
+      let silent: ReturnType<typeof setTimeout> | undefined
+      let sizeTimer: ReturnType<typeof setTimeout> | undefined
+      const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/browser/tabs/${encodeURIComponent(id)}/live`)
+      ws.binaryType = 'arraybuffer'
+      socket = ws
+      const watch = new ResizeObserver(() => {
+        clearTimeout(sizeTimer)
+        sizeTimer = setTimeout(() => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'size', ...box() })) }, 250)
+      })
+      const end = (e: Error) => {
+        clearTimeout(silent); clearTimeout(sizeTimer)
+        watch.disconnect()
+        if (link && link.current === mine) link.current = null
+        if (socket === ws) socket = null
+        try { ws.close() } catch { /* already closed */ }
+        reject(e)
+      }
+      const heard = () => {
+        clearTimeout(silent)
+        silent = setTimeout(() => end(new Error('The live view went silent')), SILENT_MS)
+      }
+      const mine: TabLink = {
+        input(event, onResult) {
+          if (ws.readyState !== WebSocket.OPEN || !ready) return false
+          const message: Record<string, unknown> = { type: 'input', event }
+          if (onResult) { message.id = nextId; results.set(nextId++, onResult) }
+          ws.send(JSON.stringify(message))
+          return true
+        },
+      }
+      heard()
+      ws.onopen = () => ws.send(JSON.stringify({ type: 'hello', token, quality: high ? 'high' : 'standard', sharp, ...box() }))
+      ws.onmessage = (m) => {
+        heard()
+        if (typeof m.data !== 'string') {
+          const frame = parseTabFrame(m.data as ArrayBuffer)
+          if (frame) void draw(frame.picture, frame)
+          return
+        }
+        let msg: any
+        try { msg = JSON.parse(m.data) } catch { return }
+        if (msg.type === 'ready') {
+          ready = true
+          onReady()
+          if (link) link.current = mine
+          if (canvas.current) watch.observe(canvas.current)
+        } else if (msg.type === 'keepalive') {
+          ws.send(JSON.stringify({ type: 'alive' }))
+        } else if (msg.type === 'result') {
+          const done = results.get(msg.id)
+          results.delete(msg.id)
+          done?.(msg)
+        } else if (msg.type === 'error') {
+          end(new ApiError(msg.status ?? 0, msg.detail ?? 'The live view stopped'))
+        }
+      }
+      ws.onerror = () => { /* onclose follows */ }
+      ws.onclose = () => end(ready ? new Error('The live view closed') : new NoSocket())
+    })
+
     const run = async () => {
+      let fresh = false
       for (let attempt = 0; !stopped; attempt++) {
         if (document.visibilityState !== 'visible') { await new Promise((r) => setTimeout(r, 500)); continue }
         abort = new AbortController()
         try {
-          const res = await store.api.fetch('GET', `/api/browser/tabs/${encodeURIComponent(id)}/stream?quality=${high ? 'high' : 'standard'}`,
+          if (!noSocket) {
+            const token = await store.api.bearer(fresh)
+            fresh = false
+            try {
+              await runSocket(token, () => { attempt = 0 })
+            } catch (e) {
+              if (!(e instanceof NoSocket) || stopped || abort.signal.aborted) throw e
+              // Not even a hello: if the old stream works, this is a server older than 0.57; if not, no connection.
+            }
+          }
+          const size = box()
+          const res = await store.api.fetch('GET', `/api/browser/tabs/${encodeURIComponent(id)}/stream?quality=${high ? 'high' : 'standard'}&width=${size.width}&height=${size.height}`,
             { signal: abort.signal, timeoutMs: 24 * 3600_000, retry: false })
           attempt = 0
-          await readFrames(res.body!, (jpeg) => void draw(jpeg))
+          noSocket = true
+          await readFrames(res.body!, (jpeg) => void draw(jpeg, null))
         } catch (e) {
           if (stopped) return
           if (e instanceof ApiError && e.status === 404) { gone.current(); return }
+          if (e instanceof ApiError && e.status === 401) fresh = true  // the session ran out: a new one next time
           if (!(abort.signal.aborted)) {
             const down = !(e instanceof ApiError) ? 'No connection'
               : e.status === 503 ? 'The browser is not running' : e instanceof Error ? e.message : 'The live view stopped'
@@ -229,11 +349,12 @@ export function useTabStream(id: string, canvas: RefObject<HTMLCanvasElement | n
         if (!stopped) await new Promise((r) => setTimeout(r, Math.min(8000, 600 * 2 ** attempt)))
       }
     }
-    const visible = () => { if (document.visibilityState !== 'visible') abort?.abort() }
+    const hide = () => { abort?.abort(); try { socket?.close() } catch { /* already closed */ } }
+    const visible = () => { if (document.visibilityState !== 'visible') hide() }
     document.addEventListener('visibilitychange', visible)
     void run()
-    return () => { stopped = true; abort?.abort(); document.removeEventListener('visibilitychange', visible) }
-  }, [id, high])
+    return () => { stopped = true; hide(); document.removeEventListener('visibilitychange', visible) }
+  }, [id, high, sharp, link])
   return status
 }
 
@@ -254,9 +375,11 @@ function LiveTab({ id, tabs, reason, reload }: { id: string; tabs: Tab[]; reason
   useEffect(() => { if (!viewOnly) setBlocked(null) }, [viewOnly])
   useEffect(() => { if (tabs.length && !tab && !reason) setGone(true) }, [tabs, tab, reason])
 
-  const status = useTabStream(id, canvas, high, () => setGone(true))
+  const link = useRef<TabLink | null>(null)
+  const status = useTabStream(id, canvas, high, () => setGone(true), { sharp: true, link })
 
-  // Input goes out one request at a time, in order; pointer moves in a row collapse into the newest.
+  // Input goes up the tab's socket, where the server does it in order and merges what queues up. Without the
+  // socket (an older server, or it just dropped): one request at a time, pointer moves in a row collapsed.
   const queue = useRef<Record<string, unknown>[]>([])
   const sending = useRef(false)
   const pump = useCallback(async () => {
@@ -278,6 +401,14 @@ function LiveTab({ id, tabs, reason, reload }: { id: string; tabs: Tab[]; reason
   }, [id, reload])
   const send = useCallback((e: Record<string, unknown>) => {
     if (viewOnly) return
+    // Moves and scrolls want no answer; the rest hear when the tab is closed or an agent has taken it.
+    const quiet = e.type === 'scroll' || (e.type === 'mouse' && e.action === 'move')
+    const sent = !queue.current.length && !sending.current && link.current?.input(e, quiet ? undefined : (r) => {
+      if (r.ok) return
+      if (r.status === 409) { setBlocked(r.detail ?? null); reload() }
+      else if (r.status === 404) setGone(true)
+    })
+    if (sent) return
     const q = queue.current
     const last = q[q.length - 1]
     if (e.type === 'mouse' && e.action === 'move' && last?.type === 'mouse' && last.action === 'move') q[q.length - 1] = e
@@ -363,7 +494,7 @@ function LiveTab({ id, tabs, reason, reload }: { id: string; tabs: Tab[]; reason
             <DeviceMobile /> Phone layout · use desktop
           </Pill>
         )}
-        <Pill title="Picture quality (high: 60 fps, sharper; more data)" onClick={() => store.setPref('browser_high_quality', !high)}>{high ? 'High quality' : 'Standard'}</Pill>
+        <Pill title="Picture quality (high: sharper, up to 60 fps; more data)" onClick={() => store.setPref('browser_high_quality', !high)}>{high ? 'High quality' : 'Standard'}</Pill>
         <IconButton label="Close the tab" disabled={viewOnly} onClick={close}><X /></IconButton>
       </div>
       {(viewOnly || blocked) && (

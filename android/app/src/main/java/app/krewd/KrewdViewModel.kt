@@ -63,6 +63,7 @@ import app.krewd.data.EngineDefaults
 import app.krewd.data.EngineInfo
 import app.krewd.data.Event
 import app.krewd.data.FrameStream
+import app.krewd.data.TabLive
 import app.krewd.data.PendingFile
 import app.krewd.data.ImageRef
 import app.krewd.data.isImageFile
@@ -102,6 +103,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -265,6 +267,12 @@ data class UiState(
     }
 }
 
+/** The picture-in-picture's size in pixels until it has measured itself (the server sends frames no larger). */
+private const val PIP_BOX = 480
+
+/** How long the app keeps to the old stream after a server said it has no tab socket, before it asks again. */
+private const val NO_TAB_LIVE_MS = 10 * 60_000L
+
 const val NEW_DRAFT = "new"
 
 /** Files shared into Krewd from another app before a chat is picked for them (kept like any draft). */
@@ -385,6 +393,15 @@ class KrewdViewModel(private val app: Application) {
     val frame: StateFlow<BrowserFrame?> = _frame.asStateFlow()
     private var streamJob: Job? = null
     @Volatile private var stream: FrameStream? = null
+    /** The watched tab's socket while it is open: its frames come down it and its input goes up it. */
+    @Volatile private var tabLive: TabLive? = null
+    /** A server older than 0.57 has no tab socket: until this time the stream and the input take the old ways. */
+    @Volatile private var noTabLiveUntil = 0L
+    /** Whether the stream is the Browser screen's (full-size frames once the page is still) or the picture-in-picture's. */
+    @Volatile private var streamSharp = true
+    /** The pixels the watched tab's picture covers: the server sends frames no larger. */
+    @Volatile private var streamBox = 0 to 0
+    private var screenBox: Pair<Int, Int>? = null
     @Volatile private var watched: String? = null
     private val tabOrder = ArrayList<String>()
 
@@ -812,6 +829,7 @@ class KrewdViewModel(private val app: Application) {
                 val version = if (stale || !useLive) load(client) else ""
                 api = client
                 // A live view asked for while offline, or still on the last connection's address, starts on this one.
+                noTabLiveUntil = 0L  // a new connection may be to an updated server: ask for the tab socket again
                 launchMain { watched?.let { if (inForeground && api === client) startStream(client, it, keepFrame = true) } }
                 wakeOutbox()
                 registerPush(client)
@@ -3250,7 +3268,7 @@ class KrewdViewModel(private val app: Application) {
         openSession(sessionId)
     }
 
-    /** Standard (30 fps) or high quality live view; the stream restarts with the new setting. */
+    /** Standard (up to 30 fps) or high quality (sharper, up to 60 fps) live view; the stream restarts with the new setting. */
     fun setHighQuality(on: Boolean) {
         prefs.setHighQuality(on)
         _state.update { it.copy(highQuality = on) }
@@ -3293,10 +3311,16 @@ class KrewdViewModel(private val app: Application) {
         s.copy(pipTabs = s.pipTabs - sessionId, pipHidden = if (key != null) s.pipHidden + (sessionId to key) else s.pipHidden)
     }
 
-    /** Streams [tabId] live into [frame], for whichever screen shows it. One stream at a time. */
-    fun watchTab(tabId: String) {
-        if (watched == tabId && streamJob?.isActive == true) return
+    /**
+     * Streams [tabId] live into [frame], for whichever screen shows it. One stream at a time. [sharp]: the Browser
+     * screen, which also gets a full-size frame once the page is still (the picture-in-picture does not).
+     */
+    fun watchTab(tabId: String, sharp: Boolean = true) {
+        if (watched == tabId && streamJob?.isActive == true && sharp == streamSharp) return
         watched = tabId
+        streamSharp = sharp
+        // Until the screen has measured itself ([streamSize]): the Browser screen's last size, else the display's.
+        streamBox = if (sharp) screenBox ?: app.resources.displayMetrics.let { it.widthPixels to it.heightPixels } else PIP_BOX to PIP_BOX
         val client = api
         if (client == null) {
             // Offline (starting up or reconnecting): the stream starts when the connection is back.
@@ -3306,11 +3330,26 @@ class KrewdViewModel(private val app: Application) {
         startStream(client, tabId)
     }
 
-    fun unwatch(tabId: String) {
-        if (watched != tabId) return
+    /** [sharp] as given to [watchTab]: a screen that leaves late does not end the stream the next one has taken over. */
+    fun unwatch(tabId: String, sharp: Boolean = true) {
+        if (watched != tabId || sharp != streamSharp) return
         watched = null
         stopStream()
         _frame.value = null
+    }
+
+    /** The watched tab's picture now covers [width] x [height] pixels (measured, zoomed, rotated, resized). */
+    fun streamSize(tabId: String, width: Int, height: Int) {
+        if (watched != tabId || width <= 0 || height <= 0) return
+        val box = width to height
+        if (streamSharp) screenBox = box
+        if (box == streamBox) return
+        streamBox = box
+        val live = tabLive ?: return
+        scope.launch(Dispatchers.IO) {
+            // A failed send means the socket is going: the next one says hello with this size.
+            runCatching { live.resize(width, height) }
+        }
     }
 
     // Input goes out one request at a time, in order; pointer moves are merged so only the latest is sent.
@@ -3336,6 +3375,18 @@ class KrewdViewModel(private val app: Application) {
                 val next = synchronized(inputQueue) { inputQueue.removeFirstOrNull() } ?: break
                 val client = api ?: continue
                 try {
+                    // Up the tab's socket when it is open: no request per event, and the server does them in order,
+                    // merging what queues up. Otherwise (an older server, or the socket just dropped) a request each.
+                    val live = tabLive?.takeIf { it.tabId == next.first && !it.closed }
+                    val sent = live != null && runCatching {
+                        live.input(next.second, next.third?.let { callback ->
+                            { result: JSONObject ->
+                                if (result.optBoolean("ok")) launchMain { callback(result) }
+                                else if (result.optInt("status") == 404) refreshTabs()
+                            }
+                        })
+                    }.isSuccess
+                    if (sent) continue
                     val result = client.browserInput(next.first, next.second)
                     next.third?.let { callback -> launchMain { callback(result) } }
                 } catch (e: ApiException) {
@@ -3355,16 +3406,48 @@ class KrewdViewModel(private val app: Application) {
             var failures = 0
             while (watched == tabId) {
                 try {
-                    val s = (api ?: client).openBrowserStream(tabId, _state.value.highQuality)
-                    stream = s
-                    s.read { frame ->
+                    val onFrame = { frame: BrowserFrame ->
                         failures = 0
                         if (watched == tabId) _frame.value = frame
                         if (_state.value.streamError != null) _state.update { it.copy(streamError = null, streamFailures = 0) }
                     }
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    val live = if (now < noTabLiveUntil) null else try {
+                        val box = streamBox
+                        (api ?: client).openTabLive(tabId, _state.value.highQuality, box.first, box.second, streamSharp, Timing.CONNECT_TIMEOUT_MS)
+                    } catch (e: LiveSocket.Refused) {
+                        if (e.status != 403 && e.status != 404) throw e
+                        // A server without the tab socket (older than 0.57): the old stream, and ask again later.
+                        noTabLiveUntil = now + NO_TAB_LIVE_MS
+                        null
+                    }
+                    if (live != null) {
+                        // Stopped while the socket was opening (opening cannot be interrupted): not this stream's any more.
+                        if (!isActive) {
+                            live.close()
+                            break
+                        }
+                        tabLive = live
+                        try {
+                            // The size may have been measured while the socket opened.
+                            val box = streamBox
+                            if (watched == tabId) live.resize(box.first, box.second)
+                            live.read(onFrame)
+                        } finally {
+                            if (tabLive === live) tabLive = null
+                            live.close()
+                        }
+                    } else {
+                        val box = streamBox
+                        val s = (api ?: client).openBrowserStream(tabId, _state.value.highQuality, box.first, box.second)
+                        stream = s
+                        s.read(onFrame)
+                    }
                 } catch (e: Exception) {
-                    if (watched != tabId) break
+                    if (watched != tabId || !isActive) break  // stopped on purpose: nothing failed
                     failures++
+                    // The phone's session ran out while the tab was open: the next try signs in again.
+                    if (e is ApiException && e.code == 401) (api ?: client).dropSession()
                     val gone = e is ApiException && e.code == 404
                     val why = when {
                         gone -> "That tab is closed"
@@ -3391,8 +3474,13 @@ class KrewdViewModel(private val app: Application) {
         streamJob = null
         val s = stream
         stream = null
-        // disconnect() unblocks the reading thread; do it off the main thread.
-        if (s != null) scope.launch(Dispatchers.IO) { runCatching { s.close() } }
+        val live = tabLive
+        tabLive = null
+        // Closing unblocks the reading thread; do it off the main thread.
+        if (s != null || live != null) scope.launch(Dispatchers.IO) {
+            runCatching { s?.close() }
+            runCatching { live?.close() }
+        }
     }
 
     // security: this phone's keys, the owner's security key, fingerprint-signed requests

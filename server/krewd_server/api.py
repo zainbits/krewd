@@ -21,7 +21,7 @@ from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 from . import __version__, tls
 from .asks import DEFAULT_SECONDS as ASK_SECONDS, MAX_SECONDS as ASK_MAX_SECONDS, Ask, Asks, location_text
@@ -31,7 +31,7 @@ from .security import Principal, Security, SecurityError
 from . import files as shared_files
 from .attachments import TooLarge
 from .downloads import Downloads, TooMany, clean_name
-from .browser import BrowserUnavailable, TabGone
+from .browser import KEEPALIVE, BrowserUnavailable, TabGone, Viewer, merge_inputs
 from .browsers import MAIN, BrowserError, Fleet, valid_name
 from .hub import Conflict, Hub, NotFound, TabTaken
 from .alerts import LEVELS, Invalid as AlertInvalid
@@ -50,6 +50,11 @@ LIVE_HELLO_SECONDS = 10
 LIVE_IDLE_SECONDS = 600
 LIVE_SEND_SECONDS = 20
 LIVE_WAIT_SECONDS = 300
+# A tab's socket (/api/browser/tabs/{id}/live): the client confirms every frame and answers the keepalive sent
+# every 10 s of stillness, so one silent for TAB_LIVE_IDLE_SECONDS is gone. Input that queues up faster than
+# Brave takes it is merged (browser.merge_inputs); more than TAB_INPUT_QUEUE waiting is not a person.
+TAB_LIVE_IDLE_SECONDS = 45
+TAB_INPUT_QUEUE = 256
 # A phone's link (/api/phone/link) pings every 60 s (20 s while it is in use): one silent this long is gone.
 PHONE_LINK_IDLE_SECONDS = 150
 # The clients' connection logs (temporary, for debugging reconnects): one line per entry, the file kept small.
@@ -2011,10 +2016,13 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
         return {"ok": True}
 
     @app.get("/api/browser/tabs/{tab_id}/stream", dependencies=auth)
-    async def browser_stream(tab_id: str, quality: Literal["standard", "high"] = "standard") -> StreamingResponse:
+    async def browser_stream(tab_id: str, quality: Literal["standard", "high"] = "standard",
+                             width: int = Query(0, ge=0, le=16384), height: int = Query(0, ge=0, le=16384),
+                             ) -> StreamingResponse:
+        """The tab as a multipart JPEG stream. The tab's socket (below) is the better way: it adapts to the link."""
         if tab_id not in {t["id"] for t in await fleet.tabs()}:
             raise TabGone(tab_id)
-        frames = (await fleet.browser_of(tab_id)).stream(tab_id, quality)
+        frames = (await fleet.browser_of(tab_id)).stream(tab_id, Viewer(quality, width, height))
 
         async def body():
             try:
@@ -2032,6 +2040,161 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
         return StreamingResponse(
             body(), media_type="multipart/x-mixed-replace; boundary=frame", headers={"Cache-Control": "no-store"}
         )
+
+    @app.websocket("/api/browser/tabs/{tab_id}/live")
+    async def browser_live(ws: WebSocket, tab_id: str) -> None:
+        """A tab on one socket: its picture down, input up (docs/api.md, "A tab's socket").
+
+        The client's first message is `{"type": "hello", "token", "quality", "width", "height", "sharp"}`. Frames
+        are binary messages (a 2-byte header length, the header as JSON, the JPEG); the client confirms each with
+        `{"type": "ack", "n"}`, which is what lets the server send no more than the link carries. Input is
+        `{"type": "input", "event": {...}, "id"?}`, the event as for POST .../input, done in order without a
+        request each; one with an `id` is answered by `{"type": "result", "id", ...}`.
+        """
+        await ws.accept()
+        host = ws.client.host if ws.client else None
+        tls_ = bool(ws.scope.get("krewd_tls"))
+        send_lock = asyncio.Lock()
+
+        async def send(message: dict[str, Any]) -> None:
+            async with send_lock:
+                await asyncio.wait_for(ws.send_json(message), LIVE_SEND_SECONDS)
+
+        async def refuse(status: int, detail: str) -> None:
+            with suppress(Exception):
+                await send({"type": "error", "status": status, "detail": detail})
+                await ws.close(4000 + status)
+
+        try:
+            hello = await asyncio.wait_for(ws.receive_json(), LIVE_HELLO_SECONDS)
+            if not isinstance(hello, dict) or hello.get("type") != "hello":
+                await ws.close(4400)
+                return
+            token = str(hello.get("token") or "")
+            try:
+                security.authenticate(token, host, tls_)
+                if tab_id not in {t["id"] for t in await fleet.tabs()}:
+                    raise TabGone(tab_id)
+                browser = await fleet.browser_of(tab_id)
+            except SecurityError as exc:
+                await refuse(exc.status, str(exc))
+                return
+            except TabGone:
+                await refuse(404, "that tab is closed")
+                return
+            except BrowserUnavailable as exc:
+                await refuse(503, str(exc))
+                return
+
+            def size(message: dict[str, Any]) -> tuple[int, int]:
+                try:
+                    return int(message.get("width") or 0), int(message.get("height") or 0)
+                except (TypeError, ValueError):
+                    return 0, 0
+
+            viewer = Viewer(str(hello.get("quality") or "standard"), *size(hello), sharp=bool(hello.get("sharp")),
+                            acks=True)
+            inputs: asyncio.Queue[tuple[Any, dict[str, Any]]] = asyncio.Queue()
+            await send({"type": "ready", "version": __version__})
+
+            async def pump() -> None:
+                frames = browser.stream(tab_id, viewer)
+                try:
+                    async for frame in frames:
+                        if frame is KEEPALIVE:
+                            security.authenticate(token, host, tls_)  # a session that ran out ends the stream
+                            await send({"type": "keepalive"})
+                            continue
+                        head = json.dumps({
+                            "n": frame.number, "w": round(frame.width), "h": round(frame.height),
+                            "view": "vertical" if frame.emulated else "horizontal", "sy": round(frame.scroll_y),
+                            "ch": round(frame.content_height), "sharp": frame.sharp, "mime": frame.mime,
+                        }, separators=(",", ":")).encode()
+                        async with send_lock:
+                            await asyncio.wait_for(
+                                ws.send_bytes(len(head).to_bytes(2, "big") + head + frame.jpeg), LIVE_SEND_SECONDS)
+                finally:
+                    await frames.aclose()
+
+            async def listen() -> None:
+                while True:
+                    message = await asyncio.wait_for(ws.receive_json(), TAB_LIVE_IDLE_SECONDS)
+                    kind = message.get("type") if isinstance(message, dict) else None
+                    if kind == "ack":
+                        with suppress(TypeError, ValueError):
+                            viewer.acked(int(message.get("n")), time.monotonic())
+                    elif kind == "input":
+                        security.authenticate(token, host, tls_)
+                        reply = message.get("id")
+                        try:
+                            event = BrowserInput.model_validate(message.get("event")).model_dump(exclude_none=True)
+                        except ValidationError:
+                            if reply is not None:
+                                await send({"type": "result", "id": reply, "ok": False, "status": 422,
+                                            "detail": "not an input event"})
+                            continue
+                        if inputs.qsize() >= TAB_INPUT_QUEUE:
+                            await refuse(429, "too much input waiting")
+                            return
+                        inputs.put_nowait((reply, event))
+                    elif kind == "size":
+                        quality = message.get("quality")
+                        changed = viewer.resize(*size(message))
+                        if quality in ("standard", "high") and quality != viewer.quality:
+                            viewer.quality, changed = quality, True
+                        if isinstance(message.get("sharp"), bool) and message["sharp"] != viewer.sharp:
+                            viewer.sharp, changed = message["sharp"], True
+                        if changed:
+                            await browser.retune(tab_id)
+                    # "alive" (the answer to a keepalive) and anything unknown only show the client is there.
+
+            async def act() -> None:
+                while True:
+                    batch = [await inputs.get()]
+                    while not inputs.empty():
+                        batch.append(inputs.get_nowait())
+                    for reply, event in merge_inputs(batch):
+                        answer: dict[str, Any]
+                        try:
+                            not_while_agent(tab_id)
+                            answer = {"ok": True, **await browser.input(tab_id, event)}
+                        except HTTPException as exc:
+                            answer = {"ok": False, "status": exc.status_code, "detail": str(exc.detail)}
+                        except ValueError as exc:
+                            answer = {"ok": False, "status": 422, "detail": str(exc)}
+                        except (RuntimeError, TimeoutError):  # Brave refused the event or did not answer
+                            answer = {"ok": False, "status": 502, "detail": "the browser did not take that"}
+                        if reply is not None:
+                            await send({"type": "result", "id": reply, **answer})
+
+            tasks = [asyncio.create_task(pump()), asyncio.create_task(listen()), asyncio.create_task(act())]
+            try:
+                done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+            for task in done:
+                exc = task.exception()
+                if isinstance(exc, SecurityError):
+                    await refuse(exc.status, str(exc))
+                elif isinstance(exc, TabGone) or (exc is None and task is tasks[0]):  # the stream ended with its tab
+                    await refuse(404, "that tab is closed")
+                elif isinstance(exc, BrowserUnavailable):
+                    await refuse(503, str(exc))
+                elif isinstance(exc, (ValueError, KeyError)):  # not JSON, or not a text message
+                    with suppress(Exception):
+                        await ws.close(4400)
+                elif exc and not isinstance(exc, (WebSocketDisconnect, TimeoutError, ConnectionError)):
+                    log.warning("tab socket from %s ended: %r", host, exc)
+        except (WebSocketDisconnect, TimeoutError, ConnectionError):
+            pass
+        except ValueError:  # not JSON
+            with suppress(Exception):
+                await ws.close(4400)
+        finally:
+            with suppress(Exception):
+                await ws.close()
 
     @app.get("/api/browser/tabs/{tab_id}/snapshot", dependencies=auth)
     async def browser_snapshot(tab_id: str, width: int = Query(360, ge=80, le=1280)) -> Response:

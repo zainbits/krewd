@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.krewd.KrewdViewModel
 import app.krewd.R
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -98,11 +99,11 @@ fun BrowserPip(
     val streamError by remember { viewModel.state.map { it.streamError }.distinctUntilChanged() }.collectAsStateWithLifecycle(null)
     val failures by remember { viewModel.state.map { it.streamFailures }.distinctUntilChanged() }.collectAsStateWithLifecycle(0)
     DisposableEffect(tabId) {
-        viewModel.watchTab(tabId)
-        onDispose { viewModel.unwatch(tabId) }
+        viewModel.watchTab(tabId, sharp = false)
+        onDispose { viewModel.unwatch(tabId, sharp = false) }
     }
     val current = frame?.takeIf { it.tabId == tabId }
-    val ratio = current?.let { it.bitmap.width.toFloat() / it.bitmap.height } ?: (16f / 9f)
+    val ratio = current?.ratio ?: (16f / 9f)
     val wide = ratio >= 1f
     var wideWidth by remember { mutableStateOf(viewModel.pipSize(wide = true).dp) }
     var tallHeight by remember { mutableStateOf(viewModel.pipSize(wide = false).dp) }
@@ -120,6 +121,13 @@ fun BrowserPip(
         val height = if (wide) side / ratio else side
         val maxX = with(density) { (roomW - width).toPx() }.coerceAtLeast(0f)
         val maxY = with(density) { (roomH - height).toPx() }.coerceAtLeast(0f)
+        // The server sends frames no larger than this small picture (once a pinch that resizes it has settled).
+        val widthPx = with(density) { width.toPx() }.roundToInt()
+        val heightPx = with(density) { height.toPx() }.roundToInt()
+        LaunchedEffect(tabId, widthPx, heightPx) {
+            delay(300)
+            viewModel.streamSize(tabId, widthPx, heightPx)
+        }
         val fit by rememberUpdatedState(PipFit(wide, side, maxSide, maxX, maxY))
         var corner by remember { mutableStateOf(Offset(1f, 0f)) } // top right
         val position = remember { Animatable(Offset(maxX, 0f), Offset.VectorConverter) }

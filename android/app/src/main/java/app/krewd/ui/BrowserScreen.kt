@@ -628,7 +628,7 @@ private fun ControlsRow(
                 KrewdMenuHeader("Display")
                 KrewdMenuItem("Horizontal (1080p)", checked = !vertical, enabled = !viewOnly) { menu = false; onVertical(false) }
                 KrewdMenuItem("Vertical (fits the phone)", checked = vertical, enabled = !viewOnly) { menu = false; onVertical(true) }
-                KrewdMenuItem("High quality (60 fps)", checked = highQuality) { menu = false; onHighQuality(!highQuality) }
+                KrewdMenuItem("High quality (up to 60 fps)", checked = highQuality) { menu = false; onHighQuality(!highQuality) }
                 KrewdMenuDivider()
                 KrewdMenuHeader("Input")
                 KrewdMenuItem("Cursor", checked = cursor) { menu = false; onCursor(true) }
@@ -746,6 +746,16 @@ private fun LiveView(
             if (before != null && before != box && vertical) viewModel.applyView(tab.id, true, box.first, box.second, box.third)
         }
 
+        var zoom by remember(tab.id) { mutableFloatStateOf(1f) }
+        // The server sends frames no larger than the picture is here: this box, times the zoom once a pinch has
+        // settled. (Once the page is still it sends one full-size frame anyway, so zooming in stays sharp.)
+        val boxWPx = with(density) { boxW.toPx() }
+        val boxHPx = with(density) { boxH.toPx() }
+        LaunchedEffect(tab.id, boxWPx, boxHPx, zoom) {
+            delay(250)
+            viewModel.streamSize(tab.id, (boxWPx * zoom).roundToInt(), (boxHPx * zoom).roundToInt())
+        }
+
         if (current == null) {
             Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 CircularProgressIndicator()
@@ -753,13 +763,12 @@ private fun LiveView(
             }
             return@BoxWithConstraints
         }
-        val ratio = current.bitmap.width.toFloat() / current.bitmap.height
+        val ratio = current.ratio
         val fitW = if (ratio > boxW / boxH) boxW else boxH * ratio
         val fitH = if (ratio > boxW / boxH) boxW / ratio else boxH
         val wPx = with(density) { fitW.toPx() }
         val hPx = with(density) { fitH.toPx() }
 
-        var zoom by remember(tab.id) { mutableFloatStateOf(1f) }
         var panX by remember(tab.id) { mutableFloatStateOf(0f) }
         var panY by remember(tab.id) { mutableFloatStateOf(0f) }
         if (vertical && zoom != 1f) { zoom = 1f; panX = 0f; panY = 0f }

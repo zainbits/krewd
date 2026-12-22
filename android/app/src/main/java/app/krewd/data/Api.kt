@@ -527,6 +527,25 @@ class KrewdApi(
         return socket
     }
 
+    /**
+     * Opens a tab's socket (/api/browser/tabs/{id}/live, see docs/api.md "A tab's socket") and says hello with this
+     * phone's session and the picture it can show: [width] x [height] pixels, [sharp] for a full-size frame once the
+     * page is still. Throws [LiveSocket.Refused] (403 or 404) from a server older than 0.57, which has no such socket.
+     */
+    fun openTabLive(tabId: String, high: Boolean, width: Int, height: Int, sharp: Boolean, timeoutMs: Int): TabLive {
+        val socket = LiveSocket.connect(baseUrl.trimEnd('/') + "/api/browser/tabs/$tabId/live", pin, timeoutMs)
+        try {
+            socket.send(
+                JSONObject().put("type", "hello").put("token", bearer()).put("quality", if (high) "high" else "standard")
+                    .put("width", width).put("height", height).put("sharp", sharp).toString(),
+            )
+        } catch (e: Exception) {
+            socket.close()
+            throw e
+        }
+        return TabLive(socket, tabId)
+    }
+
     /** The session ran out while the live connection was open (its `error` said 401): the next [openLive] makes a new one. */
     fun dropSession() {
         if (creds.paired) creds.session = null
@@ -826,10 +845,13 @@ class KrewdApi(
     fun decide(id: String, optionId: String): Approval =
         Approval.from(obj("POST", "/api/approvals/$id", JSONObject().put("option_id", optionId)))
 
-    /** Opens the live JPEG stream of one browser tab; read it with [FrameStream.read] off the main thread. */
-    fun openBrowserStream(tabId: String, high: Boolean = false): FrameStream {
+    /**
+     * Opens the live JPEG stream of one browser tab; read it with [FrameStream.read] off the main thread. The way of
+     * servers older than 0.57: [openTabLive] is the one that adapts to the link.
+     */
+    fun openBrowserStream(tabId: String, high: Boolean = false, width: Int = 0, height: Int = 0): FrameStream {
         val quality = if (high) "high" else "standard"
-        val conn = open("$baseUrl/api/browser/tabs/$tabId/stream?quality=$quality")
+        val conn = open("$baseUrl/api/browser/tabs/$tabId/stream?quality=$quality&width=$width&height=$height")
         conn.connectTimeout = Timing.CONNECT_TIMEOUT_MS
         conn.readTimeout = 30_000 // the server repeats the last frame every 10 s
         conn.setRequestProperty("Authorization", "Bearer ${bearer()}")

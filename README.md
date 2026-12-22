@@ -47,8 +47,8 @@ them from anywhere.
 
 - **Tasks from your phone.** Type or attach files; watch live steps, a timer and the agent's
   current browser tab on the task card. Steer a running agent, queue the next message, or stop it.
-- **A live window into the agents' browser.** Watch the exact tab an agent works in at up to
-  60 fps, and take over with touch, a trackpad cursor and your keyboard when it needs a hand (a
+- **A live window into the agents' browser.** Watch the exact tab an agent works in, live and
+  sized to your screen and your connection, and take over with touch, a trackpad cursor and your keyboard when it needs a hand (a
   CAPTCHA, a choice). Picture-in-picture keeps it on screen inside a chat.
 - **Routines that think.** Not reminders: real agent runs on a schedule. Several named triggers per
   routine, bounded retries ("not yet, try again in 5 minutes"), notes the agent keeps for its next

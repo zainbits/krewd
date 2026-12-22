@@ -17,8 +17,9 @@ import javax.net.ssl.SSLSocket
 /**
  * A small WebSocket client (RFC 6455) for Krewd's live connection (/api/live), over the same TLS trust as every other
  * request ([Tls]: the server's own certificate by its pin, anything else through the system's authorities and host
- * name check). Text messages only, no extensions; the server's pings are answered, and the app sends its own
- * `{"type":"ping"}` messages to check the link (see KrewdViewModel). Blocking: [read] on one thread, [send] from any.
+ * name check). No extensions; the server's pings are answered, and the app sends its own `{"type":"ping"}` messages
+ * to check the link (see KrewdViewModel). Blocking: [read] (text only) or [readMessage] (text and binary: a tab's
+ * frames, see [TabLive]) on one thread, [send] from any.
  */
 class LiveSocket private constructor(private val socket: Socket) {
     private val input: InputStream = BufferedInputStream(socket.getInputStream())
@@ -28,10 +29,21 @@ class LiveSocket private constructor(private val socket: Socket) {
     @Volatile var closed = false
         private set
 
-    /** The next text message, blocking; throws when the connection ends (a close from the server too). */
+    /** A message from the server. */
+    sealed interface Message {
+        class Text(val text: String) : Message
+        class Binary(val bytes: ByteArray) : Message
+    }
+
+    /** The next text message, blocking (binary ones are skipped); throws when the connection ends (a close from the server too). */
     fun read(): String {
+        while (true) (readMessage() as? Message.Text)?.let { return it.text }
+    }
+
+    /** The next message, text or binary, blocking; throws when the connection ends (a close from the server too). */
+    fun readMessage(): Message {
         val message = ByteArrayOutputStream()
-        var reading = false
+        var kind = 0 // the opcode of the message being put together from its pieces, 0 between messages
         while (true) {
             val b0 = readByte()
             val b1 = readByte()
@@ -45,12 +57,19 @@ class LiveSocket private constructor(private val socket: Socket) {
             val payload = ByteArray(length.toInt()).also { readFully(it) }
             if (mask != null) for (i in payload.indices) payload[i] = (payload[i].toInt() xor mask[i % 4].toInt()).toByte()
             when (opcode) {
-                OP_TEXT, OP_CONTINUATION -> {
-                    if (opcode == OP_TEXT) { message.reset(); reading = true }
-                    if (!reading) throw IOException("live connection: continuation without a message")
+                OP_TEXT, OP_BINARY, OP_CONTINUATION -> {
+                    if (opcode != OP_CONTINUATION) {
+                        // A message in one piece (every frame of a tab is): no second copy of its bytes.
+                        if (fin) return if (opcode == OP_TEXT) Message.Text(String(payload, Charsets.UTF_8)) else Message.Binary(payload)
+                        message.reset()
+                        kind = opcode
+                    }
+                    if (kind == 0) throw IOException("live connection: continuation without a message")
                     message.write(payload)
                     if (message.size() > MAX_MESSAGE) throw IOException("live message too large")
-                    if (fin) return message.toString(Charsets.UTF_8.name())
+                    if (fin) {
+                        return if (kind == OP_TEXT) Message.Text(message.toString(Charsets.UTF_8.name())) else Message.Binary(message.toByteArray())
+                    }
                 }
                 OP_PING -> frame(OP_PONG, payload)
                 OP_PONG -> {}
@@ -61,7 +80,6 @@ class LiveSocket private constructor(private val socket: Socket) {
                     close()
                     throw Closed(code, reason)
                 }
-                OP_BINARY -> {} // not used by Krewd
                 else -> throw IOException("live connection: unknown frame $opcode")
             }
         }

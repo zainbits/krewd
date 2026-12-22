@@ -12,8 +12,10 @@ class FakeLink:
     def __init__(self, target_id: str):
         self.target_id = target_id
         self.emulated = False
-        self.viewers = 0
+        self.watching = []
         self.casting = None
+        self.still_task = None
+        self.frame = self.cast = None
         self.calls: list[tuple[str, dict]] = []
         self.ws = self
         self.closed = False
@@ -70,15 +72,15 @@ async def test_snapshot_of_a_watched_tab_is_its_live_frame(monkeypatch):
     b, link = make(monkeypatch)
     link.capture_lock = asyncio.Lock()
     link.idle_task = None
-    link.casting = "standard"
-    link.viewers = 1
+    link.casting = {"maxWidth": 1080}
+    link.watching = [object()]
     link.frame = Frame(b"live-frame", 1920, 1000, 7)
     assert await b.snapshot("T1", 360) == b"live-frame"
     assert not any(m == "Page.captureScreenshot" for m, _ in link.calls)
 
     # Nobody watching: a small scaled screenshot, as before.
     link.casting = None
-    link.viewers = 0
+    link.watching = []
     link.frame = None
 
     async def call(method, params=None, timeout=None):

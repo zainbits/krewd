@@ -54,7 +54,11 @@ fi
 # --disable-gpu: software rendering. With the GPU, Brave stops painting (about 1 frame a second, and every
 # mouse event waits a second) once the monitor sleeps or is unplugged, and it does not recover when the
 # monitor returns. Nobody watches this window on the monitor; the phone's live view is the screen.
-# KREWD_BROWSER_GPU=1 keeps the GPU for a machine whose display is always on.
+# KREWD_BROWSER_GPU=1 keeps the GPU for a machine whose display is always on. On the Xvfb screen it changes
+# nothing: Brave finds no GPU there (Mesa llvmpipe) and renders in software anyway. Forcing the real GPU
+# (--use-angle=vulkan) was tried on 2026-12-22 with an RTX 2060: 7 frames a second on Xvfb, and with no X screen
+# at all (--ozone-platform=headless) the phone's live view was no faster than software, because the screencast
+# (reading the picture back and encoding the JPEG) is the limit, not the painting.
 GPU_FLAG=(--disable-gpu)
 [[ "$(conf KREWD_BROWSER_GPU 0)" == 1 ]] && GPU_FLAG=()
 # The Krewd location extension (deploy/fixed-location): a home server has no GPS or Wi-Fi and Brave on Linux has

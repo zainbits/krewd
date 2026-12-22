@@ -41,7 +41,11 @@ class LiveSocketTest {
     private fun writeFrame(out: OutputStream, opcode: Int, payload: ByteArray, fin: Boolean = true) {
         val head = ByteArrayOutputStream()
         head.write((if (fin) 0x80 else 0) or opcode)
-        if (payload.size < 126) head.write(payload.size) else { head.write(126); head.write(payload.size shr 8); head.write(payload.size and 0xFF) }
+        when {
+            payload.size < 126 -> head.write(payload.size)
+            payload.size < 65536 -> { head.write(126); head.write(payload.size shr 8); head.write(payload.size and 0xFF) }
+            else -> { head.write(127); for (i in 7 downTo 0) head.write(((payload.size.toLong() shr (8 * i)) and 0xFF).toInt()) }
+        }
         out.write(head.toByteArray()); out.write(payload); out.flush()
     }
 
@@ -109,6 +113,30 @@ class LiveSocketTest {
         assertEquals("""{"type":"hello"}""", got[0])
         assertEquals("10:hi", got[1]) // pong with the ping's payload
         assertEquals("close:8", got[2])
+    }
+
+    @Test
+    fun `binary messages come whole, in one piece or several, and read skips them`() {
+        val picture = ByteArray(70_000) { (it % 251).toByte() } // over 65535 bytes: the 8-byte length
+        val port = serve { input, out ->
+            readFrame(input)
+            writeFrame(out, 0x2, picture)
+            writeFrame(out, 0x2, picture.copyOfRange(0, 1000), fin = false)
+            writeFrame(out, 0x0, picture.copyOfRange(1000, 3000))
+            writeFrame(out, 0x1, "text".toByteArray())
+            writeFrame(out, 0x2, byteArrayOf(1, 2, 3))
+            writeFrame(out, 0x1, "after".toByteArray())
+            Thread.sleep(300)
+        }
+        val socket = LiveSocket.connect("http://127.0.0.1:$port/api/browser/tabs/T1/live", "", 3000)
+        socket.send("""{"type":"hello"}""")
+        val whole = socket.readMessage() as LiveSocket.Message.Binary
+        assertTrue(whole.bytes.contentEquals(picture))
+        val pieces = socket.readMessage() as LiveSocket.Message.Binary
+        assertTrue(pieces.bytes.contentEquals(picture.copyOfRange(0, 3000)))
+        assertEquals("text", (socket.readMessage() as LiveSocket.Message.Text).text)
+        assertEquals("after", socket.read()) // the text-only read passes over the binary message before it
+        socket.close()
     }
 
     @Test
