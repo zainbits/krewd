@@ -27,6 +27,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -42,6 +43,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -77,16 +79,23 @@ import org.json.JSONObject
  * chat as diffs (DiffView.kt).
  */
 
-/** Colours of the terminal panel. Fixed on purpose: a console looks like a console in light and dark themes. */
-private object Term {
-    val Background = Color(0xFF0F1114)
-    val Border = Color(0xFF23272E)
-    val Prompt = Color(0xFF7EE787)
-    val Command = Color(0xFFE6EDF3)
-    val Output = Color(0xFFA9B4C0)
-    val Muted = Color(0xFF6E7681)
-    val Error = Color(0xFFFF7B72)
-}
+/** Colours of the terminal panel, light or dark with the theme (the web app's `--term-*`, web/src/styles.css). */
+@Immutable
+private class TermColors(
+    val background: Color, val border: Color, val prompt: Color, val command: Color, val output: Color, val muted: Color, val error: Color,
+)
+
+private val DarkTerm = TermColors(
+    background = Color(0xFF0F1114), border = Color(0xFF23272E), prompt = Color(0xFF7EE787), command = Color(0xFFE6EDF3),
+    output = Color(0xFFA9B4C0), muted = Color(0xFF6E7681), error = Color(0xFFFF7B72),
+)
+private val LightTerm = TermColors(
+    background = Color(0xFFF6F8FA), border = Color(0xFFD1D9E0), prompt = Color(0xFF1A7F37), command = Color(0xFF1F2328),
+    output = Color(0xFF424A53), muted = Color(0xFF59636E), error = Color(0xFFCF222E),
+)
+
+@Composable
+private fun termColors(): TermColors = if (MaterialTheme.colorScheme.surface.luminance() < 0.5f) DarkTerm else LightTerm
 
 internal enum class ToolKind(val label: String) {
     Shell("Shell"), Read("Read"), Edit("Edit"), Search("Search"), Web("Web"), Think("Think"), Other("Tool"), Work("Work"), Files("Files"),
@@ -523,14 +532,15 @@ private fun StepDetail(item: ToolItem, view: ToolView, hold: () -> Unit) {
 /** A console: green prompt, the command, a hairline, then the end of what it printed (the start a tap away). */
 @Composable
 private fun Terminal(command: String?, output: String?, failed: Boolean, foot: String?, hold: () -> Unit) {
+    val term = termColors()
     var all by remember { mutableStateOf(false) }
     val lines = remember(output) { output?.lines().orEmpty() }
     val clipped = !all && lines.size > TAIL_LINES + 2
     val shown = remember(output, clipped) { if (clipped) lines.takeLast(TAIL_LINES).joinToString("\n") else output }
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = Term.Background,
-        border = BorderStroke(1.dp, if (failed) Term.Error.copy(alpha = 0.6f) else Term.Border),
+        color = term.background,
+        border = BorderStroke(1.dp, if (failed) term.error.copy(alpha = 0.6f) else term.border),
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             SelectionContainer {
@@ -539,8 +549,8 @@ private fun Terminal(command: String?, output: String?, failed: Boolean, foot: S
                         Row(verticalAlignment = Alignment.Top) {
                             Text(
                                 buildAnnotatedString {
-                                    withStyle(SpanStyle(color = Term.Prompt, fontWeight = FontWeight.Bold)) { append("$ ") }
-                                    withStyle(SpanStyle(color = Term.Command)) { append(command.trim()) }
+                                    withStyle(SpanStyle(color = term.prompt, fontWeight = FontWeight.Bold)) { append("$ ") }
+                                    withStyle(SpanStyle(color = term.command)) { append(command.trim()) }
                                 },
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = 12.5.sp,
@@ -550,48 +560,48 @@ private fun Terminal(command: String?, output: String?, failed: Boolean, foot: S
                                 modifier = Modifier.weight(1f).padding(top = 2.dp),
                             )
                             androidx.compose.foundation.text.selection.DisableSelection {
-                                CopyButton("Copy command", { command.trim() }, Term.Muted, iconOnly = true)
+                                CopyButton("Copy command", { command.trim() }, term.muted, iconOnly = true)
                             }
                         }
                     }
                     if (shown != null) {
-                        if (command != null) Box(Modifier.fillMaxWidth().height(1.dp).background(Term.Border))
+                        if (command != null) Box(Modifier.fillMaxWidth().height(1.dp).background(term.border))
                         // The copy takes the whole output, also while only its end is shown.
                         androidx.compose.foundation.text.selection.DisableSelection {
                             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     (if (command != null) "output" else "result") + " · " + lines.size + if (lines.size == 1) " line" else " lines",
-                                    color = Term.Muted, fontFamily = FontFamily.Monospace, fontSize = 10.5.sp, modifier = Modifier.weight(1f),
+                                    color = term.muted, fontFamily = FontFamily.Monospace, fontSize = 10.5.sp, modifier = Modifier.weight(1f),
                                 )
-                                CopyButton(if (command != null) "Copy output" else "Copy result", { output.orEmpty() }, Term.Output)
+                                CopyButton(if (command != null) "Copy output" else "Copy result", { output.orEmpty() }, term.output)
                             }
                         }
                         // Of a failed call only the lines that read like the error are red: the rest stays readable.
-                        val text = remember(shown, failed) {
+                        val text = remember(shown, failed, term) {
                             if (!failed) androidx.compose.ui.text.AnnotatedString(shown) else buildAnnotatedString {
                                 append(shown)
                                 var at = 0
                                 for (line in shown.lineSequence()) {
-                                    if (ERROR_WORDS.containsMatchIn(line)) addStyle(SpanStyle(color = Term.Error), at, at + line.length)
+                                    if (ERROR_WORDS.containsMatchIn(line)) addStyle(SpanStyle(color = term.error), at, at + line.length)
                                     at += line.length + 1
                                 }
                             }
                         }
-                        Text(text, color = Term.Output, fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 17.sp)
+                        Text(text, color = term.output, fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 17.sp)
                     } else if (command != null) {
-                        Text("no output", color = Term.Muted, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                        Text("no output", color = term.muted, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
                     }
                 }
             }
             val more = lines.size > TAIL_LINES + 2
             if (more || foot != null) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    if (foot != null) Text(foot, color = if (failed) Term.Error else Term.Muted, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                    if (foot != null) Text(foot, color = if (failed) term.error else term.muted, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
                     Box(Modifier.weight(1f))
                     if (more) {
                         Text(
                             if (all) "Show the end only" else "Show all ${lines.size} lines",
-                            color = Term.Output,
+                            color = term.output,
                             fontFamily = FontFamily.Monospace,
                             fontSize = 11.sp,
                             modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { hold(); all = !all }.padding(horizontal = 4.dp, vertical = 2.dp),

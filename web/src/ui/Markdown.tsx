@@ -123,13 +123,13 @@ export function MermaidBlock({ source }: { source: string }) {
   return (
     <figure className="mermaid">
       {url ? (
-        <button className="mermaid-pic" onClick={() => openLightbox([{ src: url, name: 'diagram.svg' }], 0)} title="Open large">
+        <button className="mermaid-pic" onClick={() => openLightbox([{ src: url, name: 'diagram.svg', themed: true }], 0)} title="Open large">
           <img src={url} alt="Diagram" />
         </button>
       ) : <div className="mermaid-wait">Drawing the diagram…</div>}
       <figcaption>
         <Button variant="link" onClick={() => setShowCode(true)}><CodeIcon /> Code</Button>
-        {url && <Button variant="link" onClick={() => openLightbox([{ src: url, name: 'diagram.svg' }], 0)}><ArrowsOut /> Open</Button>}
+        {url && <Button variant="link" onClick={() => openLightbox([{ src: url, name: 'diagram.svg', themed: true }], 0)}><ArrowsOut /> Open</Button>}
       </figcaption>
     </figure>
   )

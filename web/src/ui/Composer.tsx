@@ -15,7 +15,8 @@
 import { createContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowUp, Check, Paperclip, Stop, File as FileIcon, CaretDown, ArrowsInSimple, Image as ImageIcon, Plus, Camera, X } from '@phosphor-icons/react'
 import type { AgentCommand, ChatRef, EngineInfo, Session } from '../lib/models'
-import { clearDraft, readDraft, writeDraft, type Draft } from '../lib/draft'
+import { prunePictures, readPicture, savePicture } from '../lib/cache'
+import { clearDraft, placesFile, readDraft, writeDraft, type Draft } from '../lib/draft'
 import { store, useStore, type Upload } from '../lib/store'
 import { bytes } from '../lib/format'
 import { CrewFace, lookFor } from './CrewFace'
@@ -28,9 +29,12 @@ import { draftRefs, draftWords, outgoing } from '../lib/refs'
 interface Pending { key: string; name: string; size: number; error?: string }
 
 const isImage = (name: string, mime?: string | null) => !!mime?.startsWith('image/') || /\.(png|jpe?g|gif|webp|avif|bmp)$/i.test(name)
-/** Pictures picked in this tab, by their key in the draft: shown in the text until sent (a reload shows them as files). */
+/** Pictures by their key in the draft, shown in the text until sent. A copy in this browser (lib/cache) brings them back after a reload. */
 const previews = new Map<string, string>()
 const fetching = new Set<string>()
+let tidying: ReturnType<typeof setTimeout> | undefined
+/** Drops the copies of pictures sent or taken out, once the drafts have settled (switching chats rewrites them). */
+const tidyPictures = () => { clearTimeout(tidying); tidying = setTimeout(() => void prunePictures(placesFile), 2000) }
 /** Where a sent file's bytes are, by its path on Krewd's machine. */
 export const attachmentUrl = (path: string) => `/api/attachments/${encodeURIComponent(path.split('/').pop() ?? path)}`
 /** What a message says, to tell whether an edit changed it. */
@@ -136,16 +140,19 @@ export function Composer(props: {
   useEffect(() => { if (!props.steering && delivery === 'steer') setDelivery('queue') }, [props.steering, delivery])
   useEffect(() => { if (props.autoFocus) area.current?.focus() }, [draftId, props.autoFocus])
 
-  // The pictures a message being edited already has are on the server: fetched once each for their places in the text.
+  // Pictures not in this page yet, got once each for their places in the text: a queued message's own from the server,
+  // unsent ones (after a reload) from this browser's copy.
   const [, drawn] = useState(0)
   useEffect(() => {
     for (const u of draft.uploads) {
-      if (!u.id.startsWith('/') || !isImage(u.name, u.mime) || previews.has(u.key) || fetching.has(u.key)) continue
+      if (!isImage(u.name, u.mime) || previews.has(u.key) || fetching.has(u.key)) continue
       fetching.add(u.key)
-      store.blobUrl(attachmentUrl(u.id)).then((url) => { previews.set(u.key, url); drawn((n) => n + 1) }, () => { /* it stays a chip */ })
+      const got = u.id.startsWith('/') ? store.blobUrl(attachmentUrl(u.id)) : readPicture(u.key).then((b) => b && URL.createObjectURL(b))
+      got.then((url) => { if (url) { previews.set(u.key, url); drawn((n) => n + 1) } }, () => { /* it stays a chip */ })
         .finally(() => fetching.delete(u.key))
     }
   }, [draft.uploads])
+  useEffect(tidyPictures, [draftId])
 
   const placed = useMemo(() => draftRefs(draft.text), [draft.text])
   const placedAny = useMemo(() => draftRefs([draft.text, ...notes].join('\n')), [draft.text, notes])
@@ -153,7 +160,10 @@ export function Composer(props: {
   const addFiles = (files: FileList | File[], box = caretBox()) => {
     for (const file of Array.from(files)) {
       const key = crypto.randomUUID()
-      if (isImage(file.name, file.type)) previews.set(key, URL.createObjectURL(file))
+      if (isImage(file.name, file.type)) {
+        previews.set(key, URL.createObjectURL(file))
+        void savePicture(key, file)
+      }
       setPending((p) => [...p, { key, name: file.name || 'file', size: file.size }])
       box?.insertRef('file', key)
       store.upload(file).then(
@@ -225,6 +235,7 @@ export function Composer(props: {
         setDraft({ text: '', uploads: [], chats: [] })
         clearDraft(draftId)
         field.current = null
+        tidyPictures()
       }
     } finally {
       setSending(false)

@@ -38,3 +38,8 @@ export function writeDraft(k: string, d: Draft, notes: string[]) {
 }
 export const saveDraft = (k: string, d: Draft) => localStorage.setItem(draftKey(k), JSON.stringify(d))
 export const clearDraft = (k: string) => localStorage.removeItem(draftKey(k))
+/** Whether an unsent text in this browser (a draft, or a margin note) places this file. */
+export function placesFile(key: string): boolean {
+  const ref = `[[file:${key}]]`
+  return Object.keys(localStorage).some((k) => (k.startsWith(draftKey('')) || k === 'krewd.notes') && !!localStorage.getItem(k)?.includes(ref))
+}

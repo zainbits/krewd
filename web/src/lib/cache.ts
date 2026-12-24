@@ -1,7 +1,7 @@
 /**
  * What this browser keeps of Krewd between loads, so the page opens at once with the last known chats instead of an
  * empty "Connecting" screen: the lists (`state`) and the events of the most recently opened chats (`chat:<id>`,
- * newest MAX_CHATS). IndexedDB, in its own database (the device key's database is not touched). Everything here is
+ * newest MAX_CHATS), and the pictures of unsent messages (`pic:<key>`). IndexedDB, in its own database (the device key's database is not touched). Everything here is
  * a copy: the server's answer replaces it as soon as the connection is up, and any failure just means no copy.
  */
 import type { KrewdEvent } from './models'
@@ -62,6 +62,21 @@ export async function saveChat(id: string, chat: CachedChat) {
 }
 
 export const forgetChat = (id: string) => run('readwrite', (s) => { s.delete(`chat:${id}`) }).catch(warn('forgetting a chat'))
+
+/** A picture in a message not sent yet, by its key in the draft: shown in the text again after a reload. */
+export const savePicture = (key: string, file: Blob) => run('readwrite', (s) => { s.put(file, `pic:${key}`) }).catch(warn('saving a picture'))
+export const readPicture = (key: string) => run<Blob>('readonly', (s) => s.get(`pic:${key}`)).catch(warn('reading a picture'))
+
+/** Drops the pictures that nothing unsent places any more ([wanted] by key). */
+export async function prunePictures(wanted: (key: string) => boolean) {
+  try {
+    const keys = (await run<IDBValidKey[]>('readonly', (s) => s.getAllKeys(IDBKeyRange.bound('pic:', 'pic:\uffff')))) ?? []
+    const gone = keys.filter((k) => !wanted(String(k).slice(4)))
+    if (gone.length) await run('readwrite', (s) => { gone.forEach((k) => s.delete(k)) })
+  } catch (e) {
+    warn('dropping old pictures')(e)
+  }
+}
 
 /** Unpaired: nothing of the old pairing stays in this browser. */
 export const clearAll = () => run('readwrite', (s) => { s.clear() }).catch(warn('clearing'))

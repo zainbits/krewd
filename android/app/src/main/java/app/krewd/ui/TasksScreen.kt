@@ -18,7 +18,6 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -634,8 +633,7 @@ private fun WorkingCard(session: SessionInfo, live: LiveInfo?, look: KrewdLook, 
                         if (session.waitingOn.isNotEmpty()) SideTag("waiting on ${session.waitingOn.size}")
                     }
                     session.parentId?.let { pid ->
-                        val parent = viewModel.state.value.session(pid)
-                        ParentLine(parent?.title ?: session.parentTitle ?: "Parent chat", parent?.let { p -> { viewModel.openSession(p.id) } })
+                        ParentLine(viewModel.state.value.session(pid)?.title ?: session.parentTitle ?: "Parent chat")
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(engineName, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
@@ -825,7 +823,6 @@ private fun TaskRowItem(session: SessionInfo, state: UiState, viewModel: KrewdVi
             TaskRow(
                 session, lookFor(session.engine, state.engines), onClick = { viewModel.openSession(session.id) },
                 parentTitle = session.parentId?.let { state.session(it)?.title ?: session.parentTitle },
-                onParent = session.parentId?.takeIf { state.session(it) != null }?.let { id -> { viewModel.openSession(id) } },
             )
         }
     }
@@ -880,7 +877,7 @@ private fun SwipeToPinOrDelete(session: SessionInfo, viewModel: KrewdViewModel, 
 }
 
 @Composable
-internal fun TaskRow(session: SessionInfo, look: KrewdLook, onClick: () -> Unit, parentTitle: String? = null, onParent: (() -> Unit)? = null) {
+internal fun TaskRow(session: SessionInfo, look: KrewdLook, onClick: () -> Unit, parentTitle: String? = null) {
     // Surface's own onClick clips the press ripple to the card's rounded shape.
     Surface(
         onClick = onClick,
@@ -909,7 +906,7 @@ internal fun TaskRow(session: SessionInfo, look: KrewdLook, onClick: () -> Unit,
                     session.sideLabel?.let { SideTag(it) }
                     if (session.waitingOn.isNotEmpty()) SideTag("waiting on ${session.waitingOn.size}")
                 }
-                if (parentTitle != null) ParentLine(parentTitle, onParent)
+                if (parentTitle != null) ParentLine(parentTitle)
                 if (session.lastText.isNotBlank()) {
                     Text(
                         plainPreview(session.lastText),
@@ -945,18 +942,16 @@ private fun UnreadDot() {
     )
 }
 
-/** "↳ parent title" under a side session's title: one tap opens the parent. */
+/** "↳ parent title" under a side session's title. Only says whose it is: a tap is the row's (the parent opens from inside the chat). */
 @Composable
-private fun ParentLine(title: String, onOpen: (() -> Unit)?) {
+private fun ParentLine(title: String) {
     Text(
         "↳ $title",
         style = MaterialTheme.typography.labelMedium,
-        color = if (onOpen != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+        color = MaterialTheme.colorScheme.outline,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
-        modifier = Modifier
-            .padding(top = 2.dp)
-            .then(if (onOpen != null) Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClickLabel = "Open the parent chat", onClick = onOpen).heightIn(min = 32.dp) else Modifier),
+        modifier = Modifier.padding(top = 2.dp),
     )
 }
 
