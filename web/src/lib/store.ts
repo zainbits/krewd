@@ -8,11 +8,13 @@
 import { useSyncExternalStore } from 'react'
 import { Api, ApiError, Unpaired, backoff } from './api'
 import { forgetDevice, loadDevice, type BrowserDevice } from './keys'
-import type { Approval, Ask, EngineInfo, KrewdEvent, NeedItem, Proposal, Reminder, Routine, SecretAsk, Session, ChatRef, SharedLocation } from './models'
+import type { Approval, Ask, BrowserTabRef, EngineInfo, KrewdEvent, NeedItem, Proposal, Reminder, Routine, SecretAsk, Session, ChatRef, SharedLocation } from './models'
 import { isBusy } from './models'
 import { Timeline, type ChatItem, type Note } from './timeline'
 import { clearAll as clearCache, forgetChat, readChat, readState, saveChat, saveState } from './cache'
 import { connLog, sendConnLog } from './connlog'
+import { clearDraft, saveDraft } from './draft'
+import { incoming } from './refs'
 
 /** Not connected for this long: "Offline" with the reason (before it, "Reconnecting"). */
 const OFFLINE_AFTER_MS = 15_000
@@ -59,10 +61,18 @@ export interface OutboxMsg {
   chats: ChatRef[]
   notes?: Note[]
   delivery?: string | null
+  /** A queued message's edit being saved: that message, and its browser tabs that stay. */
+  edits?: string
+  tabs?: BrowserTabRef[]
   state: 'sending' | 'failed' | 'stored'
   error?: string
   created: number
 }
+/** A queued message being edited in this browser: its text, files and chats are the draft [editKey], its notes too. */
+export interface MessageEdit { messageId: string; tabs: BrowserTabRef[] }
+/** The draft key of a chat's edit, next to the chat's own draft, which stays as it is meanwhile. */
+export const editKey = (sessionId: string) => `edit:${sessionId}`
+type UserItem = Extract<ChatItem, { type: 'user' }>
 export interface Toast { id: number; text: string; action?: { label: string; run: () => void }; error?: boolean }
 
 export interface State {
@@ -83,8 +93,11 @@ export interface State {
   workdir: string
   version: string
   live: Record<string, LiveInfo>
-  chat: { id: string; items: ChatItem[]; loading: boolean; error?: string } | null
+  /** [fresh]: loaded from the server, not only from the copy kept here. */
+  chat: { id: string; items: ChatItem[]; loading: boolean; fresh?: boolean; error?: string } | null
   outbox: OutboxMsg[]
+  /** Queued messages being edited here, by chat. */
+  edits: Record<string, MessageEdit>
   /** Margin notes on parts of agent replies, waiting for the chat's next message (kept in this browser). */
   notes: Record<string, Note[]>
   /**
@@ -115,13 +128,14 @@ export function pipTabOf(st: Pick<State, 'pipHidden' | 'goneTabs'>, s: Session |
 
 const OUTBOX_KEY = 'krewd.outbox'
 const NOTES_KEY = 'krewd.notes'
+const EDITS_KEY = 'krewd.edits'
 /** At most this many margin notes in one message (the server takes 20), each quoting at most this much. */
 export const MAX_NOTES = 20
 const MAX_QUOTE = 4000
 
-function readNotes(): Record<string, Note[]> {
+function readMap<T>(key: string): Record<string, T> {
   try {
-    const all = JSON.parse(localStorage.getItem(NOTES_KEY) ?? '{}')
+    const all = JSON.parse(localStorage.getItem(key) ?? '{}')
     return all && typeof all === 'object' && !Array.isArray(all) ? all : {}
   } catch {
     return {}
@@ -161,7 +175,7 @@ const faceKind = (kind?: string): LiveInfo['kind'] =>
 export class Store {
   state: State = {
     phase: 'loading', device: null, connection: { kind: 'connecting' }, engines: [], sessions: [], approvals: [], needs: [],
-    proposals: [], secrets: [], asks: [], routines: [], reminders: [], prefs: {}, workdir: '', version: '', live: {}, chat: null, outbox: readOutbox(), notes: readNotes(), pipHidden: {}, goneTabs: [], archived: null, toasts: [],
+    proposals: [], secrets: [], asks: [], routines: [], reminders: [], prefs: {}, workdir: '', version: '', live: {}, chat: null, outbox: readOutbox(), notes: readMap<Note[]>(NOTES_KEY), edits: readMap<MessageEdit>(EDITS_KEY), pipHidden: {}, goneTabs: [], archived: null, toasts: [],
   }
   api = new Api(null)
   private listeners = new Set<() => void>()
@@ -199,6 +213,7 @@ export class Store {
     this.state = { ...this.state, ...next }
     if ('outbox' in next) localStorage.setItem(OUTBOX_KEY, JSON.stringify(this.state.outbox))
     if ('notes' in next) localStorage.setItem(NOTES_KEY, JSON.stringify(this.state.notes))
+    if ('edits' in next) localStorage.setItem(EDITS_KEY, JSON.stringify(this.state.edits))
     if (CACHED_KEYS.some((k) => k in next)) this.saveCacheSoon()
     this.listeners.forEach((fn) => fn())
   }
@@ -639,6 +654,7 @@ export class Store {
   private chatGone(id: string) {
     void forgetChat(id)
     this.liveTasks.delete(id)
+    if (this.state.edits[id]) this.endEdit(id)
     this.set((st) => ({ sessions: st.sessions.filter((s) => s.id !== id), outbox: st.outbox.filter((m) => m.sessionId !== id) }))
     this.pushLive()
   }
@@ -692,7 +708,7 @@ export class Store {
     this.pending = []
     this.timeline = timeline
     this.chatEvents = events
-    this.set({ chat: { id, items: timeline.snapshot(), loading: false } })
+    this.set({ chat: { id, items: timeline.snapshot(), loading: false, fresh: true } })
     this.saveChatSoon(id)
     this.dropDelivered()
     this.markSeen()
@@ -749,6 +765,74 @@ export class Store {
     return now.length + 1
   }
 
+  /** Puts a taken-back message's notes in front of the ones waiting; two on the same part become one, both texts kept. */
+  returnNotes(sessionId: string, back: Note[]) {
+    if (!back.length) return
+    const same = (a: Note, b: Note) => a.quote === b.quote && (a.ref ?? null) === (b.ref ?? null)
+    const now = this.state.notes[sessionId] ?? []
+    const merged = [
+      ...back.map((b) => ({ ...b, note: [b.note, now.find((n) => same(n, b))?.note].filter(Boolean).join('\n') })),
+      ...now.filter((n) => !back.some((b) => same(n, b))),
+    ]
+    if (merged.length > MAX_NOTES) this.toast(`Up to ${MAX_NOTES} notes per message: remove ${merged.length - MAX_NOTES} before sending`)
+    this.setNotes(sessionId, merged)
+  }
+
+  // editing a queued message in its place (docs/api.md, hold): Krewd keeps it from the agent until it is saved or cancelled
+
+  /** Opens a queued message for editing: its content becomes the chat's edit draft; the chat's own draft stays. */
+  async startEdit(sessionId: string, item: UserItem) {
+    if (!item.messageId || this.state.edits[sessionId]) return
+    const held = await this.act('Opening the message', () => this.api.call('POST', `/api/sessions/${sessionId}/messages/${item.messageId}/hold`, { retry: false }))
+    if (held) this.openEdit(sessionId, item.messageId, item)
+  }
+
+  private openEdit(sessionId: string, messageId: string, m: Pick<UserItem, 'text' | 'attachments' | 'tabs' | 'chats' | 'notes'>) {
+    const back = incoming(m.text, m.attachments, m.chats, m.notes.map((n) => n.note ?? ''), () => crypto.randomUUID())
+    // A file it already has goes back by its path, which is how the server knows it.
+    const uploads = m.attachments.map((f, i) => ({ id: f.path, name: f.name, size: f.size ?? 0, mime: f.mime, key: back.keys[i] }))
+    saveDraft(editKey(sessionId), { text: back.text, uploads, chats: m.chats })
+    this.setNotes(editKey(sessionId), m.notes.map((n, i) => ({ ...n, note: back.notes[i] })))
+    this.set((st) => ({ edits: { ...st.edits, [sessionId]: { messageId, tabs: m.tabs } } }))
+  }
+
+  removeEditTab(sessionId: string, tabId: string) {
+    const edit = this.state.edits[sessionId]
+    if (edit) this.set((st) => ({ edits: { ...st.edits, [sessionId]: { ...edit, tabs: edit.tabs.filter((t) => t.id !== tabId) } } }))
+  }
+
+  /** The edit is over in this browser (saved, cancelled, or the message has gone). */
+  endEdit(sessionId: string) {
+    this.set((st) => { const edits = { ...st.edits }; delete edits[sessionId]; return { edits } })
+    this.setNotes(editKey(sessionId), [])
+    clearDraft(editKey(sessionId))
+  }
+
+  /** Saves through the outbox, so a dropped connection loses nothing. [steer]: its turn has gone; send it now. */
+  saveEdit(sessionId: string, text: string, attachments: Upload[], chats: ChatRef[], notes: Note[], steer: boolean) {
+    const edit = this.state.edits[sessionId]
+    if (!edit) return
+    const msg: OutboxMsg = { clientId: crypto.randomUUID(), sessionId, text, attachments, chats, notes, edits: edit.messageId, tabs: edit.tabs,
+      delivery: steer ? 'steer' : null, state: 'sending', created: Date.now() }
+    this.set((st) => ({ outbox: [...st.outbox, msg] }))
+    this.endEdit(sessionId)
+    this.flush()
+  }
+
+  /** Leaves the message as it was, waiting again; false when Krewd could not be told (the edit then stays open). */
+  async cancelEdit(sessionId: string, steer: boolean): Promise<boolean> {
+    const edit = this.state.edits[sessionId]
+    if (!edit) return true
+    const ok = await this.act('Cancelling the edit', () => this.api.call('POST', `/api/sessions/${sessionId}/messages/${edit.messageId}/release`, { body: steer ? { delivery: 'steer' } : {}, retry: false }))
+    if (ok) this.endEdit(sessionId)
+    return !!ok
+  }
+
+  /** Undo of Remove. */
+  async restoreMessage(sessionId: string, messageId: string): Promise<boolean> {
+    return !!await this.act('Putting it back', () => this.api.call('POST', `/api/sessions/${sessionId}/messages/${messageId}/restore`, { retry: false }))
+  }
+
   setNoteText(sessionId: string, index: number, note: string) {
     this.setNotes(sessionId, (this.state.notes[sessionId] ?? []).map((n, i) => (i === index ? { ...n, note } : n)))
   }
@@ -796,19 +880,30 @@ export class Store {
         const next = this.state.outbox.find((m) => m.state === 'sending')
         if (!next) return
         try {
-          await this.api.call('POST', `/api/sessions/${next.sessionId}/messages`, {
+          await this.api.call(next.edits ? 'PUT' : 'POST', `/api/sessions/${next.sessionId}/messages${next.edits ? `/${next.edits}` : ''}`, {
             body: {
               text: next.text, attachments: next.attachments.map((a) => a.id), chats: next.chats.map((c) => ({ id: c.id })),
-              client_id: next.clientId, ...(next.delivery ? { delivery: next.delivery } : {}),
+              client_id: next.clientId, ...(next.tabs?.length ? { tabs: next.tabs } : {}), ...(next.delivery ? { delivery: next.delivery } : {}),
               ...(next.notes?.length ? { notes: next.notes.map((n) => ({ quote: n.quote, note: (n.note ?? '').trim(), ref: n.ref ?? null })) } : {}),
             },
             retry: false, timeoutMs: 30_000,
           })
           attempt = 0
+          // An edit's row shows the new text until the message's own event does.
+          if (next.edits) setTimeout(() => this.discard(next.clientId), 2000)
           // Gone once the chat shows it (its user event carries the client id), or now if that chat is not open.
-          if (this.state.chat?.id !== next.sessionId || this.timeline?.clientIds.has(next.clientId)) this.discard(next.clientId)
+          if (!next.edits && (this.state.chat?.id !== next.sessionId || this.timeline?.clientIds.has(next.clientId))) this.discard(next.clientId)
           else this.set((st) => ({ outbox: st.outbox.map((m) => (m.clientId === next.clientId ? { ...m, state: 'stored' as const } : m)) }))
         } catch (e) {
+          if (e instanceof ApiError && e.refusal && next.edits) {
+            this.discard(next.clientId)
+            this.toast(e.message, { error: true })
+            // Back into the edit; when the message itself is gone, the chat takes its words from there (Chat.tsx).
+            if (!this.state.edits[next.sessionId]) this.openEdit(next.sessionId, next.edits, {
+              text: next.text, attachments: next.attachments.map((a) => ({ name: a.name, path: a.id, size: a.size, mime: a.mime ?? undefined })),
+              tabs: next.tabs ?? [], chats: next.chats, notes: next.notes ?? [] })
+            continue
+          }
           if (e instanceof ApiError && e.refusal) {
             this.set((st) => ({ outbox: st.outbox.map((m) => (m.clientId === next.clientId ? { ...m, state: 'failed', error: e.message } : m)) }))
             continue
@@ -926,9 +1021,9 @@ export class Store {
     } catch { /* offline: the next return tries again */ }
   }
 
-  /** Takes back a queued message before it runs (Edit and Remove on the queue above the composer). */
-  withdraw(sessionId: string, messageId: string) {
-    return this.act('Taking it back', () => this.api.call('POST', `/api/sessions/${sessionId}/messages/${messageId}/withdraw`, { retry: false }))
+  /** Takes a queued message back; false when it could not be (it has been sent already). */
+  async withdraw(sessionId: string, messageId: string): Promise<boolean> {
+    return !!await this.act('Taking it back', () => this.api.call('POST', `/api/sessions/${sessionId}/messages/${messageId}/withdraw`, { retry: false }))
   }
 
   compact(id: string) {

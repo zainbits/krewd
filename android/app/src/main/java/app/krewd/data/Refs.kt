@@ -4,7 +4,7 @@ package app.krewd.data
  * Files and chats placed inside a message's text (server `refs.py`, web `lib/refs.ts`). A sent message's text holds
  * `[[file:N]]` and `[[chat:N]]`: the N-th (from 0) of its own attachments or chats, shown in the line where the owner
  * put them; the agent reads the file's path or the chat's title and id there. A draft holds `[[file:L<localId>]]` and
- * `[[chat:<id>]]` until it is sent ([outgoing]).
+ * `[[chat:<id>]]` until it is sent ([outgoing]). A margin note's text places the message's files the same way.
  */
 object Refs {
     private val SENT = Regex("""\[\[(file|chat):(\d{1,3})]]""")
@@ -23,6 +23,17 @@ object Refs {
 
     fun draftRefs(text: CharSequence): List<DraftRef> =
         DRAFT.findAll(text).map { DraftRef(it.groupValues[1], it.groupValues[2], it.range) }.toList()
+
+    /** The picked files a draft's text places, by their local ids. */
+    fun fileIds(text: CharSequence): Set<Long> =
+        draftRefs(text).filter { it.kind == "file" }.mapNotNullTo(LinkedHashSet()) { it.key.removePrefix("L").toLongOrNull() }
+
+    /** [text] with [tokens] put in at the caret [at], spaced from the words around them, and the caret after them. */
+    fun insert(text: String, at: Int, tokens: List<String>): Pair<String, Int> {
+        val to = at.coerceIn(0, text.length)
+        val put = (if (to > 0 && !text[to - 1].isWhitespace()) " " else "") + tokens.joinToString(" ") + " "
+        return text.substring(0, to) + put + text.substring(to) to to + put.length
+    }
 
     fun hasSentRefs(text: String) = SENT.containsMatchIn(text)
 
@@ -43,6 +54,23 @@ object Refs {
     fun plain(text: String, fileNames: List<String>, chats: List<ChatRef>): String = SENT.replace(text) { m ->
         val n = m.groupValues[2].toInt()
         if (m.groupValues[1] == "file") fileNames.getOrNull(n) ?: m.value else chats.getOrNull(n)?.title ?: m.value
+    }
+
+    /**
+     * The other way round: a sent message as a draft, to edit it. [fileIds] are the local ids its files get, in order;
+     * files and chats the texts do not place go at the end of the text, as the composer does. Returns text and notes.
+     */
+    fun incoming(text: String, fileIds: List<Long>, chats: List<ChatRef>, notes: List<String>): Pair<String, List<String>> {
+        val placed = HashSet<String>()
+        fun swap(t: String) = SENT.replace(t) { m ->
+            val n = m.groupValues[2].toInt()
+            val token = if (m.groupValues[1] == "file") fileIds.getOrNull(n)?.let(::fileToken) else chats.getOrNull(n)?.let { chatToken(it.id) }
+            token.orEmpty().also { placed += it }
+        }
+        val own = swap(text)
+        val inNotes = notes.map(::swap)
+        val missing = (fileIds.map(::fileToken) + chats.map { chatToken(it.id) }).filter { it !in placed }
+        return (if (missing.isEmpty()) own else insert(own, own.length, missing).first) to inNotes
     }
 
     /** A draft's text without its refs (is anything typed?). */

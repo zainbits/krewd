@@ -277,6 +277,16 @@ class Prefs(context: Context) {
         else drafts.edit().putString("notes:$key", JSONArray(notes.map { it.toJson() }).toString()).apply()
     }
 
+    /** The queued message being edited in each chat, by chat. */
+    fun edits(): Map<String, MessageEdit> = drafts.all.keys.filter { it.startsWith("editing:") }.mapNotNull { key ->
+        runCatching { key.removePrefix("editing:") to MessageEdit.from(JSONObject(drafts.getString(key, null)!!)) }.getOrNull()
+    }.toMap()
+
+    fun setEdit(sessionId: String, edit: MessageEdit?) {
+        if (edit == null) drafts.edit().remove("editing:$sessionId").apply()
+        else drafts.edit().putString("editing:$sessionId", edit.toJson().toString()).apply()
+    }
+
     fun noteDraftKeys(): List<String> = drafts.all.keys.filter { it.startsWith("notes:") }.map { it.removePrefix("notes:") }
 
     /** Every draft key with chats attached, to load them at start. */
@@ -610,6 +620,8 @@ class KrewdApi(
     fun send(
         id: String, text: String, attachments: List<String>, tabs: List<BrowserTab>, delivery: String?, clientId: String,
         chats: List<ChatRef> = emptyList(), notes: List<ReplyNote> = emptyList(), voice: Boolean = false,
+        /** The queued message this is an edit of: it takes this content, in its place. */
+        edits: String? = null,
     ): JSONObject {
         val body = JSONObject().put("text", text).put("client_id", clientId)
         if (voice) body.put("voice", true) // sent from voice mode: the agent gets Krewd's voice rules once
@@ -618,6 +630,7 @@ class KrewdApi(
         if (tabs.isNotEmpty()) body.put("tabs", tabsJson(tabs))
         if (chats.isNotEmpty()) body.put("chats", chatsJson(chats))
         if (delivery != null) body.put("delivery", delivery)
+        if (edits != null) return obj("PUT", "/api/sessions/$id/messages/$edits", body)
         return obj("POST", "/api/sessions/$id/messages", body).optJSONObject("message") ?: JSONObject()
     }
 
@@ -703,9 +716,23 @@ class KrewdApi(
         obj("POST", "/api/sessions/$id/engine", JSONObject().put("engine", engine))
     }
 
-    /** Take back one of the owner's queued messages before it runs (409 once sent or stopped). */
+    /** Take back one of the owner's queued messages before it runs (409 once sent or stopped); [restore] undoes it. */
     fun withdraw(sessionId: String, messageId: String) {
         obj("POST", "/api/sessions/$sessionId/messages/$messageId/withdraw", JSONObject())
+    }
+
+    fun restore(sessionId: String, messageId: String) {
+        obj("POST", "/api/sessions/$sessionId/messages/$messageId/restore", JSONObject())
+    }
+
+    /** Keep a queued message from the agent while the owner edits it (409 once sent), until [send] with `edits` or [release]. */
+    fun hold(sessionId: String, messageId: String) {
+        obj("POST", "/api/sessions/$sessionId/messages/$messageId/hold", JSONObject())
+    }
+
+    /** The edit was cancelled: the message goes on as it was; [delivery] "steer" when its turn has gone. */
+    fun release(sessionId: String, messageId: String, delivery: String?) {
+        obj("POST", "/api/sessions/$sessionId/messages/$messageId/release", JSONObject().apply { delivery?.let { put("delivery", it) } })
     }
 
     /** Compact the chat's agent context after the running turn (the agent's own /compact, or a handover). */

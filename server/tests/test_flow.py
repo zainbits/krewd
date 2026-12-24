@@ -441,6 +441,93 @@ async def test_a_queued_message_can_be_taken_back_before_it_runs(hub):
     assert {(r["text"], r["state"]) for r in rows} == {("q:keep", "delivered"), ("q:drop", "withdrawn"), ("q:also", "delivered")}
 
 
+async def _turns(hub, sid, count):
+    for _ in range(400):
+        events = await hub.events(0, sid)
+        if [e["kind"] for e in events].count("turn_end") >= count:
+            return events
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"no {count} turns")
+
+
+async def test_an_edited_message_keeps_its_place_and_its_files(hub):
+    app = create_app(hub, TOKEN, lifespan_hub=False)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        h = {"Authorization": f"Bearer {TOKEN}"}
+        other = await hub.create_session("other chat")
+        session = await hub.create_session("slow")
+        sid = uuid.UUID(session["id"])
+        await wait_for(hub, sid, "turn_start")
+        base = f"/api/sessions/{sid}/messages"
+        up = [(await client.post(f"/api/uploads?name={n}", content=b"x", headers=h)).json()["id"] for n in ("a.png", "b.png", "c.png")]
+        r = await client.post(base, headers=h, json={
+            "text": "q:one [[file:0]]", "attachments": up[:2], "delivery": "queue", "notes": [{"quote": "Q", "note": "see [[file:1]]"}]})
+        one = r.json()["message"]["id"]
+        await client.post(base, headers=h, json={"text": "q:two", "delivery": "queue"})
+        a, b = (f["path"] for f in (await wait_for(hub, sid, "user", lambda p: p.get("message_id") == one))["attachments"])
+        assert (await client.post(f"{base}/{one}/hold", headers=h)).json()["state"] == "editing"
+        assert (await client.post(f"{base}/{one}/hold", headers=h)).json()["state"] == "editing"  # another device
+        # b stays (in the text now), a goes, c is new; the note moves to c, and a chat is added.
+        body = {"text": "q:edited [[file:0]] [[chat:0]]", "attachments": [b, up[2]], "chats": [{"id": other["id"]}],
+                "notes": [{"quote": "Q", "note": "now [[file:1]]"}], "client_id": "edit-1"}
+        r = await client.put(f"{base}/{one}", headers=h, json={**body, "attachments": ["/etc/passwd"], "client_id": "bad"})
+        assert r.status_code == 404  # only its own files by path
+        r = await client.put(f"{base}/{one}", headers=h, json=body)
+        assert r.status_code == 200 and r.json()["state"] == "queued", r.text
+        assert (await client.put(f"{base}/{one}", headers=h, json=body)).status_code == 200  # sent again: no second claim
+        events = await _turns(hub, sid, 2)
+        user = next(e["payload"] for e in events if e["kind"] == "user" and e["payload"].get("message_id") == one)
+        assert user["edited"] and [f["path"] for f in user["attachments"]][0] == b and user["attachments"][1]["name"] == "c.png"
+        change = next(e["payload"] for e in events if e["kind"] == "message" and e["payload"].get("content"))
+        assert change["content"]["text"] == "q:edited [[file:0]] [[chat:0]]" and change["state"] == "queued"
+        assert change["content"]["chats"][0]["id"] == other["id"]
+        states = [e["payload"]["state"] for e in events if e["kind"] == "message" and e["payload"]["id"] == one]
+        assert states == ["editing", "queued", "delivered"]
+        assert "together=q:edited" in assistant_text(events) and "q:two" in assistant_text(events)
+        order = assistant_text(events)
+        assert order.index("q:edited") < order.index("q:two")
+        said = " ".join(m["text"] for m in await hub.transcript(sid) if "q:edited" in m["text"])
+        assert b in said and "c.png" in said and a not in said
+        r = await client.put(f"{base}/{one}", headers=h, json={"text": "too late", "client_id": "edit-2"})
+        assert r.status_code == 409
+        assert (await client.put(f"{base}/{one}", headers=h, json=body)).json()["state"] == "delivered"  # a late repeat
+
+
+async def test_a_message_held_for_editing_is_not_sent_until_saved(hub):
+    session = await hub.create_session("slow")
+    sid = uuid.UUID(session["id"])
+    await wait_for(hub, sid, "turn_start")
+    held = uuid.UUID((await hub.send(sid, "q:held", delivery="queue"))["id"])
+    await hub.send(sid, "q:goes", delivery="queue")
+    await hub.hold(sid, held)
+    await _turns(hub, sid, 2)  # the turn ended: the other one went, this one is held
+    rows = await hub.pool.fetch("select text, state from messages where session_id = $1 and text like 'q:%'", sid)
+    assert {(r["text"], r["state"]) for r in rows} == {("q:held", "editing"), ("q:goes", "delivered")}
+    await hub.cancel(sid)  # Stop leaves it to the owner
+    assert (await hub.pool.fetchval("select state from messages where id = $1", held)) == "editing"
+    assert sid not in await hub._idle_chats()
+    assert (await hub.release(sid, held))["id"] == str(held)
+    delivered = await wait_for(hub, sid, "message", lambda p: p["id"] == str(held) and p["state"] == "delivered")
+    assert delivered["delivered_how"] == "started"
+    assert (await hub.release(sid, held))["state"] == "delivered"  # nothing left to do
+    with pytest.raises(Conflict):
+        await hub.hold(sid, held)
+
+
+async def test_a_removed_message_can_be_put_back(hub):
+    session = await hub.create_session("slow")
+    sid = uuid.UUID(session["id"])
+    await wait_for(hub, sid, "turn_start")
+    one = uuid.UUID((await hub.send(sid, "q:one", delivery="queue"))["id"])
+    await hub.send(sid, "q:two", delivery="queue")
+    await hub.withdraw(sid, one)
+    assert (await hub.restore(sid, one))["state"] == "queued"
+    events = await _turns(hub, sid, 2)
+    assert "together=q:one,q:two" in assistant_text(events)
+    with pytest.raises(NotFound):
+        await hub.restore(uuid.uuid4(), one)
+
+
 async def test_interrupt_stops_the_turn_then_sends(hub):
     session = await hub.create_session("slow")
     sid = uuid.UUID(session["id"])
@@ -1370,6 +1457,43 @@ async def test_margin_notes_reach_the_agent_and_the_transcript(hub):
         owner = [m for m in transcript if m["from"] == "owner"][-1]["text"]
         assert "[1] On this part:\n> Scroll reset" in owner and "Note: fix only this" in owner
         assert "[2] On this part:\n> Long code blocks\n> overflow\n(No note of its own" in owner
+
+
+async def test_files_placed_in_a_margin_note_reach_the_agent_in_that_note(hub):
+    """A note may hold [[file:N]] of its message: the agent reads the path in that note, also when the message was
+    queued with others (each message's refs are to its own files)."""
+    app = create_app(hub, TOKEN, lifespan_hub=False)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        h = {"Authorization": f"Bearer {TOKEN}"}
+        session = await hub.create_session("hi")
+        sid = uuid.UUID(session["id"])
+        await wait_for(hub, sid, "turn_end")
+        up = [(await client.post(f"/api/uploads?name={n}", content=b"x", headers=h)).json()["id"] for n in ("a.png", "b.png", "c.png")]
+        r = await client.post(f"/api/sessions/{sid}/messages", headers=h, json={
+            "text": "say-prompt and [[file:1]]", "attachments": up[:2],
+            "notes": [{"quote": "What does it show?", "note": "this [[file:0]] now [[file:5]]"}]})
+        assert r.status_code == 202, r.text
+        user = await wait_for(hub, sid, "user", lambda p: bool(p.get("notes")))
+        assert user["notes"][0]["note"] == "this [[file:0]] now "  # a ref to a file that was not sent is taken out
+        a, b = (f["path"] for f in user["attachments"])
+        reply = await wait_for(hub, sid, "text", lambda p: "prompt<<" in p["text"])
+        prompt = reply["text"].split("prompt<<", 1)[1].split(">>", 1)[0]
+        assert f"Note: this {a} now" in prompt and f"say-prompt and {b}" in prompt
+        assert "Attached files, saved on this machine:" not in prompt  # both are placed
+        said = (await hub.transcript(sid))[-2]["text"]
+        assert f"Note: this {a} now" in said
+        # Only a note with a file: the chat's preview names the file.
+        r = await client.post(f"/api/sessions/{sid}/messages", headers=h, json={
+            "text": "", "attachments": up[2:], "notes": [{"quote": "Q", "note": "see [[file:0]]"}]})
+        assert r.status_code == 202, r.text
+        assert (await hub.get_session(sid))["last_text"].startswith("see c.png")
+    from krewd_server import hub as hub_module
+    row = {"text": "t", "tabs": None, "chats": None, "purpose": None}
+    merged = hub_module._merged([
+        {**row, "attachments": [{"path": "/one"}], "meta": {"notes": [{"quote": "Q1", "note": "[[file:0]]"}]}},
+        {**row, "attachments": [{"path": "/two"}], "meta": {"notes": [{"quote": "Q2", "note": "[[file:0]]"}]}},
+    ])[0]
+    assert "> Q1\nNote: /one" in merged and "> Q2\nNote: /two" in merged
 
 
 def test_command_list_reads_acp_entries_and_old_names():

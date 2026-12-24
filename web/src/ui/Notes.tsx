@@ -4,14 +4,17 @@
  * table, a quote) carries its id (Markdown.tsx, `data-part`), and so does each item of a nested list and each body
  * row of a table, inside the part around it (whose head, the item's own lines or the table's head, notes all of it).
  * Hover a part and click the note button in its margin to note all of it, or select words in a reply and click Note
- * to quote just those. Each note gets a number, shows on its part, and waits in the tray inside the composer with a field for what to say about it. They go with the next
+ * to quote just those. Each note gets a number, shows on its part, and waits in the tray inside the composer with a
+ * field for what to say about it, which takes files at its caret like the composer's own text. They go with the next
  * message, where the sent quote cards jump back to their part.
  */
-import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { NotePencil, X } from '@phosphor-icons/react'
 import type { Note } from '../lib/timeline'
 import { store } from '../lib/store'
 import { IconButton } from './kit'
+import { ComposerFiles } from './Composer'
+import { RefInput, type RefInputHandle } from './RefInput'
 
 const REPLY = '.reply[data-item]'
 const PART = '[data-part]'
@@ -69,7 +72,7 @@ const noteAdded = (index: number) => { focusNext = index; window.dispatchEvent(n
  * The note buttons over the chat: one in the margin of the part under the pointer, one by selected words. Drawn inside
  * the timeline's column (which is position: relative), from the parts' own boxes.
  */
-export function NoteLayer({ chatId, column, notes }: { chatId: string; column: RefObject<HTMLDivElement | null>; notes: Note[] }) {
+export function NoteLayer({ noteKey: chatId, column, notes }: { noteKey: string; column: RefObject<HTMLDivElement | null>; notes: Note[] }) {
   const [hover, setHover] = useState<{ ref: string; top: number; part: HTMLElement } | null>(null)
   const [picked, setPicked] = useState<{ ref: string | null; quote: string; top: number; left: number } | null>(null)
   const button = useRef<HTMLButtonElement>(null)
@@ -190,33 +193,41 @@ export function NoteLayer({ chatId, column, notes }: { chatId: string; column: R
   )
 }
 
+/** A note's own key: one part is noted once (store.addNote), and it stays the same when another note goes. */
+const noteKey = (n: Note) => `${n.ref ?? ''}\n${n.quote}`
+
 /** The chat's notes waiting for the next message, inside the composer: the quote, a field for the note, and remove. */
-export function NoteTray({ chatId, notes }: { chatId: string; notes: Note[] }) {
-  const fields = useRef<(HTMLTextAreaElement | null)[]>([])
+export function NoteTray({ chatId, notes, label = 'sent with your next message' }: { chatId: string; notes: Note[]; label?: string }) {
+  const fields = useRef(new Map<string, RefInputHandle>())
+  const composer = useContext(ComposerFiles)
   useEffect(() => {
     const focus = () => setTimeout(() => {
-      const field = focusNext !== null ? fields.current[focusNext] : null
+      const note = focusNext !== null ? notes[focusNext] : undefined
+      const field = note && fields.current.get(noteKey(note))
       if (field) { field.focus(); focusNext = null }
     }, 0)
     focus()
     window.addEventListener('krewd-note-added', focus)
     return () => window.removeEventListener('krewd-note-added', focus)
-  }, [notes.length])
+  }, [notes])
   if (!notes.length) return null
   return (
     <div className="note-tray">
-      <div className="queue-head"><NotePencil /> {notes.length === 1 ? '1 note' : `${notes.length} notes`} · sent with your next message</div>
+      <div className="queue-head"><NotePencil /> {notes.length === 1 ? '1 note' : `${notes.length} notes`} · {label}</div>
       {notes.map((n, i) => (
-        <div key={`${n.ref}-${i}`} className="note-row">
+        <div key={noteKey(n)} className="note-row">
           <button className="note-num" title={n.ref ? 'Show where it is' : undefined} onClick={() => n.ref && jumpToPart(n.ref)}>{i + 1}</button>
           <div className="grow col min0">
             <div className="note-quote two-lines" title={shownQuote(n.quote)}>{shownQuote(n.quote)}</div>
-            <textarea
-              ref={(el) => { fields.current[i] = el }}
-              rows={1} className="note-field" placeholder="Your note on this (optional)" value={n.note ?? ''} maxLength={4000}
-              onChange={(e) => store.setNoteText(chatId, i, e.target.value)}
+            <RefInput
+              ref={(el) => { if (el) fields.current.set(noteKey(n), el); else fields.current.delete(noteKey(n)) }}
+              className="note-field" label={`Note ${i + 1}`} placeholder="Your note on this (optional)" value={n.note ?? ''}
+              onChange={(text) => store.setNoteText(chatId, i, text)}
+              onFocus={() => composer?.focused(() => fields.current.get(noteKey(n)) ?? null)}
+              onFiles={(files) => composer?.addFiles(files, fields.current.get(noteKey(n)) ?? null)}
+              renderRef={(kind, key) => composer?.renderRef(kind, key, () => store.setNoteText(chatId, i, (n.note ?? '').split(`[[${kind}:${key}]]`).join('')))}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); document.querySelector<HTMLTextAreaElement>('.composer textarea:not(.note-field)')?.focus() }
+                if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); composer?.focusText() }
               }}
             />
           </div>

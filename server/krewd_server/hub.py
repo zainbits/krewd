@@ -295,14 +295,18 @@ def _with_chats(text: str, chats: list[dict[str, Any]] | None) -> str:
     return (text + "\n\n" if text else "") + "\n".join(lines)
 
 
-def _with_notes(text: str, notes: list[dict[str, Any]] | None) -> str:
-    """Margin notes first: each quoted part of an earlier reply with the owner's note on it, then the message."""
+def _with_notes(
+    text: str, notes: list[dict[str, Any]] | None, files: list[dict[str, Any]] | None = None,
+    chats: list[dict[str, Any]] | None = None,
+) -> str:
+    """Margin notes first: each quoted part of an earlier reply with the owner's note on it, then the message. A note
+    may place the message's [files] and [chats] in its text, like the message itself (refs.inline)."""
     if not notes:
         return text
     lines = ["The owner left notes on parts of your earlier replies:"]
     for i, n in enumerate(notes, 1):
         quote = "\n".join("> " + line for line in str(n.get("quote") or "").strip().splitlines())
-        note = str(n.get("note") or "").strip()
+        note = refs.inline(str(n.get("note") or ""), files, chats).strip()
         lines += ["", f"[{i}] On this part:", quote, f"Note: {note}" if note else "(No note of its own: see the message below.)"]
     out = "\n".join(lines)
     return out + ("\n\nMessage:\n" + text if text.strip() else "")
@@ -310,9 +314,9 @@ def _with_notes(text: str, notes: list[dict[str, Any]] | None) -> str:
 
 def _prompt_text(
     text: str, tabs: list[dict[str, Any]] | None, chats: list[dict[str, Any]] | None,
-    notes: list[dict[str, Any]] | None = None,
+    notes: list[dict[str, Any]] | None = None, files: list[dict[str, Any]] | None = None,
 ) -> str:
-    return _with_chats(_with_tabs(_with_notes(text, notes), tabs), chats)
+    return _with_chats(_with_tabs(_with_notes(text, notes, files, chats), tabs), chats)
 
 
 def _merged(batch: list[Any]) -> tuple[str, list[Any], list[Any], list[Any], dict[str, Any] | None]:
@@ -324,7 +328,8 @@ def _merged(batch: list[Any]) -> tuple[str, list[Any], list[Any], list[Any], dic
                 first["chats"], first["meta"])
     parts, files, tabs, chats = [], [], [], []
     for m in batch:
-        text = _with_notes(refs.inline(m["text"] or "", m["attachments"], m["chats"]), (m["meta"] or {}).get("notes"))
+        text = _with_notes(refs.inline(m["text"] or "", m["attachments"], m["chats"]), (m["meta"] or {}).get("notes"),
+                           m["attachments"], m["chats"])
         if text.strip():
             parts.append(text)
         files += m["attachments"] or []
@@ -1257,7 +1262,7 @@ class Hub(RemindersMixin):
         rows = await self.pool.fetch(
             f"""select s.id, s.title, s.updated_at, s.pinned, s.archived, {db.ROUTINE_OF} as routine_id,
                    (s.status in ('running', 'waiting')
-                    or exists (select 1 from messages m where m.session_id = s.id and m.state = 'queued')
+                    or exists (select 1 from messages m where m.session_id = s.id and m.state in ('queued', 'editing'))
                     or exists (select 1 from approvals a where a.session_id = s.id and a.status = 'pending')) as working
                 from sessions s
                 where s.updated_at {self._AGE_SCOPES[scope]} now() - make_interval(days => $1)
@@ -1480,7 +1485,7 @@ class Hub(RemindersMixin):
     async def _idle_chats(self) -> list[uuid.UUID]:
         rows = await self.pool.fetch(
             """select id from sessions s where status not in ('running', 'waiting')
-               and not exists (select 1 from messages m where m.session_id = s.id and m.state = 'queued')"""
+               and not exists (select 1 from messages m where m.session_id = s.id and m.state in ('queued', 'editing'))"""
         )
         return [r["id"] for r in rows if not self._busy(r["id"])]
 
@@ -1594,16 +1599,7 @@ class Hub(RemindersMixin):
             )
             if row:
                 return db.message_json(row)
-        try:
-            files = self.attachments.claim(session_id, attachments or [])
-        except UnknownUpload as exc:
-            raise NotFound(f"unknown upload {exc}") from None
-        tabs = [{k: str(t.get(k) or "") for k in ("id", "title", "url")} for t in tabs or []]
-        sent_chats = [_uuid_text(c.get("id") if isinstance(c, dict) else c) for c in chats or []]
-        chats = await self._chat_refs(session_id, chats)
-        kept = {c["id"]: i for i, c in enumerate(chats)}
-        text = refs.remap(text, len(files), {i: kept[cid] for i, cid in enumerate(sent_chats) if cid in kept})
-        notes = _clean_notes(notes)
+        text, files, tabs, chats, notes = await self._content(session_id, text, attachments, tabs, chats, notes)
         if notes:  # kept with the message; the prompt puts them in front of its text
             meta = {**(meta or {}), "notes": notes}
         if return_to is None and purpose not in NO_RETURN and int((meta or {}).get("hops") or 0) < MAX_HOPS:
@@ -1650,7 +1646,7 @@ class Hub(RemindersMixin):
             payload["meta"] = {"voice": True}  # sent from voice mode: the bubble shows a mic
         seq = await self.emit(session_id, "user", payload)
         await self.pool.execute("update messages set event_seq = $2 where id = $1", message_id, seq)
-        noted = (notes[0]["note"] or notes[0]["quote"]) if notes else ""
+        noted = (refs.plain(notes[0]["note"], files, chats) or notes[0]["quote"]) if notes else ""
         preview = (preview or refs.plain(text, files, chats) or noted or ", ".join(f["name"] for f in files) or ", ".join(t["title"] or t["url"] for t in tabs)
                    or ", ".join(c["title"] for c in chats))
         await self.pool.execute(
@@ -1666,6 +1662,36 @@ class Hub(RemindersMixin):
         if return_to:
             await self.emit_session(return_to)  # it now waits on this chat
         return db.message_json(await self.pool.fetchrow("select * from messages where id = $1", message_id))
+
+    async def _content(
+        self,
+        session_id: uuid.UUID,
+        text: str,
+        attachments: list[str] | None,
+        tabs: list[dict[str, Any]] | None,
+        chats: list[dict[str, Any]] | None,
+        notes: list[dict[str, Any]] | None,
+        has: list[dict[str, Any]] | None = None,
+    ) -> tuple[str, list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+        """A message's text, files, tabs, chats and notes as stored: uploads claimed, refs by their final places.
+        [has]: the files the message already holds (an edit), named in `attachments` by their path."""
+        mine = {f["path"]: f for f in has or []}
+        names = list(dict.fromkeys(attachments or []))
+        if len(names) != len(attachments or []):
+            raise Invalid("each attachment once")
+        try:
+            claimed = iter(self.attachments.claim(session_id, [n for n in names if n not in mine]))
+        except UnknownUpload as exc:
+            raise NotFound(f"unknown upload {exc}") from None
+        files = [mine[n] if n in mine else next(claimed) for n in names]
+        tabs = [{k: str(t.get(k) or "") for k in ("id", "title", "url")} for t in tabs or []]
+        sent_chats = [_uuid_text(c.get("id") if isinstance(c, dict) else c) for c in chats or []]
+        chats = await self._chat_refs(session_id, chats)
+        kept = {c["id"]: i for i, c in enumerate(chats)}
+        places = {i: kept[cid] for i, cid in enumerate(sent_chats) if cid in kept}
+        text = refs.remap(text, len(files), places)
+        notes = [{**n, "note": refs.remap(n["note"], len(files), places)} for n in _clean_notes(notes)]
+        return text, files, tabs, chats, notes
 
     async def _chat_refs(self, session_id: uuid.UUID, chats: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
         """Chats attached with @, as `{id, title, relation}`: known chats only, not this one, each once."""
@@ -1715,7 +1741,7 @@ class Hub(RemindersMixin):
                     "sessionId": rt.agent_session,
                     "prompt": prompt_blocks(
                         _prompt_text(refs.inline(text, row["attachments"], row["chats"]), row["tabs"], row["chats"],
-                                     (row["meta"] or {}).get("notes")),
+                                     (row["meta"] or {}).get("notes"), row["attachments"]),
                         row["attachments"] or [],
                     ),
                     "_meta": {"steering": {"idleBehavior": "promptRequired"}},
@@ -1769,9 +1795,9 @@ class Hub(RemindersMixin):
             rt.worker = asyncio.create_task(self._worker(rt))
 
     async def withdraw(self, session_id: uuid.UUID, message_id: uuid.UUID) -> dict[str, Any]:
-        """Take back one of the owner's queued messages before it runs (the apps' Edit and Remove on the queue)."""
+        """Take back one of the owner's queued messages before it runs (the apps' Remove on the queue)."""
         row = await self.pool.fetchrow(
-            """update messages set state = 'withdrawn' where id = $1 and session_id = $2 and state = 'queued'
+            """update messages set state = 'withdrawn' where id = $1 and session_id = $2 and state in ('queued', 'editing')
                    and purpose is null returning *""",
             message_id, session_id,
         )
@@ -1781,10 +1807,108 @@ class Hub(RemindersMixin):
         await self._owed_notes([row["id"]], "was taken back by the owner before it was sent")
         return db.message_json(row)
 
+    # Editing a queued message in its place: `hold` keeps it from the agent (state 'editing') until the owner saves
+    # (`edit_message`) or cancels (`release`). The turn may end meanwhile: the other messages go, this one stays held,
+    # also over a restart, so a half-edited message is never sent. It keeps its created_at, so its place too.
+
+    async def _own_message(self, session_id: uuid.UUID, message_id: uuid.UUID) -> asyncpg.Record:
+        row = await self.pool.fetchrow(
+            "select * from messages where id = $1 and session_id = $2 and purpose is null", message_id, session_id
+        )
+        if row is None:
+            raise NotFound("message not found")
+        return row
+
+    async def hold(self, session_id: uuid.UUID, message_id: uuid.UUID) -> dict[str, Any]:
+        """The owner edits a queued message: it waits for them. Held already (another device): the same answer."""
+        row = await self.pool.fetchrow(
+            """update messages set state = 'editing' where id = $1 and session_id = $2 and state = 'queued'
+                   and purpose is null returning *""",
+            message_id, session_id,
+        )
+        if row is None:
+            row = await self._own_message(session_id, message_id)
+            if row["state"] != "editing":
+                raise Conflict("That message is no longer waiting: it has been sent or stopped")
+            return db.message_json(row)
+        await self.emit(session_id, "message", db.message_json(row))
+        return db.message_json(row)
+
+    async def edit_message(
+        self,
+        session_id: uuid.UUID,
+        message_id: uuid.UUID,
+        text: str,
+        attachments: list[str] | None = None,
+        tabs: list[dict[str, Any]] | None = None,
+        chats: list[dict[str, Any]] | None = None,
+        notes: list[dict[str, Any]] | None = None,
+        delivery: str | None = None,
+        client_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Save an edited message and put it back in the queue, in its place. `attachments` holds new upload ids and,
+        by their path, the files it already has that stay. The same client_id again (its answer was lost) changes nothing."""
+        row = await self._own_message(session_id, message_id)
+        if client_id and (row["meta"] or {}).get("edit") == client_id:
+            if row["state"] == "editing":  # saved, but Krewd stopped before it was back in the queue
+                return await self._requeue(row, delivery)
+            return db.message_json(row)
+        if row["state"] == "queued":
+            await self.hold(session_id, message_id)
+        elif row["state"] != "editing":
+            raise Conflict("That message is no longer waiting: it has been sent or stopped")
+        text, files, tabs, chats, notes = await self._content(
+            session_id, text, attachments, tabs, chats, notes, has=row["attachments"])
+        meta = {k: v for k, v in (row["meta"] or {}).items() if k not in ("notes", "edit")}
+        if notes:
+            meta["notes"] = notes
+        if client_id:
+            meta["edit"] = client_id
+        content = {"text": text, "attachments": files, "tabs": tabs, "chats": chats, "notes": notes, "edited": True}
+        async with self.pool.acquire() as conn, conn.transaction():
+            row = await conn.fetchrow(
+                """update messages set text = $2, attachments = $3, tabs = $4, chats = $5, meta = $6
+                   where id = $1 and state = 'editing' returning *""",
+                message_id, text, files, tabs, chats, meta or None,
+            )
+            if row is None:
+                raise Conflict("That message is no longer waiting: it has been sent or stopped")
+            # The chat's own record of it too, so a chat opened later (and the transcript) has the edited message.
+            await conn.execute("update events set payload = payload || $2 where seq = $1", row["event_seq"], content)
+        return await self._requeue(row, delivery, content)
+
+    async def release(self, session_id: uuid.UUID, message_id: uuid.UUID, delivery: str | None = None) -> dict[str, Any]:
+        """The edit was cancelled: the message goes on as it was. Nothing to do when it is not held (any more)."""
+        row = await self._own_message(session_id, message_id)
+        return await self._requeue(row, delivery) if row["state"] == "editing" else db.message_json(row)
+
+    async def restore(self, session_id: uuid.UUID, message_id: uuid.UUID) -> dict[str, Any]:
+        """Undo of Remove: a withdrawn message waits again, in its place."""
+        row = await self._own_message(session_id, message_id)
+        if row["state"] != "withdrawn":
+            return db.message_json(row)
+        await self.pool.execute("update messages set returned_at = null where id = $1", message_id)  # a reply is owed again
+        return await self._requeue(row, None)
+
+    async def _requeue(
+        self, row: asyncpg.Record, delivery: str | None, content: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """A held or withdrawn message back into the queue; with `delivery` "steer" into the running turn, where the
+        agent can. [content]: what an edit changed, for the apps."""
+        rt = await self._runtime(row["session_id"])
+        # The event first: the worker may take the message the moment it is queued, and "delivered" must come after.
+        await self.emit(rt.id, "message", {**db.message_json(row), "state": "queued", **({"content": content} if content else {})})
+        await self.pool.execute("update messages set state = 'queued' where id = $1 and state = $2", row["id"], row["state"])
+        if delivery == "steer" and rt.running and self.can_steer(rt.engine):
+            await self._steer(rt, row["id"])
+        self._kick(rt)
+        return db.message_json(await self.pool.fetchrow("select * from messages where id = $1", row["id"]))
+
     async def cancel(self, session_id: uuid.UUID) -> None:
         """Stop: end the running turn and drop the messages still waiting behind it.
 
-        Replies sent back from other chats stay: they are not the owner's messages, and they run next.
+        Replies sent back from other chats stay: they are not the owner's messages, and they run next. So does a
+        message the owner is editing: it is in their hands, and goes when they save it.
         """
         rt = await self._runtime(session_id)
         dropped = []
@@ -2478,7 +2602,7 @@ class Hub(RemindersMixin):
             proc = await self._ensure_loaded(rt)
             if rt.cancel_requested:
                 raise _Cancelled()
-            prompt_text = _prompt_text((await self._voice_text(rt, text, meta))[0], tabs, chats, (meta or {}).get("notes"))
+            prompt_text = _prompt_text((await self._voice_text(rt, text, meta))[0], tabs, chats, (meta or {}).get("notes"), files)
             if fresh:
                 # A new agent session learns which chat it is, for `krewd chat history` and `krewd side`. At the end,
                 # since agents name a chat after the start of its first prompt.
@@ -2993,7 +3117,7 @@ class Hub(RemindersMixin):
                 if p.get("purpose") in ("compact", "switch"):
                     continue
                 text = refs.inline(p.get("text", ""), p.get("attachments"), p.get("chats"))
-                out.append({"seq": r["seq"], "from": who, "text": _with_notes(text, p.get("notes"))})
+                out.append({"seq": r["seq"], "from": who, "text": _with_notes(text, p.get("notes"), p.get("attachments"), p.get("chats"))})
             elif r["kind"] == "text":
                 if p.get("role") != "assistant":
                     continue

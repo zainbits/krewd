@@ -59,11 +59,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import app.krewd.data.ConfigOption
-import app.krewd.data.ImageRef
 import app.krewd.data.Refs
-import app.krewd.data.humanSize
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.runtime.key
 import app.krewd.data.Proposal
 import app.krewd.data.SessionInfo
@@ -255,12 +252,7 @@ fun NewTaskSheet(
             val ink = colors.primary
             val commands = engine?.commands.orEmpty()
             val ranges = remember(field.text, commands) { commandRanges(field.text, commands) }
-            // Pictures for their chips, small (the chip is 72 dp tall).
-            val pictures = files.filter { it.isImage }.associate { f ->
-                f.localId to key(f.localId) {
-                    (rememberImage(ImageRef.Local(f.uri!!, f.name, f.mime), 360) as? ImageLoad.Ready)?.bitmap?.asAndroidBitmap()
-                }
-            }
+            val fileLooks = rememberFileLooks(files)
             val chatLook = LocalChatLook.current
             val chatTitle = LocalChatTitles.current
             val faces = chats.associate { it.id to chatLook(it.id) }
@@ -277,17 +269,9 @@ fun NewTaskSheet(
                         if (kind == "chat") {
                             val chat = chats.firstOrNull { it.id == key }
                             RefLook.Chat(chatTitle(key) ?: chat?.title ?: "Chat", faces[key] ?: chatLook(key))
-                        } else {
-                            val f = files.firstOrNull { "L${it.localId}" == key }
-                            when {
-                                f == null -> RefLook.File("File not here any more", "", failed = true)
-                                f.isImage -> RefLook.Picture(pictures[f.localId], busy = f.uploading, failed = f.error != null)
-                                else -> RefLook.File(f.name, if (f.error != null) "not uploaded" else if (f.uploading) "uploading…" else humanSize(f.size),
-                                    busy = f.uploading, failed = f.error != null)
-                            }
-                        }
+                        } else fileLooks.of(key)
                     },
-                    looksKey = listOf(files, chats, pictures.mapValues { it.value != null }, faces),
+                    looksKey = listOf(fileLooks.key, chats, faces),
                     hint = if (promptOnly) "The message" else if (plainTask) "What should Krewd do? @ adds a chat" else "What should it do?",
                     textColor = colors.onSurface,
                     hintColor = colors.onSurfaceVariant,

@@ -127,9 +127,9 @@ import kotlinx.coroutines.delay
 import app.krewd.data.NoticeItem
 import app.krewd.data.PendingFile
 import app.krewd.data.Refs
-import app.krewd.data.humanSize
+import app.krewd.data.editKey
+import androidx.compose.foundation.border
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.runtime.key
 import app.krewd.data.ImageRef
 import app.krewd.data.PlanItem
@@ -155,7 +155,7 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
     // the moment they are sent (a queued message still in the outbox too). Steered ones go straight into the chat.
     val waiting = all.filter {
         it is UserItem && it.purpose == null && (
-            if (it.messageId != null) it.waits && (it.state == "queued" || it.state == "steering")
+            if (it.messageId != null) it.waits && it.undelivered
             else it.delivery == "queue" && it.state != "failed"
         )
     }
@@ -267,12 +267,20 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
     val hasStrip = session != null && (session.parentId != null || session.waitingOn.isNotEmpty() || state.sessions.any { it.parentId == session.id })
 
     // Margin notes (MarginNotes.kt): replies to parts of the agent's messages, waiting for the next message.
-    val notes = session?.let { state.notesOf(it.id) }.orEmpty()
+    // While a waiting message is edited here, the composer and the notes are that edit's own draft; the chat's stay.
+    val editing = session?.let { state.edits[it.id] }
+    val edited = editing?.let { e -> waiting.firstOrNull { it.messageId == e.messageId } }
+    val draftKey = if (session != null && edited != null) editKey(session.id) else session?.id.orEmpty()
+    val notes = state.notesOf(draftKey)
     var flashPart by remember(state.openSessionId) { mutableStateOf<String?>(null) }
-    var focusNote by remember(state.openSessionId) { mutableStateOf<Int?>(null) }
+    var focusNote by remember(draftKey) { mutableStateOf<Int?>(null) }
+    // Where the caret is, or last was: a margin note's field ([ReplyNote.key], and its place in that text) or, null,
+    // the composer. A picked file goes there; kept over the picker or camera, even when Android closes the app meanwhile.
+    var caretNote by rememberSaveable(draftKey) { mutableStateOf<String?>(null) }
+    var caretAt by rememberSaveable(draftKey) { mutableStateOf(0) }
     val context = LocalContext.current
     val addNote: (String, String) -> Unit = { ref, quote ->
-        session?.let { s -> viewModel.addNote(s.id, quote, ref)?.let { focusNote = it - 1 } }
+        session?.let { viewModel.addNote(draftKey, quote, ref)?.let { focusNote = it - 1 } }
     }
     val jump: (ReplyNote) -> Unit = jump@{ note ->
         val key = note.itemKey ?: return@jump
@@ -458,15 +466,15 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
                     .padding(ShellDimensions.COMPOSER_MARGIN),
             ) {
                 if (session != null) {
-                    val files = state.draft(session.id)
-                    val tabs = state.draftTabs[session.id].orEmpty()
-                    val chats = state.chatsOf(session.id)
+                    val files = state.draft(draftKey)
+                    val tabs = if (edited != null) editing.tabs else state.draftTabs[session.id].orEmpty()
+                    val chats = state.chatsOf(draftKey)
                     if (tabs.isNotEmpty()) {
                         Row(Modifier.padding(start = 4.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             tabs.forEach { tab ->
                                 InputChip(
                                     selected = false,
-                                    onClick = { viewModel.removeDraftTab(session.id, tab.id) },
+                                    onClick = { if (edited != null) viewModel.removeEditTab(session.id, tab.id) else viewModel.removeDraftTab(session.id, tab.id) },
                                     label = { Text(tab.title.ifBlank { tab.host }, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 180.dp)) },
                                     leadingIcon = { Icon(painterResource(R.drawable.ic_web_24), contentDescription = null, modifier = Modifier.size(16.dp)) },
                                     trailingIcon = { Icon(painterResource(R.drawable.ic_close_24), contentDescription = "Remove", modifier = Modifier.size(16.dp)) },
@@ -475,18 +483,27 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
                             }
                         }
                     }
-                    NoteTray(
-                        notes = notes,
-                        focus = focusNote,
-                        onFocused = { focusNote = null },
-                        onJump = jump,
-                        onText = { i, text -> viewModel.setNoteText(session.id, i, text) },
-                        onRemove = { viewModel.removeNote(session.id, it) },
-                        onClear = { viewModel.setDraftNotes(session.id, emptyList()) },
-                        modifier = Modifier.padding(bottom = 6.dp),
-                    )
-                    val pick = rememberFilePicker { viewModel.attach(session.id, it) }
-                    val camera = rememberCamera { viewModel.attach(session.id, listOf(it)) }
+                    val noteTray: @Composable (Boolean) -> Unit = { inside ->
+                        NoteTray(
+                            notes = notes,
+                            files = files,
+                            focus = focusNote,
+                            onFocused = { focusNote = null },
+                            onJump = jump,
+                            onText = { i, text -> viewModel.setNoteText(draftKey, i, text) },
+                            onRemove = { viewModel.removeNote(draftKey, it) },
+                            onClear = { viewModel.clearNotes(draftKey) },
+                            onCaret = { note, at, came ->
+                                if (came) caretNote = note.key
+                                if (caretNote == note.key) caretAt = at
+                            },
+                            modifier = if (inside) Modifier else Modifier.padding(bottom = 6.dp),
+                            inside = inside,
+                        )
+                    }
+                    if (edited == null) noteTray(false)
+                    val pick = rememberFilePicker { viewModel.attach(draftKey, it, caretNote, caretAt) }
+                    val camera = rememberCamera { viewModel.attach(draftKey, listOf(it), caretNote, caretAt) }
                     addActions.files = pick
                     addActions.camera = camera
                     val live = state.live[session.id]
@@ -521,19 +538,38 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
                     if (listeningHere) {
                         ComposerShell(floatBackdrop, Modifier.fillMaxWidth().padding(bottom = 6.dp)) { VoiceBar(voice) }
                     }
-                    if (waiting.isNotEmpty()) {
+                    val removed = state.queueUndo?.takeIf { it.sessionId == session.id }
+                    if (edited == null && (waiting.isNotEmpty() || removed != null)) {
                         QueueStrip(
-                            floatBackdrop, waiting, busy,
-                            onEdit = { viewModel.withdraw(session.id, it, edit = true) },
-                            onRemove = { viewModel.withdraw(session.id, it, edit = false) },
+                            floatBackdrop, waiting, viewModel.savingEdits(session.id), busy, removed?.at,
+                            onEdit = { viewModel.startEdit(session.id, it) },
+                            onRemove = { m, at -> viewModel.removeQueued(session.id, m, at) },
+                            onUndo = viewModel::undoRemoveQueued,
                             modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                        )
+                    }
+                    val edit = edited?.let { m ->
+                        val same = files.map { it.uploadId } == m.attachments.map { it.path } && chats.map { it.id } == m.chats.map { it.id } &&
+                            tabs.map { it.id } == m.tabs.map { it.id } &&
+                            notes.map { it.key to Refs.outgoing(it.note, files, chats) } == m.notes.map { it.key to it.note.trim() }
+                        EditMode(
+                            // As the untouched edit would go out: what its text does not place sits at its end (Refs.incoming).
+                            was = remember(m) { editText(m) },
+                            changed = !same,
+                            passed = m.passed,
+                            head = {
+                                EditHead(waiting.indexOf(m) + 1, waiting.size, m.passed, busy, onCancel = { viewModel.cancelEdit(session.id, m.passed) })
+                                noteTray(true)
+                            },
                         )
                     }
                     Composer(
                         backdrop = floatBackdrop,
-                        sessionId = session.id,
-                        initialText = remember(session.id) { viewModel.messageDraft(session.id) },
-                        onDraft = { viewModel.setMessageDraft(session.id, it) },
+                        sessionId = draftKey,
+                        chatId = session.id,
+                        edit = edit,
+                        initialText = remember(draftKey) { viewModel.messageDraft(draftKey) },
+                        onDraft = { viewModel.setMessageDraft(draftKey, it) },
                         busy = busy,
                         steps = if (busy) live?.steps else null,
                         onSteps = { scope.launch { listState.animateScrollToItem(0) } },
@@ -545,26 +581,31 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
                         onDeliveryMenu = { deliveryOpen = !deliveryOpen },
                         commands = commands,
                         files = files,
+                        noteFiles = notes.flatMapTo(HashSet()) { Refs.fileIds(it.note) },
+                        onFocused = { caretNote = null },
                         chats = chats,
-                        onRemoveChat = { viewModel.removeDraftChat(session.id, it) },
+                        onRemoveChat = { viewModel.removeDraftChat(draftKey, it) },
                         hasTabs = tabs.isNotEmpty() || chats.isNotEmpty() || notes.isNotEmpty(),
                         mentions = { typed ->
                             if (typed.isNotEmpty()) viewModel.loadArchived()
                             mentionCandidates(state, session.id, typed, chats.mapTo(HashSet()) { it.id })
                         },
                         engines = state.engines,
-                        onMention = { viewModel.addDraftChat(session.id, it) },
-                        onSend = { text, how, voiced -> viewModel.send(text, how, voiced, session.id) },
+                        onMention = { viewModel.addDraftChat(draftKey, it) },
+                        onSend = { text, how, voiced ->
+                            if (edited != null) viewModel.saveEdit(session.id, text, steer = edited.passed) else viewModel.send(text, how, voiced, session.id)
+                        },
                         onStop = viewModel::stop,
                         onAdd = { addOpen = !addOpen },
                         addOpen = addOpen,
-                        onRemoveFile = { viewModel.removeAttachment(session.id, it) },
+                        onRemoveFile = { viewModel.removeAttachment(draftKey, it) },
                         onMic = onMic,
                         voiceMode = listeningHere,
                         voiceWaiting = listeningHere && voice.speaking,
                         voiceSettling = listeningHere && voice.settling,
-                        attachHeard = { viewModel.attachComposer(session.id, it) },
-                        detachHeard = { viewModel.detachComposer(session.id) },
+                        // Heard words go to the composer on screen, also while it edits a message.
+                        attachHeard = { viewModel.attachComposer(session.id, draftKey, it) },
+                        detachHeard = { viewModel.detachComposer(draftKey) },
                     )
                 }
             }
@@ -758,7 +799,10 @@ private enum class Delivery(val id: String, val label: String, val hint: String)
 @Composable
 private fun Composer(
     backdrop: GlassBackdrop,
+    /** The draft shown: the chat's own (its id), or a waiting message being edited ([edit]). */
     sessionId: String,
+    chatId: String,
+    edit: EditMode?,
     initialText: String,
     onDraft: (String) -> Unit,
     busy: Boolean,
@@ -771,7 +815,10 @@ private fun Composer(
     delivery: Delivery,
     onDeliveryMenu: () -> Unit,
     commands: List<AgentCommand>,
+    /** All of the message's files; those in [noteFiles] sit in a margin note's text, the others in this one. */
     files: List<PendingFile>,
+    noteFiles: Set<Long>,
+    onFocused: () -> Unit,
     /** Chats attached with @: like [files], each sits in the text where it was added (RefField). */
     chats: List<ChatRef>,
     onRemoveChat: (String) -> Unit,
@@ -815,13 +862,11 @@ private fun Composer(
     // Each file or chat added (picked, taken with the camera, @) goes into the text at the caret, as a chip.
     LaunchedEffect(sessionId, files.map { it.localId }, chats.map { it.id }) {
         val placed = Refs.draftRefs(value.text).mapTo(HashSet()) { "${it.kind}:${it.key}" }
-        val missing = files.filter { "file:L${it.localId}" !in placed }.map { Refs.fileToken(it.localId) } +
+        val missing = files.filter { "file:L${it.localId}" !in placed && it.localId !in noteFiles }.map { Refs.fileToken(it.localId) } +
             chats.filter { "chat:${it.id}" !in placed }.map { Refs.chatToken(it.id) }
         if (missing.isEmpty()) return@LaunchedEffect
-        val t = value.text
-        val at = value.selection.end.coerceIn(0, t.length)
-        val insert = (if (at > 0 && !t[at - 1].isWhitespace()) " " else "") + missing.joinToString(" ") + " "
-        edit(TextFieldValue(t.substring(0, at) + insert + t.substring(at), TextRange(at + insert.length)))
+        val (text, caret) = Refs.insert(value.text, value.selection.end, missing)
+        edit(TextFieldValue(text, TextRange(caret)))
     }
     // Words voice input hears go in at the end (the cursor follows when it was at the end), and are saved with the
     // draft like typed text.
@@ -853,11 +898,12 @@ private fun Composer(
     val refused = files.any { it.error != null }
     val hasDraft = text.isNotBlank() || files.isNotEmpty() || hasTabs || voiceWaiting
     val colors = MaterialTheme.colorScheme
-    ComposerShell(backdrop, modifier.fillMaxWidth()) {
+    ComposerShell(backdrop, modifier.fillMaxWidth().then(if (edit != null) Modifier.border(1.5.dp, colors.primary, RoundedCornerShape(30.dp)) else Modifier)) {
         val textColor = colors.onSurface
         val hintColor = colors.onSurfaceVariant
         CompositionLocalProvider(LocalContentColor provides textColor) {
-        Column(Modifier.animateContentSize().padding(start = 6.dp, end = 6.dp, top = 4.dp, bottom = 6.dp)) {
+        Column(Modifier.animateContentSize().padding(start = 6.dp, end = 6.dp, top = if (edit != null) 6.dp else 4.dp, bottom = 6.dp)) {
+            edit?.head?.invoke()
             if (mention != null) {
                 ChatSuggestions(mentions(mention.typed), engines, onPick = {
                     edit(removeMention(value, mention))
@@ -866,12 +912,7 @@ private fun Composer(
             } else if (query != null) {
                 CommandSuggestions(matches, onPick = { edit(applyCommand(value, query, it)) }, Modifier.padding(top = 2.dp))
             }
-            // Pictures for their chips, small (the chip is 72 dp tall).
-            val pictures = files.filter { it.isImage }.associate { f ->
-                f.localId to key(f.localId) {
-                    (rememberImage(ImageRef.Local(f.uri!!, f.name, f.mime), 360) as? ImageLoad.Ready)?.bitmap?.asAndroidBitmap()
-                }
-            }
+            val fileLooks = rememberFileLooks(files)
             val chatLook = LocalChatLook.current
             val chatTitle = LocalChatTitles.current
             val faces = chats.associate { it.id to chatLook(it.id) }
@@ -882,18 +923,11 @@ private fun Composer(
                     if (kind == "chat") {
                         val chat = chats.firstOrNull { it.id == key }
                         RefLook.Chat(chatTitle(key) ?: chat?.title ?: "Chat", faces[key] ?: chatLook(key))
-                    } else {
-                        val f = files.firstOrNull { "L${it.localId}" == key }
-                        when {
-                            f == null -> RefLook.File("File not here any more", "", failed = true)
-                            f.isImage -> RefLook.Picture(pictures[f.localId], busy = f.uploading, failed = f.error != null)
-                            else -> RefLook.File(f.name, if (f.error != null) "not uploaded" else if (f.uploading) "uploading…" else humanSize(f.size),
-                                busy = f.uploading, failed = f.error != null)
-                        }
-                    }
+                    } else fileLooks.of(key)
                 },
-                looksKey = listOf(files, chats, pictures.mapValues { it.value != null }, faces),
+                looksKey = listOf(fileLooks.key, chats, faces),
                 hint = when {
+                    edit != null -> "The message"
                     voiceMode -> "What is heard comes here · edit, then Send"
                     busy -> "Steer the agent…"
                     else -> "Reply to Krewd · @ adds a chat"
@@ -908,6 +942,7 @@ private fun Composer(
                 commandRanges = ranges,
                 maxHeightDp = 200,
                 files = files,
+                onFocused = onFocused,
                 modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 8.dp),
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -916,7 +951,7 @@ private fun Composer(
                 // Voice mode: on here, or (tapped again) off.
                 StretchIconButton(onClick = onMic, icon = R.drawable.ic_mic_24, active = voiceMode,
                     contentDescription = if (voiceMode) "Leave voice mode" else "Voice mode")
-                if (steps != null) {
+                if (steps != null && edit == null) {
                     Spacer(Modifier.width(2.dp))
                     Surface(onClick = onSteps, shape = RoundedCornerShape(12.dp), color = colors.surfaceContainerHighest) {
                         Row(
@@ -934,7 +969,7 @@ private fun Composer(
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                if (busy && hasDraft) {
+                if (busy && hasDraft && edit == null) {
                     // A glass capsule over the chat (inside the composer); its menu opens as a glass card.
                     CompositionLocalProvider(LocalKrewdBackdrop provides if (LocalKrewdGlass.current.on) backdrop else null) {
                         KrewdPill(onClick = onDeliveryMenu, height = 32.dp, contentAlignment = Alignment.Center) {
@@ -947,39 +982,52 @@ private fun Composer(
                     }
                     Spacer(Modifier.width(6.dp))
                 }
-                if (contextUsed != null && contextSize != null && contextSize > 0) {
+                if (edit == null && contextUsed != null && contextSize != null && contextSize > 0) {
                     ContextRing(contextUsed, contextSize, onContext)
                     Spacer(Modifier.width(6.dp))
                 }
-                val stop = busy && !hasDraft
+                val stop = busy && !hasDraft && edit == null
+                val unchanged = edit != null && !edit.passed && !edit.changed && !voiceWaiting && Refs.outgoing(text, files, chats) == edit.was
                 val enabled = stop || ((text.isNotBlank() || files.isNotEmpty() || hasTabs || voiceWaiting) && !refused &&
-                    !voiceSettling && !voiceSending)
-                // A solid round button that stretches like the glass pieces (no glass of its own).
-                KrewdIconPill(
-                    onClick = {
-                        if (stop) {
-                            onStop()
-                        } else if (voiceMode) {
-                            // The last words first (at most ~10 s), so what was just said goes in too.
-                            val how = if (busy) delivery.id else null
-                            voiceSending = true
-                            sendScope.launch {
-                                try {
-                                    Voice.settle(sessionId)
-                                    val whole = value.text.trim()
-                                    if (whole.isNotEmpty() || files.isNotEmpty() || hasTabs) {
-                                        onSend(whole, how, true)
-                                        value = TextFieldValue("") // send() also forgets the saved draft
-                                    }
-                                } finally {
-                                    voiceSending = false
+                    !voiceSettling && !voiceSending && !unchanged)
+                val go: () -> Unit = {
+                    if (stop) {
+                        onStop()
+                    } else if (voiceMode) {
+                        // The last words first (at most ~10 s), so what was just said goes in too.
+                        val how = if (busy) delivery.id else null
+                        voiceSending = true
+                        sendScope.launch {
+                            try {
+                                Voice.settle(chatId)
+                                val whole = value.text.trim()
+                                if (whole.isNotEmpty() || files.isNotEmpty() || hasTabs) {
+                                    onSend(whole, how, true)
+                                    value = TextFieldValue("") // send() also forgets the saved draft
                                 }
+                            } finally {
+                                voiceSending = false
                             }
-                        } else {
-                            onSend(text.trim(), if (busy) delivery.id else null, false)
-                            value = TextFieldValue("") // send() also forgets the saved draft
                         }
-                    },
+                    } else {
+                        onSend(text.trim(), if (busy) delivery.id else null, false)
+                        value = TextFieldValue("") // send() also forgets the saved draft
+                    }
+                }
+                if (edit != null) {
+                    Surface(
+                        onClick = go, enabled = enabled, shape = CircleShape, modifier = Modifier.padding(end = 4.dp),
+                        color = if (enabled) colors.primary else colors.surfaceContainerHighest,
+                        contentColor = if (enabled) colors.onPrimary else colors.onSurfaceVariant.copy(alpha = 0.6f),
+                    ) {
+                        Row(Modifier.height(40.dp).padding(start = 14.dp, end = 18.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            Icon(painterResource(if (edit.passed) R.drawable.ic_send_24 else R.drawable.ic_check_24), contentDescription = null, modifier = Modifier.size(19.dp))
+                            Text(if (edit.passed) "Send" else "Save", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                } else KrewdIconPill(
+                    // A solid round button that stretches like the glass pieces (no glass of its own).
+                    onClick = go,
                     icon = if (stop) R.drawable.ic_stop_24 else R.drawable.ic_send_24,
                     contentDescription = when {
                         stop -> "Stop"
@@ -1007,59 +1055,9 @@ private fun Composer(
  * the plain panel while glass is off. 30 dp corners, so the 40 dp send button 10 dp in from the corner
  * sits on a concentric curve.
  */
-/**
- * The owner's messages waiting for the running turn (queued): above the composer, not in the chat yet. They go to the
- * agent together when the turn ends; each can be taken back to edit (its text returns to the composer) or removed.
- */
-@Composable
-private fun QueueStrip(
-    backdrop: GlassBackdrop,
-    waiting: List<UserItem>,
-    busy: Boolean,
-    onEdit: (UserItem) -> Unit,
-    onRemove: (UserItem) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    ComposerShell(backdrop, modifier) {
-        Column(Modifier.padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(painterResource(R.drawable.ic_schedule_24), contentDescription = null, modifier = Modifier.size(14.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(
-                    (if (waiting.size == 1) "1 message waits" else "${waiting.size} messages wait") +
-                        if (busy) " · sent together when this turn ends" else " · sending",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 6.dp),
-                )
-            }
-            waiting.forEach { m ->
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        Refs.plain(m.text, m.attachments.map { it.name }, m.chats).ifBlank { if (m.attachments.isNotEmpty()) "(files)" else "" },
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f).padding(vertical = 4.dp),
-                    )
-                    if (m.attachments.isNotEmpty()) {
-                        Icon(painterResource(R.drawable.ic_attach_24), contentDescription = "${m.attachments.size} files",
-                            modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                    if (m.state == "queued") {
-                        // Files were already handed to the message; a message with files is removed and sent again.
-                        IconButton(onClick = { onEdit(m) }, enabled = m.attachments.isEmpty()) {
-                            Icon(painterResource(R.drawable.ic_edit_24), contentDescription = "Edit", modifier = Modifier.size(18.dp))
-                        }
-                        IconButton(onClick = { onRemove(m) }) {
-                            Icon(painterResource(R.drawable.ic_close_24), contentDescription = "Remove", modifier = Modifier.size(18.dp))
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
+/** The composer while it edits a waiting message ([head] over the text). [was]: its text as it goes out unchanged;
+ *  [changed]: its files, chats, notes or tabs differ. [passed]: its turn has gone, so Send instead of Save. */
+class EditMode(val was: String, val changed: Boolean, val passed: Boolean, val head: @Composable () -> Unit)
 
 @Composable
 private fun ComposerShell(backdrop: GlassBackdrop, modifier: Modifier, content: @Composable () -> Unit) {
@@ -1305,7 +1303,7 @@ private fun UserRow(
                         Text(tab.title.ifBlank { tab.host }, style = MaterialTheme.typography.labelMedium, color = onBubble, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                if (item.notes.isNotEmpty()) SentNotes(item.notes, onBubble, onJump)
+                if (item.notes.isNotEmpty()) SentNotes(item, onBubble, known, onOpenChat, onJump)
                 if (item.voice) VoiceMark(onBubble)
                 val placed = remember(item.text) { if (Refs.hasSentRefs(item.text)) Refs.segments(item.text) else null }
                 if (placed != null) {
@@ -1322,8 +1320,8 @@ private fun UserRow(
                         )
                     }
                 }
-                // What the text does not place shows under it, as before.
-                val refs = placed.orEmpty().filterIsInstance<Refs.Seg.Ref>()
+                // What the text and the notes do not place shows under it, as before.
+                val refs = (placed.orEmpty() + item.notes.flatMap { Refs.segments(it.note) }).filterIsInstance<Refs.Seg.Ref>()
                 val restChats = item.chats.filterIndexed { n, _ -> refs.none { it.kind == "chat" && it.n == n } }
                 val restFiles = item.attachments.filterIndexed { n, _ -> refs.none { it.kind == "file" && it.n == n } }
                 if (restChats.isNotEmpty()) SentChatChips(restChats, known, onBubble, onOpenChat)

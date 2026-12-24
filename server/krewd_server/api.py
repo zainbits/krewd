@@ -150,6 +150,16 @@ class Message(WithAttachments):
     voice: bool = False  # sent from voice mode (heard lines in the composer): the agent gets Krewd's voice rules once
 
 
+class MessageEdit(WithAttachments):
+    """A queued message as edited, whole. `attachments`: new upload ids, and the paths of its own files that stay."""
+    notes: list[Note] = Field(default_factory=list, max_length=20)
+    delivery: Literal["steer", "queue"] | None = None  # steer: into the running turn (its own turn has gone)
+
+
+class MessageRelease(BaseModel):
+    delivery: Literal["steer", "queue"] | None = None
+
+
 class DeleteOldChats(BaseModel):
     days: int = Field(ge=1, le=3650)
     scope: Literal["recent", "older"]
@@ -1393,6 +1403,30 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
     async def withdraw_message(session_id: uuid.UUID, message_id: uuid.UUID) -> dict[str, Any]:
         """Take back a queued message of the owner's before it runs (409 once it has been sent or stopped)."""
         return await hub.withdraw(session_id, message_id)
+
+    @app.post("/api/sessions/{session_id}/messages/{message_id}/hold", dependencies=auth)
+    async def hold_message(session_id: uuid.UUID, message_id: uuid.UUID) -> dict[str, Any]:
+        """The owner edits a queued message: it is kept from the agent until saved or released (409 once sent)."""
+        return await hub.hold(session_id, message_id)
+
+    @app.put("/api/sessions/{session_id}/messages/{message_id}", dependencies=auth)
+    async def edit_message(session_id: uuid.UUID, message_id: uuid.UUID, body: MessageEdit) -> dict[str, Any]:
+        """Save an edited message; it waits again in its place."""
+        return await hub.edit_message(
+            session_id, message_id, body.text, body.attachments, tabs=[t.model_dump() for t in body.tabs],
+            chats=[{"id": str(c.id)} for c in body.chats], notes=[n.model_dump() for n in body.notes],
+            delivery=body.delivery, client_id=body.client_id,
+        )
+
+    @app.post("/api/sessions/{session_id}/messages/{message_id}/release", dependencies=auth)
+    async def release_message(session_id: uuid.UUID, message_id: uuid.UUID, body: MessageRelease | None = None) -> dict[str, Any]:
+        """Cancel an edit: the message goes on waiting as it was."""
+        return await hub.release(session_id, message_id, body.delivery if body else None)
+
+    @app.post("/api/sessions/{session_id}/messages/{message_id}/restore", dependencies=auth)
+    async def restore_message(session_id: uuid.UUID, message_id: uuid.UUID) -> dict[str, Any]:
+        """Undo a withdraw: the message waits again in its place."""
+        return await hub.restore(session_id, message_id)
 
     # voice input (voice.py): the phone sends 16 kHz mono 16-bit PCM about every 250 ms, numbered per voice session
 

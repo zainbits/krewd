@@ -5,10 +5,17 @@
  * text where they were added, as chips and pictures (RefInput), and the agent reads them in that spot (lib/refs).
  * Enter sends, Shift+Enter is a new line; / suggests the agent's own commands. While a turn runs, a message steers
  * into it, waits for it, or interrupts it.
+ *
+ * A file goes where the caret is, or last was: the composer's text, or a margin note's field in its [head]
+ * (ComposerFiles gives those fields the same files). All of a message's files are kept with the draft here; the texts
+ * say where each one is.
+ *
+ * With [edit] it edits a queued message instead: the same box over the edit's own draft, with Save in place of Send.
  */
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ArrowUp, Paperclip, Stop, File as FileIcon, CaretDown, ArrowsInSimple, Image as ImageIcon, Plus, Camera, X } from '@phosphor-icons/react'
+import { createContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { ArrowUp, Check, Paperclip, Stop, File as FileIcon, CaretDown, ArrowsInSimple, Image as ImageIcon, Plus, Camera, X } from '@phosphor-icons/react'
 import type { AgentCommand, ChatRef, EngineInfo, Session } from '../lib/models'
+import { clearDraft, readDraft, writeDraft, type Draft } from '../lib/draft'
 import { store, useStore, type Upload } from '../lib/store'
 import { bytes } from '../lib/format'
 import { CrewFace, lookFor } from './CrewFace'
@@ -18,37 +25,29 @@ import { openLightbox } from './Lightbox'
 import { RefInput, type RefInputHandle } from './RefInput'
 import { draftRefs, draftWords, outgoing } from '../lib/refs'
 
-/** An upload in a draft: [key] is its place in the text (`[[file:KEY]]`), given when it is picked. */
-type DraftUpload = Upload & { key: string }
-interface Draft { text: string; uploads: DraftUpload[]; chats: ChatRef[] }
 interface Pending { key: string; name: string; size: number; error?: string }
 
-const draftKey = (k: string) => `krewd.draft.${k}`
 const isImage = (name: string, mime?: string | null) => !!mime?.startsWith('image/') || /\.(png|jpe?g|gif|webp|avif|bmp)$/i.test(name)
 /** Pictures picked in this tab, by their key in the draft: shown in the text until sent (a reload shows them as files). */
 const previews = new Map<string, string>()
-export function readDraft(k: string, initial = ''): Draft {
-  try {
-    const d = JSON.parse(localStorage.getItem(draftKey(k)) ?? 'null')
-    if (d && typeof d.text === 'string') {
-      // A draft from before refs sat in the text: its files and chats go at its end.
-      let text: string = d.text
-      const uploads: DraftUpload[] = (d.uploads ?? []).map((u: DraftUpload) => ({ ...u, key: u.key ?? u.id }))
-      const chats: ChatRef[] = d.chats ?? []
-      const placed = draftRefs(text)
-      const missing = [...uploads.filter((u) => !placed.has(`file:${u.key}`)).map((u) => `[[file:${u.key}]]`),
-        ...chats.filter((c) => !placed.has(`chat:${c.id}`)).map((c) => `[[chat:${c.id}]]`)]
-      if (missing.length) text = `${text}${text && !text.endsWith(' ') ? ' ' : ''}${missing.join(' ')} `
-      return { text, uploads, chats }
-    }
-  } catch { /* none */ }
-  return { text: initial, uploads: [], chats: [] }
+const fetching = new Set<string>()
+/** Where a sent file's bytes are, by its path on Krewd's machine. */
+export const attachmentUrl = (path: string) => `/api/attachments/${encodeURIComponent(path.split('/').pop() ?? path)}`
+/** What a message says, to tell whether an edit changed it. */
+export const draftSignature = (out: { text: string; notes: string[]; uploads: { id: string }[]; chats: ChatRef[] }) =>
+  JSON.stringify([out.text, out.notes, out.uploads.map((u) => u.id), out.chats.map((c) => c.id)])
+/** What the composer gives the margin notes' fields inside it (Notes.tsx), so they hold files like its own text. */
+export interface ComposerFilesHandle {
+  renderRef: (kind: 'file' | 'chat', key: string, remove: () => void) => ReactNode
+  /** Uploads [files] and puts them into [box] at its caret. */
+  addFiles: (files: FileList | File[], box: RefInputHandle | null) => void
+  /** The caret is in this field now; [box] finds it again when a file is added (null: it is gone). */
+  focused: (box: () => RefInputHandle | null) => void
+  focusText: () => void
 }
-function writeDraft(k: string, d: Draft) {
-  if (!d.text && !d.uploads.length && !d.chats.length) localStorage.removeItem(draftKey(k))
-  else localStorage.setItem(draftKey(k), JSON.stringify(d))
-}
-export const clearDraft = (k: string) => localStorage.removeItem(draftKey(k))
+export const ComposerFiles = createContext<ComposerFilesHandle | null>(null)
+
+const NO_NOTES: string[] = []
 
 const DELIVERY = [
   { id: 'steer', label: 'Steer', hint: 'Add it to the running turn now' },
@@ -83,7 +82,9 @@ export function Composer(props: {
   head?: ReactNode
   sendLabel?: string
   canSendEmpty?: boolean
-  onSend: (text: string, uploads: Upload[], chats: ChatRef[], delivery: string | null) => boolean | void | Promise<boolean | void>
+  /** The margin notes' texts, which may place files too; sent back to [onSend] with their refs by position. */
+  notes?: string[]
+  onSend: (text: string, uploads: Upload[], chats: ChatRef[], delivery: string | null, notes: string[]) => boolean | void | Promise<boolean | void>
   onStop?: () => void
   /** Compacts the chat's context (the ring's card offers it); [compactNative]: the agent's own /compact. */
   onCompact?: () => void
@@ -91,11 +92,16 @@ export function Composer(props: {
   excludeChat?: string
   /** Text put back into the composer (a queued message taken back to edit), each time [n] changes. */
   inject?: { text: string; n: number; replace?: boolean } | null
+  /** Editing a queued message: what it was ([draftSignature]), so Save needs a change; [changed]: something outside
+   *  this draft did (a note or tab taken out). [passed]: its turn has gone, so it is sent instead. Esc cancels. */
+  edit?: { was: string; changed: boolean; passed: boolean; onCancel: (changed: boolean) => void }
+  /** Arrow up in an empty box: the last waiting message opens for editing. */
+  onEditLast?: () => void
   /** The draft's words (without its files and chats), each time they change: a saved prompt's Save offers them. */
   onWords?: (words: string) => void
 }) {
-  const { draftId, busy } = props
-  const [draft, setDraft] = useState<Draft>(() => readDraft(draftId, props.initialText))
+  const { draftId, busy, notes = NO_NOTES } = props
+  const [draft, setDraft] = useState<Draft>(() => readDraft(draftId, props.initialText, notes))
   const [pending, setPending] = useState<Pending[]>([])
   const [delivery, setDelivery] = useState<string>(props.steering ? 'steer' : 'queue')
   const [deliveryOpen, setDeliveryOpen] = useState(false)
@@ -107,12 +113,15 @@ export function Composer(props: {
   const [sending, setSending] = useState(false)
   const [dragging, setDragging] = useState(false)
   const area = useRef<RefInputHandle>(null)
+  /** The field the caret is or last was in: a note's, else (null, or that note is gone) the composer's text. */
+  const field = useRef<(() => RefInputHandle | null) | null>(null)
+  const caretBox = () => field.current?.() ?? area.current
   const fileInput = useRef<HTMLInputElement>(null)
   const sessions = useStore((s) => s.sessions)
   const engines = useStore((s) => s.engines)
 
-  useEffect(() => { setDraft(readDraft(draftId, props.initialText)); setPending([]); setSuggest(null) }, [draftId]) // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { writeDraft(draftId, draft) }, [draftId, draft])
+  useEffect(() => { setDraft(readDraft(draftId, props.initialText, notes)); setPending([]); setSuggest(null); field.current = null }, [draftId]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { writeDraft(draftId, draft, notes) }, [draftId, draft, notes])
   useEffect(() => {
     if (!props.inject) return
     const back = props.inject.text
@@ -127,14 +136,26 @@ export function Composer(props: {
   useEffect(() => { if (!props.steering && delivery === 'steer') setDelivery('queue') }, [props.steering, delivery])
   useEffect(() => { if (props.autoFocus) area.current?.focus() }, [draftId, props.autoFocus])
 
+  // The pictures a message being edited already has are on the server: fetched once each for their places in the text.
+  const [, drawn] = useState(0)
+  useEffect(() => {
+    for (const u of draft.uploads) {
+      if (!u.id.startsWith('/') || !isImage(u.name, u.mime) || previews.has(u.key) || fetching.has(u.key)) continue
+      fetching.add(u.key)
+      store.blobUrl(attachmentUrl(u.id)).then((url) => { previews.set(u.key, url); drawn((n) => n + 1) }, () => { /* it stays a chip */ })
+        .finally(() => fetching.delete(u.key))
+    }
+  }, [draft.uploads])
+
   const placed = useMemo(() => draftRefs(draft.text), [draft.text])
+  const placedAny = useMemo(() => draftRefs([draft.text, ...notes].join('\n')), [draft.text, notes])
   useEffect(() => { props.onWords?.(draftWords(draft.text)) }, [draft.text]) // eslint-disable-line react-hooks/exhaustive-deps
-  const addFiles = (files: FileList | File[]) => {
+  const addFiles = (files: FileList | File[], box = caretBox()) => {
     for (const file of Array.from(files)) {
       const key = crypto.randomUUID()
       if (isImage(file.name, file.type)) previews.set(key, URL.createObjectURL(file))
       setPending((p) => [...p, { key, name: file.name || 'file', size: file.size }])
-      area.current?.insertRef('file', key)
+      box?.insertRef('file', key)
       store.upload(file).then(
         (u) => {
           setPending((p) => p.filter((x) => x.key !== key))
@@ -183,24 +204,27 @@ export function Composer(props: {
   }
 
   const removeRef = (kind: 'file' | 'chat', key: string) => setDraft((d) => ({ ...d, text: d.text.split(`[[${kind}:${key}]]`).join('') }))
-  const placedUploads = draft.uploads.filter((u) => placed.has(`file:${u.key}`))
-  const placedPending = pending.filter((p) => placed.has(`file:${p.key}`))
+  const placedUploads = draft.uploads.filter((u) => placedAny.has(`file:${u.key}`))
+  const placedPending = pending.filter((p) => placedAny.has(`file:${p.key}`))
   const hasDraft = !!draftWords(draft.text) || placedUploads.length > 0 || draft.chats.some((c) => placed.has(`chat:${c.id}`))
   const uploading = placedPending.some((p) => !p.error)
   const refused = placedPending.some((p) => p.error)
+  const edit = props.edit
+  const changed = !edit || edit.changed || draftSignature(outgoing(draft.text, draft.uploads, draft.chats, notes)) !== edit.was
   const stop = busy && !hasDraft && !props.canSendEmpty && !!props.onStop
-  const canSend = stop || ((hasDraft || props.canSendEmpty) && !uploading && !refused && !sending)
+  const canSend = stop || ((hasDraft || props.canSendEmpty) && !uploading && !refused && !sending && (changed || !!edit?.passed))
 
   const send = async () => {
     if (stop) return props.onStop?.()
     if (!canSend) return
     setSending(true)
     try {
-      const out = outgoing(draft.text, draft.uploads, draft.chats)
-      const ok = await props.onSend(out.text, out.uploads.map(({ key: _k, ...u }) => u), out.chats, busy ? delivery : null)
+      const out = outgoing(draft.text, draft.uploads, draft.chats, notes)
+      const ok = await props.onSend(out.text, out.uploads.map(({ key: _k, ...u }) => u), out.chats, busy ? delivery : null, out.notes)
       if (ok !== false) {
         setDraft({ text: '', uploads: [], chats: [] })
         clearDraft(draftId)
+        field.current = null
       }
     } finally {
       setSending(false)
@@ -219,18 +243,57 @@ export function Composer(props: {
       e.preventDefault()
       void send()
     }
+    if (e.key === 'ArrowUp' && props.onEditLast && !draft.text && !e.nativeEvent.isComposing) {
+      e.preventDefault()
+      props.onEditLast()
+    }
+  }
+
+  const renderRef: ComposerFilesHandle['renderRef'] = (kind, key, remove) => {
+    if (kind === 'chat') {
+      const c = draft.chats.find((x) => x.id === key)
+      const s = sessions.find((x) => x.id === key)
+      return <Chip className="chat-chip ref-chip" icon={<CrewFace look={lookFor(s?.engine ?? c?.engine, engines)} state="idle" size={16} animate={false} />}
+        onRemove={remove}>{s?.title ?? c?.title ?? 'Chat'}</Chip>
+    }
+    const u = draft.uploads.find((x) => x.key === key)
+    const p = pending.find((x) => x.key === key)
+    const src = previews.get(key)
+    if (src && (u || (p && !p.error))) {
+      const pics = placedUploads.filter((x) => previews.has(x.key)).map((x) => ({ src: previews.get(x.key)!, name: x.name }))
+      return (
+        <span className={`ref-pic${u ? '' : ' uploading'}`} title={u ? `${u.name} · ${bytes(u.size)}` : 'Uploading…'}>
+          <img src={src} alt={u?.name ?? p?.name ?? ''} onClick={() => u && openLightbox(pics, Math.max(0, pics.findIndex((x) => x.src === src)))} />
+          <IconButton size="xs" label="Remove" onClick={(e) => { e.stopPropagation(); remove() }}><X /></IconButton>
+        </span>
+      )
+    }
+    if (u) return <Chip className="ref-chip" title={u.name} icon={isImage(u.name, u.mime) ? <ImageIcon /> : <FileIcon />} meta={bytes(u.size)} onRemove={remove}>{u.name}</Chip>
+    if (p) return <Chip className="ref-chip" title={p.error} tone={p.error ? 'failed' : 'busy'} icon={<FileIcon />} meta={p.error ? 'not uploaded' : 'uploading…'} onRemove={remove}>{p.name}</Chip>
+    return <Chip className="ref-chip" tone="failed" icon={<FileIcon />} onRemove={remove}>File not here any more</Chip>
+  }
+  const forNotes: ComposerFilesHandle = {
+    renderRef, addFiles, focused: (box) => { field.current = box }, focusText: () => area.current?.focus(),
   }
 
   const ring = props.context && props.context.size > 0 ? Math.min(1, props.context.used / props.context.size) : null
 
   return (
     <div
-      className={`composer${dragging ? ' dragging' : ''}`}
+      className={`composer${dragging ? ' dragging' : ''}${edit ? ' editing' : ''}`}
+      onKeyDown={edit && ((e) => {
+        if (e.key === 'Escape' && !e.defaultPrevented && (e.target as HTMLElement).isContentEditable) { e.stopPropagation(); edit.onCancel(changed) }
+      })}
       onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDragging(true) } }}
       onDragLeave={() => setDragging(false)}
-      onDrop={(e) => { e.preventDefault(); setDragging(false); if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files) }}
+      onDrop={(e) => {
+        setDragging(false)
+        if (e.defaultPrevented) return // dropped on a text box, which took the files
+        e.preventDefault()
+        if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files)
+      }}
     >
-      {props.head}
+      <ComposerFiles.Provider value={forNotes}>{props.head}</ComposerFiles.Provider>
       {suggest && matches.length > 0 && (
         <div className="suggest" role="listbox">
           {matches.map((m: any, i) => (
@@ -251,31 +314,9 @@ export function Composer(props: {
         onChange={onText}
         onKeyDown={onKey}
         onCaret={(key) => { if (!key || ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) setSuggest(suggestAt(area.current?.before() ?? '')) }}
-        onPasteFiles={addFiles}
-        renderRef={(kind, key) => {
-          const remove = () => removeRef(kind, key)
-          if (kind === 'chat') {
-            const c = draft.chats.find((x) => x.id === key)
-            const s = sessions.find((x) => x.id === key)
-            return <Chip className="chat-chip ref-chip" icon={<CrewFace look={lookFor(s?.engine ?? c?.engine, engines)} state="idle" size={16} animate={false} />}
-              onRemove={remove}>{s?.title ?? c?.title ?? 'Chat'}</Chip>
-          }
-          const u = draft.uploads.find((x) => x.key === key)
-          const p = pending.find((x) => x.key === key)
-          const src = previews.get(key)
-          if (src && (u || (p && !p.error))) {
-            const pics = draft.uploads.filter((x) => placed.has(`file:${x.key}`) && previews.has(x.key)).map((x) => ({ src: previews.get(x.key)!, name: x.name }))
-            return (
-              <span className={`ref-pic${u ? '' : ' uploading'}`} title={u ? `${u.name} · ${bytes(u.size)}` : 'Uploading…'}>
-                <img src={src} alt={u?.name ?? p?.name ?? ''} onClick={() => u && openLightbox(pics, Math.max(0, pics.findIndex((x) => x.src === src)))} />
-                <IconButton size="xs" label="Remove" onClick={(e) => { e.stopPropagation(); remove() }}><X /></IconButton>
-              </span>
-            )
-          }
-          if (u) return <Chip className="ref-chip" title={u.name} icon={isImage(u.name, u.mime) ? <ImageIcon /> : <FileIcon />} meta={bytes(u.size)} onRemove={remove}>{u.name}</Chip>
-          if (p) return <Chip className="ref-chip" title={p.error} tone={p.error ? 'failed' : 'busy'} icon={<FileIcon />} meta={p.error ? 'not uploaded' : 'uploading…'} onRemove={remove}>{p.name}</Chip>
-          return <Chip className="ref-chip" tone="failed" icon={<FileIcon />} onRemove={remove}>File not here any more</Chip>
-        }}
+        onFocus={() => { field.current = null }}
+        onFiles={(files) => addFiles(files, area.current)}
+        renderRef={(kind, key) => renderRef(kind, key, () => removeRef(kind, key))}
       />
       <div className="composer-row">
         <Popover open={addOpen} onClose={() => setAddOpen(false)} placement="up-start"
@@ -286,7 +327,7 @@ export function Composer(props: {
           </Menu>
         </Popover>
         <input ref={fileInput} type="file" multiple hidden onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = '' }} />
-        {camera && <CameraDialog onClose={() => { setCamera(false); area.current?.focus() }} onPhoto={(file) => { setCamera(false); addFiles([file]); area.current?.focus() }} />}
+        {camera && <CameraDialog onClose={() => { setCamera(false); caretBox()?.focus() }} onPhoto={(file) => { setCamera(false); addFiles([file]) }} />}
         {props.left}
         {props.steps ? <span className="steps-pill"><span className="shimmer">{props.steps === 1 ? '1 step' : `${props.steps} steps`}</span></span> : null}
         <span className="grow" />
@@ -319,9 +360,15 @@ export function Composer(props: {
               onCompact={props.onCompact ? () => { setContextOpen(false); props.onCompact!() } : undefined} />
           </Popover>
         )}
-        <button className={`send${canSend ? ' on' : ''}`} disabled={!canSend} onClick={() => void send()} title={stop ? 'Stop' : refused ? 'Remove the file that could not be uploaded' : uploading ? 'Waiting for the upload' : props.sendLabel ?? 'Send (Enter)'}>
+        {edit && !edit.passed && <span className="keys small muted nowrap"><kbd>Esc</kbd> cancel · <kbd>Enter</kbd> save</span>}
+        {edit ? (
+          <button className={`send wide${canSend ? ' on' : ''}`} disabled={!canSend} onClick={() => void send()}
+            title={refused ? 'Remove the file that could not be uploaded' : uploading ? 'Waiting for the upload' : !changed && !edit.passed ? 'Nothing changed yet' : undefined}>
+            {edit.passed ? <><ArrowUp weight="bold" /> Send</> : <><Check weight="bold" /> Save</>}
+          </button>
+        ) : <button className={`send${canSend ? ' on' : ''}`} disabled={!canSend} onClick={() => void send()} title={stop ? 'Stop' : refused ? 'Remove the file that could not be uploaded' : uploading ? 'Waiting for the upload' : props.sendLabel ?? 'Send (Enter)'}>
           {stop ? <Stop weight="fill" /> : <ArrowUp weight="bold" />}
-        </button>
+        </button>}
       </div>
     </div>
   )

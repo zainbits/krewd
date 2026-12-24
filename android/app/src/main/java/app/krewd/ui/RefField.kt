@@ -26,8 +26,12 @@ import android.view.ViewConfiguration
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -35,6 +39,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import app.krewd.data.ImageRef
 import app.krewd.data.PendingFile
 import app.krewd.data.Refs
+import app.krewd.data.humanSize
 
 /** How one ref in the composer's text looks: a chat (its agent's face and title), a file, or a picture. */
 sealed class RefLook {
@@ -50,7 +55,7 @@ data class RefColors(val chip: Int, val text: Int, val muted: Int, val failed: I
 private const val OBJECT = '￼'
 
 /**
- * The composer's text box with chats, files and pictures inside the text (the web's RefInput): Compose's own text
+ * The text box of the composer and of a margin note, with chats, files and pictures inside the text (the web's RefInput): Compose's own text
  * field cannot hold anything but text, so this is Android's EditText. Each ref is one object character with a
  * [RefChip] over it, so the keyboard sees one character, Backspace takes a chip out whole and the caret never lands
  * inside one. Its value outside is the draft's text with the refs written out (`[[file:L3]]`, `[[chat:<id>]]`,
@@ -62,6 +67,8 @@ class RefEditText(context: Context) : EditText(context) {
     var colors = RefColors(0x33000000, 0xFF000000.toInt(), 0x99000000.toInt(), 0xFFFFDAD6.toInt(), 0xFF410002.toInt())
     /** The text (refs written out) and the caret in it, after each change the owner makes. */
     var onChange: (String, Int, Int) -> Unit = { _, _, _ -> }
+    /** The caret came into this field. */
+    var onFocused: () -> Unit = {}
     /** A picture in the text was tapped: its key. */
     var onOpenPicture: (String) -> Unit = {}
     private var tapped: RefChip? = null
@@ -101,7 +108,14 @@ class RefEditText(context: Context) : EditText(context) {
                 report()
             }
         })
+        setOnFocusChangeListener { _, has -> if (has) onFocused() }
         ready = true
+    }
+
+    /** Focus and the keyboard, once the view is on the screen. */
+    fun takeKeyboard() = post {
+        requestFocus()
+        context.getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.showSoftInput(this, 0)
     }
 
     /**
@@ -166,18 +180,20 @@ class RefEditText(context: Context) : EditText(context) {
 
     /** Shows [value] (refs written out) with its caret, when it is not what the box already shows. */
     fun show(value: String, selStart: Int, selEnd: Int) {
-        if (value != tokenText()) {
-            applying = true
-            try {
+        // The caret too is not reported back: onChange reads the draft's state, and Compose would then run this again
+        // with the old [value] at the next keystroke, which undid it (the first thing typed after a file was added).
+        applying = true
+        try {
+            if (value != tokenText()) {
                 setText(build(value), BufferType.EDITABLE)
                 highlighted = null
-            } finally {
-                applying = false
             }
+            val a = boxOffset(value, selStart.coerceIn(0, value.length)).coerceIn(0, text.length)
+            val b = boxOffset(value, selEnd.coerceIn(0, value.length)).coerceIn(0, text.length)
+            if (selectionStart != a || selectionEnd != b) setSelection(minOf(a, b), maxOf(a, b))
+        } finally {
+            applying = false
         }
-        val a = boxOffset(value, selStart.coerceIn(0, value.length)).coerceIn(0, text.length)
-        val b = boxOffset(value, selEnd.coerceIn(0, value.length)).coerceIn(0, text.length)
-        if (selectionStart != a || selectionEnd != b) setSelection(minOf(a, b), maxOf(a, b))
     }
 
     private fun build(value: String): SpannableStringBuilder {
@@ -377,6 +393,31 @@ class RefEditText(context: Context) : EditText(context) {
     }
 }
 
+/** How a draft's [PendingFile]s look in a text, by their key in it; [key] changes when one should draw again. */
+class FileLooks(val of: (String) -> RefLook, val key: Any)
+
+@Composable
+fun rememberFileLooks(files: List<PendingFile>): FileLooks {
+    // Pictures for their chips, small (the chip is 72 dp tall).
+    val pictures = files.filter { it.isImage }.associate { f ->
+        f.localId to key(f.localId) {
+            (rememberImage(f.image, 360) as? ImageLoad.Ready)?.bitmap?.asAndroidBitmap()
+        }
+    }
+    return FileLooks(
+        of = { key ->
+            val f = files.firstOrNull { "L${it.localId}" == key }
+            when {
+                f == null -> RefLook.File("File not here any more", "", failed = true)
+                f.isImage -> RefLook.Picture(pictures[f.localId], busy = f.uploading, failed = f.error != null)
+                else -> RefLook.File(f.name, if (f.error != null) "not uploaded" else if (f.uploading) "uploading…" else humanSize(f.size),
+                    busy = f.uploading, failed = f.error != null)
+            }
+        },
+        key = listOf(files, pictures.mapValues { it.value != null }),
+    )
+}
+
 /**
  * [RefEditText] in Compose: [value] holds the draft's text with refs written out; [looks] draws each ref ([looksKey]
  * changes when one should draw again); [commandRanges] are the agent's commands in the text, shown in [ink].
@@ -403,13 +444,25 @@ fun RefField(
     autoFocus: Boolean = false,
     /** The draft's files: a tapped picture opens in the viewer with the others, in the order the text places them. */
     files: List<PendingFile> = emptyList(),
+    /** Turned on, it takes focus and the keyboard once, then calls [onKeyboardTaken] (a note just added). */
+    takeKeyboard: Boolean = false,
+    onKeyboardTaken: () -> Unit = {},
+    /** The caret came into this field: files added next go here. */
+    onFocused: () -> Unit = {},
 ) {
+    val view = remember { arrayOfNulls<RefEditText>(1) }
+    LaunchedEffect(takeKeyboard) {
+        if (takeKeyboard) {
+            view[0]?.takeKeyboard()
+            onKeyboardTaken()
+        }
+    }
     val viewer = LocalImageViewer.current
     val openPicture: (String) -> Unit = { key ->
         val shown = Refs.draftRefs(value.text).filter { it.kind == "file" }.map { it.key }.distinct()
-            .mapNotNull { k -> files.firstOrNull { "L${it.localId}" == k && it.isImage && it.uri != null } }
+            .mapNotNull { k -> files.firstOrNull { "L${it.localId}" == k && it.isImage } }
         val at = shown.indexOfFirst { "L${it.localId}" == key }
-        if (at >= 0) viewer?.open?.invoke(shown.map { ImageRef.Local(it.uri!!, it.name, it.mime) }, at)
+        if (at >= 0) viewer?.open?.invoke(shown.map { it.image }, at)
     }
     AndroidView(
         factory = { context ->
@@ -418,16 +471,15 @@ fun RefField(
                 lineHeight = android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP, lineHeightSp, resources.displayMetrics).toInt()
                 if (medium) typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, 500, false)
                 this.minLines = minLines
-                if (autoFocus) post {
-                    requestFocus()
-                    context.getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.showSoftInput(this, 0)
-                }
+                if (autoFocus) takeKeyboard()
+                view[0] = this
             }
         },
         modifier = modifier,
         update = { e ->
             e.onChange = { text, a, b -> onValueChange(TextFieldValue(text, TextRange(a, b))) }
             e.onOpenPicture = openPicture
+            e.onFocused = onFocused
             e.colors = colors
             val looksChanged = e.tag != looksKey
             e.looks = looks

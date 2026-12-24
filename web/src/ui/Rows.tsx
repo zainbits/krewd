@@ -22,9 +22,10 @@ import { Button, Chip, Chips } from './kit'
 import { hasRefs, segments } from '../lib/refs'
 
 const IMAGE = /\.(png|jpe?g|gif|webp|avif|bmp)$/i
+export const isPicture = (f: { name: string; mime?: string | null }) => IMAGE.test(f.name) || !!f.mime?.startsWith('image/')
 const baseName = (p: string) => p.split('/').pop() ?? p
 
-function useBlob(path: string | null) {
+export function useBlob(path: string | null) {
   const [url, setUrl] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
   useEffect(() => {
@@ -133,8 +134,13 @@ export function UserBubble({ item, busy, local }: { item: Extract<ChatItem, { ty
           <div className="sent-notes">
             {item.notes.map((n, i) => (
               <div key={i} className={`sent-note${n.ref ? ' jumps' : ''}`} title={n.ref ? 'Show where it is' : undefined}
-                onClick={n.ref ? (e) => { e.stopPropagation(); jumpToPart(n.ref!) } : undefined}>
-                <Quotes /><div><div className="quote">{shownQuote(n.quote)}</div>{n.note && <div>{n.note}</div>}</div>
+                onClick={n.ref ? (e) => {
+                  e.stopPropagation()
+                  if (!(e.target as Element).closest('button')) jumpToPart(n.ref!) // a picture or file in the note opens itself
+                } : undefined}>
+                <Quotes /><div><div className="quote">{shownQuote(n.quote)}</div>{n.note && (hasRefs(n.note)
+                  ? <PlacedText text={n.note} files={item.attachments} chats={item.chats} />
+                  : <div>{n.note}</div>)}</div>
               </div>
             ))}
           </div>
@@ -144,8 +150,8 @@ export function UserBubble({ item, busy, local }: { item: Extract<ChatItem, { ty
           ? <PlacedText text={item.text} files={item.attachments} chats={item.chats} />
           : <div className="bubble-text">{item.text}</div>)}
         {(() => {
-          // What the text does not place shows under it, as before.
-          const placed = segments(item.text)
+          // What the text and the notes do not place shows under it, as before.
+          const placed = [item.text, ...item.notes.map((n) => n.note ?? '')].flatMap(segments)
           const chats = item.chats.filter((_, n) => !placed.some((p) => 'kind' in p && p.kind === 'chat' && p.n === n))
           const files = item.attachments.filter((_, n) => !placed.some((p) => 'kind' in p && p.kind === 'file' && p.n === n))
           return <>

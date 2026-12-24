@@ -4,14 +4,16 @@
  * text you are on, and a button goes back to the latest.
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ArrowDown, CaretDown, DotsThree, PushPin, PushPinSlash, Trash, PencilSimple, EnvelopeSimple, Archive, X, Paperclip, Hourglass } from '@phosphor-icons/react'
+import { ArrowDown, CaretDown, DotsThree, PushPin, PushPinSlash, Trash, PencilSimple, EnvelopeSimple, Archive, X } from '@phosphor-icons/react'
 import type { ConfigOption, Session } from '../lib/models'
 import { isBusy, sideLabel, settingsSummary } from '../lib/models'
-import { pipTabOf, store, useStore } from '../lib/store'
+import { editKey, pipTabOf, store, useStore } from '../lib/store'
 import { groupWork, type ChatItem } from '../lib/timeline'
 import { AgentOptions, CrewPicker } from './AgentOptions'
-import { Composer } from './Composer'
-import { plainRefs } from '../lib/refs'
+import { Composer, draftSignature } from './Composer'
+import { incoming, outgoing, plainRefs } from '../lib/refs'
+import { readDraft } from '../lib/draft'
+import { EditHead, Queue, canEdit, waitingRows, type UserItem } from './Queue'
 import { CrewFace, faceOf, lookFor } from './CrewFace'
 import { ChatRow } from './Rows'
 import { NoteLayer, NoteTray } from './Notes'
@@ -38,6 +40,11 @@ export function Chat({ id }: { id: string }) {
   const live = useStore((s) => s.live[id])
   const noteMap = useStore((s) => s.notes)
   const notes = useMemo(() => noteMap[id] ?? [], [noteMap, id])
+  const noteTexts = useMemo(() => notes.map((n) => n.note ?? ''), [notes])
+  // A waiting message being edited here: the composer shows its own draft and notes, the chat's stay as they are.
+  const editing = useStore((s) => s.edits[id])
+  const editNotes = useMemo(() => noteMap[editKey(id)] ?? [], [noteMap, id])
+  const editTexts = useMemo(() => editNotes.map((n) => n.note ?? ''), [editNotes])
   const secrets = useStore((s) => s.secrets)
   const pipTab = useStore((s) => pipTabOf(s, s.sessions.find((x) => x.id === id)))
   const column = useRef<HTMLDivElement>(null)
@@ -69,19 +76,39 @@ export function Chat({ id }: { id: string }) {
   const all: ChatItem[] = chat?.id === id ? chat.items : []
   // The owner's messages queued for the running turn are not in the chat yet: they wait inside the composer, from
   // the moment they are sent (a queued message still in the outbox too). Steered ones go straight into the chat.
-  const waiting = useMemo(() => all.filter((it): it is Extract<ChatItem, { type: 'user' }> =>
-    it.type === 'user' && !it.purpose && !!it.waits && (it.state === 'queued' || it.state === 'steering')), [all])
+  // One the owner edits (state editing) waits for them, also after the turn it was queued behind.
+  const waiting = useMemo(() => all.filter((it): it is UserItem =>
+    it.type === 'user' && !it.purpose && !!it.waits && (it.state === 'queued' || it.state === 'steering' || it.state === 'editing')), [all])
   const items = useMemo(() => (waiting.length ? all.filter((it) => !waiting.includes(it as any)) : all), [all, waiting])
   const [inject, setInject] = useState<{ text: string; n: number } | null>(null)
   const busy = session ? isBusy(session) : false
-  const mine = useMemo(() => outbox.filter((m) => m.sessionId === id &&
+  const saving = useMemo(() => outbox.filter((m) => m.sessionId === id && m.edits), [outbox, id])
+  const mine = useMemo(() => outbox.filter((m) => m.sessionId === id && !m.edits &&
     (m.state !== 'stored' || !all.some((it) => it.type === 'user' && it.clientId === m.clientId))), [outbox, id, all])
   const mineWaiting = mine.filter((m) => m.delivery === 'queue' && m.state !== 'failed')
   const mineInChat = mine.filter((m) => !mineWaiting.includes(m))
-  const queued = [
-    ...waiting.map((m) => ({ key: m.key, text: plainRefs(m.text, m.attachments, m.chats), files: m.attachments.length, item: m as typeof m | null })),
-    ...mineWaiting.map((m) => ({ key: `local-${m.clientId}`, text: plainRefs(m.text, m.attachments, m.chats), files: m.attachments.length, item: null })),
-  ]
+  const queued = waitingRows(waiting, [...saving, ...mineWaiting])
+  const edited = editing && waiting.find((m) => m.messageId === editing.messageId)
+  // The message being edited is not waiting any more (sent or removed from another device): its words are kept.
+  const editGone = !!editing && chat?.id === id && !!chat.fresh && !edited
+  useEffect(() => {
+    if (!editGone) return
+    const d = readDraft(editKey(id))
+    const names = outgoing(d.text, d.uploads, d.chats, editTexts)
+    store.returnNotes(id, editNotes.map((n, i) => ({ ...n, note: plainRefs(names.notes[i], names.uploads, names.chats) })))
+    const text = plainRefs(names.text, names.uploads, names.chats)
+    if (text) setInject({ text, n: Date.now() })
+    store.endEdit(id)
+    store.toast('That message no longer waits. Your changed text is in the message box.')
+  }, [editGone]) // eslint-disable-line react-hooks/exhaustive-deps
+  const wasSigned = useMemo(() => {
+    if (!edited) return ''
+    const back = incoming(edited.text, edited.attachments, edited.chats, edited.notes.map((n) => n.note ?? ''), (_f, i) => `file-${i}-kept`)
+    return draftSignature(outgoing(back.text, edited.attachments.map((f, i) => ({ id: f.path, key: back.keys[i] })), edited.chats, back.notes))
+  }, [edited])
+  const editChanged = !!edited && (editNotes.length !== edited.notes.length || editNotes.some((n, i) => n.quote !== edited.notes[i].quote)
+    || editing!.tabs.length !== edited.tabs.length)
+  const cancelEdit = (steer: boolean) => { void store.cancelEdit(id, steer) }
   // What is drawn: each run of tool calls is one row (groupWork).
   const shown = useMemo(() => groupWork(items), [items])
   const lastKey = shown[shown.length - 1]?.key
@@ -181,7 +208,7 @@ export function Chat({ id }: { id: string }) {
       </div>
       <div className="timeline" ref={scroller} onScroll={onScroll} style={{ paddingBottom: dockHeight + 32 }}>
         <div className="timeline-inner" ref={column}>
-          <NoteLayer chatId={id} column={column} notes={notes} />
+          <NoteLayer column={column} notes={editing ? editNotes : notes} noteKey={editing ? editKey(id) : id} />
           {session?.parent_id && (
             <button className="link-row" onClick={() => navigate(`/chat/${session.parent_id}`)}>↳ Side session of <b>{store.state.sessions.find((s) => s.id === session.parent_id)?.title ?? session.parent_title ?? 'a chat'}</b></button>
           )}
@@ -208,31 +235,39 @@ export function Chat({ id }: { id: string }) {
       )}
       {showDown && <button className="down-btn" onClick={toBottom} title="Latest" style={{ bottom: dockHeight + 12 }}><ArrowDown weight="bold" /></button>}
       <div className="composer-dock" ref={dock}>
-        <Composer
+        {editing && edited && <Composer
+          key={editing.messageId}
+          draftId={editKey(id)}
+          canSendEmpty={editNotes.length > 0 || editing.tabs.length > 0}
+          notes={editTexts}
+          head={<>
+            <EditHead chatId={id} place={waiting.indexOf(edited) + 1} of={waiting.length} passed={!!edited.passed} busy={busy} tabs={editing.tabs} onCancel={() => cancelEdit(!!edited.passed)} />
+            <NoteTray chatId={editKey(id)} notes={editNotes} label={editNotes.length === 1 ? 'goes with this message' : 'go with this message'} />
+          </>}
+          edit={{ was: wasSigned, changed: editChanged, passed: !!edited.passed,
+            onCancel: (changed) => { if (!edited.passed && (!changed || confirm('Leave the message as it was? Your changes are lost.'))) cancelEdit(false) } }}
+          placeholder="The message"
+          autoFocus
+          commands={session?.commands}
+          excludeChat={id}
+          onSend={(text, uploads, chats, _delivery, said) => {
+            atBottom.current = true
+            store.saveEdit(id, text, uploads, chats, editNotes.map((n, i) => ({ ...n, note: said[i] ?? n.note })), !!edited.passed)
+          }}
+        />}
+        {/* Kept, out of sight, while a waiting message is edited: its text and running uploads stay. */}
+        <div hidden={!!edited}><Composer
+          onEditLast={() => { const last = [...queued].reverse().find(canEdit); if (last) void store.startEdit(id, last.item!) }}
           canSendEmpty={notes.length > 0}
-          head={(queued.length > 0 || notes.length > 0) && (<>
-            {queued.length > 0 && <div className="queue">
-              <div className="queue-head"><Hourglass /> {queued.length === 1 ? '1 message waits' : `${queued.length} messages wait`} · {busy ? 'sent together when this turn ends' : 'sending'}</div>
-              {queued.map(({ key, text, files, item: m }) => (
-                <div key={key} className="queue-item">
-                  <span className="grow two-lines">{text || (files ? '(files)' : '')}</span>
-                  {files > 0 && <span className="small muted nowrap"><Paperclip /> {files}</span>}
-                  {m?.state === 'queued' && (
-                    <>
-                      <IconButton size="s" disabled={files > 0} label={files ? 'Has files: remove it and send again instead' : 'Edit (back into the composer)'}
-                        onClick={async () => { await store.withdraw(id, m.messageId!); setInject({ text: plainRefs(m.text, m.attachments, m.chats), n: Date.now() }) }}><PencilSimple /></IconButton>
-                      <IconButton size="s" label="Remove" onClick={() => store.withdraw(id, m.messageId!)}><X /></IconButton>
-                    </>
-                  )}
-                </div>
-              ))}
-            </div>}
+          notes={noteTexts}
+          head={!edited && (<>
+            <Queue key={id} chatId={id} rows={queued} busy={busy} />
             <NoteTray chatId={id} notes={notes} />
           </>)}
           inject={inject}
           draftId={id}
           placeholder={busy ? 'Steer the agent…' : 'Reply · @ adds a chat · / for commands'}
-          autoFocus
+          autoFocus={!edited}
           busy={busy}
           steering={steering}
           commands={session?.commands}
@@ -242,8 +277,12 @@ export function Chat({ id }: { id: string }) {
           onCompact={() => store.compact(id)}
           compactNative={session?.compact === 'native'}
           onStop={() => store.stop(id)}
-          onSend={(text, uploads, chats, delivery) => { atBottom.current = true; store.send(id, text, uploads, chats, delivery, notes); store.setNotes(id, []) }}
-        />
+          onSend={(text, uploads, chats, delivery, said) => {
+            atBottom.current = true
+            store.send(id, text, uploads, chats, delivery, notes.map((n, i) => ({ ...n, note: said[i] ?? n.note })))
+            store.setNotes(id, [])
+          }}
+        /></div>
       </div>
     </div>
   )

@@ -6,7 +6,7 @@
  * all of it, a nested item just itself (see [markdownBlocks] for the ids). Swipe it right to note it (Settings > Chat
  * can turn the swipe off), or select words and pick Note in the selection menu, next to its own Copy, to quote just
  * those. A tap does nothing, so reading and selecting stay as they were. Each note gets a number and a color, shows on its part, and waits in the [NoteTray] above the composer with a field for what to
- * say about it. They go together with the next message, where [SentNotes] shows them as quote cards: tap one to jump
+ * say about it, which holds files at its caret like the composer's text (RefField). They go together with the next message, where [SentNotes] shows them as quote cards: tap one to jump
  * back to its part.
  *
  * A part that scrolls sideways (a code block, a table) registers its scroll state in [LocalNoteScrolls]: a swipe
@@ -40,7 +40,6 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.contextmenu.builder.item
 import androidx.compose.foundation.text.contextmenu.data.TextContextMenuItem
 import androidx.compose.foundation.text.contextmenu.data.TextContextMenuKeys
@@ -49,6 +48,7 @@ import androidx.compose.foundation.text.contextmenu.modifier.filterTextContextMe
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -74,13 +74,11 @@ import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerId
@@ -91,6 +89,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -100,7 +99,10 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.krewd.R
+import app.krewd.data.PendingFile
+import app.krewd.data.Refs
 import app.krewd.data.ReplyNote
+import app.krewd.data.UserItem
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
@@ -390,25 +392,32 @@ fun Modifier.noteSelectionMenu(onQuote: (String) -> Unit): Modifier {
 @Composable
 fun NoteTray(
     notes: List<ReplyNote>,
+    /** The message's files; a note's text places its own. */
+    files: List<PendingFile>,
     focus: Int?,
     onFocused: () -> Unit,
     onJump: (ReplyNote) -> Unit,
     onText: (Int, String) -> Unit,
     onRemove: (Int) -> Unit,
     onClear: () -> Unit,
+    /** Where the caret is in a note's text; the last argument: it just came into that note's field. */
+    onCaret: (ReplyNote, Int, Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    /** Inside the composer, with the message being edited: no panel and no title of its own. */
+    inside: Boolean = false,
 ) {
     if (notes.isEmpty()) return
+    val looks = rememberFileLooks(files)
     val colors = MaterialTheme.colorScheme
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(22.dp),
-        color = colors.surfaceContainerHigh,
-        border = androidx.compose.foundation.BorderStroke(app.krewd.constants.ShellDimensions.PILL_BORDER_WIDTH, colors.outlineVariant),
-        shadowElevation = 2.dp,
+        color = if (inside) Color.Transparent else colors.surfaceContainerHigh,
+        border = if (inside) null else androidx.compose.foundation.BorderStroke(app.krewd.constants.ShellDimensions.PILL_BORDER_WIDTH, colors.outlineVariant),
+        shadowElevation = if (inside) 0.dp else 2.dp,
     ) {
-        Column(Modifier.padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(if (inside) Modifier.padding(horizontal = 4.dp, vertical = 6.dp) else Modifier.padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 8.dp)) {
+            if (!inside) Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     if (notes.size == 1) "1 note · goes with your message" else "${notes.size} notes · go with your message",
                     style = MaterialTheme.typography.labelMedium,
@@ -423,19 +432,22 @@ fun NoteTray(
                 )
             }
             Column(
-                Modifier.heightIn(max = 230.dp).verticalScroll(rememberScrollState()),
+                Modifier.heightIn(max = if (inside) 180.dp else 230.dp).verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 notes.forEachIndexed { i, note ->
-                    androidx.compose.runtime.key(note.ref, note.quote) {
+                    androidx.compose.runtime.key(note.key) {
                         NoteCard(
                             number = i + 1,
                             note = note,
+                            files = files,
+                            looks = looks,
                             focus = focus == i,
                             onFocused = onFocused,
                             onJump = { onJump(note) },
                             onText = { onText(i, it) },
                             onRemove = { onRemove(i) },
+                            onCaret = { at, came -> onCaret(note, at, came) },
                         )
                     }
                 }
@@ -448,27 +460,29 @@ fun NoteTray(
 private fun NoteCard(
     number: Int,
     note: ReplyNote,
+    files: List<PendingFile>,
+    looks: FileLooks,
     focus: Boolean,
     onFocused: () -> Unit,
     onJump: () -> Unit,
     onText: (String) -> Unit,
     onRemove: () -> Unit,
+    onCaret: (Int, Boolean) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val tone = noteColor(number)
-    var value by remember { mutableStateOf(TextFieldValue(note.note)) }
-    val requester = remember { FocusRequester() }
-    LaunchedEffect(focus) {
-        if (focus) {
-            requester.requestFocus()
-            onFocused()
-        }
+    // The field's own text while it is typed in; a new [ReplyNote.rev] (a file put in) brings the note's text back in.
+    var value by remember(note.rev) {
+        mutableStateOf(TextFieldValue(note.note, TextRange(if (note.rev == 0) note.note.length else note.caret.coerceIn(0, note.note.length))))
     }
+    val bring = remember { BringIntoViewRequester() }
+    val scope = rememberCoroutineScope()
     // The accent bar is part of the card: clipped to its rounded shape, so the corners cut it.
     val shape = RoundedCornerShape(14.dp)
     Row(
         Modifier
             .fillMaxWidth()
+            .bringIntoViewRequester(bring)
             .clip(shape)
             .background(colors.surfaceContainerHighest)
             .drawBehind { drawRect(tone, Offset.Zero, Size(3.dp.toPx(), size.height)) }
@@ -486,24 +500,35 @@ private fun NoteCard(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = onJump),
             )
-            BasicTextField(
+            RefField(
                 value = value,
                 onValueChange = {
                     if (it.text != value.text) onText(it.text)
                     value = it
+                    onCaret(it.selection.end, false)
                 },
-                textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
-                cursorBrush = SolidColor(colors.primary),
-                maxLines = 5,
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp).focusRequester(requester),
-                decorationBox = { field ->
-                    Box {
-                        if (value.text.isEmpty()) {
-                            Text("Your note on this…", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant.copy(alpha = 0.7f))
-                        }
-                        field()
-                    }
+                looks = { _, key -> looks.of(key) },
+                looksKey = looks.key,
+                hint = "Your note on this…",
+                textColor = colors.onSurface,
+                hintColor = colors.onSurfaceVariant.copy(alpha = 0.7f),
+                ink = colors.primary,
+                colors = RefColors(
+                    chip = colors.surfaceContainerHigh.toArgb(), text = colors.onSurface.toArgb(), muted = colors.onSurfaceVariant.toArgb(),
+                    failed = colors.errorContainer.toArgb(), onFailed = colors.onErrorContainer.toArgb(),
+                ),
+                commandRanges = emptyList(),
+                maxHeightDp = 150,
+                textSizeSp = 14f,
+                lineHeightSp = 20f,
+                files = files,
+                takeKeyboard = focus,
+                onKeyboardTaken = onFocused,
+                onFocused = {
+                    onCaret(value.selection.end, true)
+                    scope.launch { bring.bringIntoView() }
                 },
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
             )
         }
         Box(
@@ -515,11 +540,11 @@ private fun NoteCard(
     }
 }
 
-/** A sent message's notes, as quote cards in its bubble; tap one to jump to the part it quotes. */
+/** A sent message's notes, as quote cards in its bubble, with the files placed in them; tap one to jump to the part it quotes. */
 @Composable
-fun SentNotes(notes: List<ReplyNote>, ink: Color, onJump: (ReplyNote) -> Unit) {
+fun SentNotes(item: UserItem, ink: Color, known: (String) -> Boolean, onOpenChat: (String) -> Unit, onJump: (ReplyNote) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        notes.forEachIndexed { i, note ->
+        item.notes.forEachIndexed { i, note ->
             val tone = noteColor(i + 1)
             Column(
                 Modifier
@@ -541,7 +566,13 @@ fun SentNotes(notes: List<ReplyNote>, ink: Color, onJump: (ReplyNote) -> Unit) {
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (note.note.isNotBlank()) Text(note.note, style = MaterialTheme.typography.bodyMedium, color = ink)
+                if (Refs.hasSentRefs(note.note)) {
+                    ProvideTextStyle(MaterialTheme.typography.bodyMedium) {
+                        PlacedText(remember(note.note) { Refs.segments(note.note) }, item.attachments, item.chats, known, ink, onOpenChat)
+                    }
+                } else if (note.note.isNotBlank()) {
+                    Text(note.note, style = MaterialTheme.typography.bodyMedium, color = ink)
+                }
             }
         }
     }

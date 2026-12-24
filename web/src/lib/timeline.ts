@@ -13,7 +13,11 @@ export type ChatItem =
       type: 'user'; key: string; seq: number; text: string; attachments: FileRef[]; tabs: BrowserTabRef[]; messageId?: string
       clientId?: string; delivery?: string; state?: string
       /** It waits above the composer for the running turn (queued while one ran), not in the chat. */
-      waits?: boolean; how?: string; purpose?: string; meta: any; chats: ChatRef[]
+      waits?: boolean
+      /** The owner edits it (state `editing`) and the turn it waited for has ended: it is held for them. */
+      passed?: boolean
+      /** Changed by the owner while it waited. */
+      edited?: boolean; how?: string; purpose?: string; meta: any; chats: ChatRef[]
       notes: Note[]; voice: boolean
     }
   | { type: 'link'; key: string; kind: string; chatId: string; title: string; returns: boolean }
@@ -93,7 +97,7 @@ export class Timeline {
           // Older servers do not say: anything not steered waited.
           waits: !!p.message_id && (p.waits ?? p.delivery !== 'steer'),
           state: p.message_id ? 'queued' : 'delivered', purpose: p.purpose ?? undefined, meta, chats: p.chats ?? [],
-          notes: p.notes ?? [], voice: !!meta.voice,
+          notes: p.notes ?? [], voice: !!meta.voice, edited: !!p.edited,
         }
         this.add(item)
         if (item.messageId) this.messages.set(item.messageId, item.key)
@@ -106,12 +110,14 @@ export class Timeline {
         if (at === undefined) return false
         const item = this.items[at]
         if (item.type !== 'user') return false
-        const waiting = item.state === 'queued' || item.state === 'steering'
-        const updated = { ...item, state: p.state, how: p.delivered_how ?? undefined, delivery: p.delivery ?? item.delivery,
+        const waits = (s?: string) => s === 'queued' || s === 'steering' || s === 'editing' || s === 'withdrawn'
+        const c = p.content // an edit: the message as it is now
+        const changed = c ? { text: c.text ?? '', attachments: c.attachments ?? [], tabs: c.tabs ?? [], chats: c.chats ?? [], notes: c.notes ?? [], edited: true } : {}
+        const updated = { ...item, ...changed, passed: p.state === 'editing' ? item.passed : undefined, state: p.state, how: p.delivered_how ?? undefined, delivery: p.delivery ?? item.delivery,
           // Queued again (a steer that came too late): it now waits for the next turn.
           waits: p.state === 'queued' ? true : item.waits }
-        if (p.state === 'withdrawn') this.remove(at)  // taken back before it ran: gone from the chat
-        else if (waiting && p.state !== 'queued' && p.state !== 'steering') {
+        // Taken back (`withdrawn`), it is out of the chat (snapshot) but keeps its place, for Undo.
+        if (waits(item.state) && !waits(p.state)) {
           // A message that waited joins the chat where it was sent to the agent (or stopped), not where it was written.
           this.remove(at)
           this.add(updated)
@@ -169,6 +175,7 @@ export class Timeline {
         return true
       case 'turn_end': {
         this.closePlan()
+        this.items.forEach((it, i) => { if (it.type === 'user' && it.state === 'editing') this.items[i] = { ...it, passed: true } })
         const changes = this.changes(e.seq)
         if (changes) this.add(changes)
         if (p.chats?.length) this.add({ type: 'chats', key: `chats-${e.seq}`, chats: p.chats })
@@ -185,7 +192,7 @@ export class Timeline {
   }
 
   snapshot(): ChatItem[] {
-    return this.items.slice()
+    return this.items.filter((it) => it.type !== 'user' || it.state !== 'withdrawn')
   }
 
   /** The files the turn that just ended changed: only when it made more than one edit (one shows its own diff). */

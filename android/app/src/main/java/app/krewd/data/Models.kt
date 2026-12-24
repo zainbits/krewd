@@ -32,8 +32,30 @@ data class PendingFile(
     val path: String? = null,
 ) {
     val uploading: Boolean get() = uploadId == null && error == null
-    val isImage: Boolean get() = uri != null && isImageFile(mime, name)
+    /** A file the message being edited already has: the server knows it by its path, which stands for its upload id. */
+    val onServer: Boolean get() = uploadId?.startsWith("/") == true
+    val isImage: Boolean get() = (uri != null || onServer) && isImageFile(mime, name)
+
+    /** The picture to show (only when [isImage]): this app's copy, or the server's. */
+    val image: ImageRef get() = uri?.let { ImageRef.Local(it, name, mime) }
+        ?: ImageRef.Sent(Attachment(name, uploadId.orEmpty(), size ?: 0, mime.orEmpty()))
 }
+
+/**
+ * A queued message being edited on this phone (docs/api.md, hold): its text, files, chats and notes are the draft
+ * [editKey], next to the chat's own draft, which stays as it is. [tabs]: its browser tabs that stay.
+ */
+data class MessageEdit(val messageId: String, val tabs: List<BrowserTab> = emptyList()) {
+    fun toJson(): JSONObject = JSONObject().put("id", messageId)
+        .put("tabs", JSONArray(tabs.map { JSONObject().put("id", it.id).put("title", it.title).put("url", it.url) }))
+
+    companion object {
+        fun from(o: JSONObject) = MessageEdit(o.getString("id"),
+            o.optJSONArray("tabs").objects().map { BrowserTab(it.optString("id"), it.optString("title"), it.optString("url")) })
+    }
+}
+
+fun editKey(sessionId: String) = "edit:$sessionId"
 
 private val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "gif", "webp", "bmp", "heic", "heif", "avif")
 
@@ -244,7 +266,18 @@ data class ChatRef(val id: String, val title: String, val relation: String? = nu
  * A margin note: the owner's reply to one part of an agent's message. [quote] is that part as text, [ref] where
  * it is in the chat ([ReplyNote.ref]: the timeline key of the reply, then `#` and the block, as in `text-m1#b3`).
  */
-data class ReplyNote(val quote: String, val note: String = "", val ref: String? = null) {
+data class ReplyNote(
+    val quote: String,
+    val note: String = "",
+    val ref: String? = null,
+    /** Goes up when the app itself changes [note] (a file put in, a message taken back): its field then shows the new
+     *  text with the caret at [caret]. Not kept or sent. */
+    val rev: Int = 0,
+    val caret: Int = 0,
+) {
+    /** Which note this is: one part is noted once, so it stays the same as other notes come and go. */
+    val key: String get() = "${ref.orEmpty()}\n$quote"
+
     fun toJson(): JSONObject = JSONObject().put("quote", quote).put("note", note).apply { ref?.let { put("ref", it) } }
 
     /** The reply's timeline key, without the block. */

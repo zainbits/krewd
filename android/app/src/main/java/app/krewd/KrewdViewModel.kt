@@ -60,6 +60,8 @@ import app.krewd.data.OutgoingMessage
 import app.krewd.data.Proposal
 import app.krewd.data.ReplyNote
 import app.krewd.data.EngineDefaults
+import app.krewd.data.MessageEdit
+import app.krewd.data.editKey
 import app.krewd.data.EngineInfo
 import app.krewd.data.Event
 import app.krewd.data.FrameStream
@@ -222,6 +224,9 @@ data class UiState(
     val focusNeed: String? = null,
     /** The card just marked Done or dismissed, for the Undo bar on the Krewd tab (a few seconds). */
     val needUndo: NeedUndo? = null,
+    /** Queued messages being edited on this phone, by chat; a removed one that can still be put back. */
+    val edits: Map<String, MessageEdit> = emptyMap(),
+    val queueUndo: QueueUndo? = null,
     val focusAlarm: Boolean = false,
     /** Push on this phone and the server; see [PushState.active]. */
     val push: PushState = PushState(built = PushProvider.built, provider = PushProvider.NAME),
@@ -292,6 +297,10 @@ const val MAX_DRAFT_CHATS = 5
 
 /** At most this many margin notes in one message (the server takes 20), each quoting at most this much. */
 const val MAX_DRAFT_NOTES = 20
+
+/** A queued message just removed: Undo shows [at] its place in the queue. */
+data class QueueUndo(val sessionId: String, val messageId: String, val at: Int)
+private const val QUEUE_UNDO_MS = 6_000L
 const val MAX_NOTE_QUOTE = 4000
 
 /** The draft key of the new-task sheet when it starts a side session of [parentId]. */
@@ -327,6 +336,7 @@ class KrewdViewModel(private val app: Application) {
             shareText = prefs.textDraft(SHARE_DRAFT),
             draftChats = prefs.chatDraftKeys().associateWith { prefs.chatDraft(it) }.filterValues { it.isNotEmpty() },
             draftNotes = prefs.noteDraftKeys().associateWith { prefs.noteDraft(it) }.filterValues { it.isNotEmpty() },
+            edits = prefs.edits(),
             swipeToNote = prefs.swipeToNote(), autoShareLocation = prefs.autoShareLocation(), codeWrap = prefs.codeWrap(), glassClarity = prefs.glassClarity(), glassEnabled = prefs.glassEnabled(),
         ),
     )
@@ -1145,6 +1155,7 @@ class KrewdViewModel(private val app: Application) {
             }
             if (snapshot != null) {
                 _state.update { it.copy(timeline = snapshot) }
+                if (chatFresh) checkEdit(sid, snapshot)
                 dropStored()
                 saveChatSoon(sid)
             }
@@ -1593,13 +1604,119 @@ class KrewdViewModel(private val app: Application) {
         _state.update { it.copy(message = "Moving to $name after the current turn") }
     }
 
-    /** Takes back a queued message before it runs; with [edit] its text goes back into the composer. */
-    fun withdraw(sessionId: String, item: UserItem, edit: Boolean) = act { client ->
+    /** Takes back a queued message before it runs; its place shows Undo for a few seconds ([QueueUndo]). */
+    fun removeQueued(sessionId: String, item: UserItem, at: Int) = act { client ->
         val id = item.messageId ?: return@act
         client.withdraw(sessionId, id)
-        if (edit) scope.launch(Dispatchers.Main) {
-            val back = Refs.plain(item.text, item.attachments.map { it.name }, item.chats)
-            addHeard(sessionId) { old -> if (old.isBlank()) back else back + "\n\n" + old }
+        val undo = QueueUndo(sessionId, id, at)
+        _state.update { it.copy(queueUndo = undo) }
+        scope.launch {
+            delay(QUEUE_UNDO_MS)
+            _state.update { if (it.queueUndo == undo) it.copy(queueUndo = null) else it }
+        }
+    }
+
+    fun undoRemoveQueued() {
+        val undo = _state.value.queueUndo ?: return
+        act { client ->
+            client.restore(undo.sessionId, undo.messageId)
+            _state.update { if (it.queueUndo == undo) it.copy(queueUndo = null) else it }
+        }
+    }
+
+    // editing a queued message in its place: Krewd keeps it from the agent until it is saved or cancelled. The edit is a
+    // draft of its own (editKey), so the chat's unsent text stays, and an app closed meanwhile loses nothing.
+
+    fun startEdit(sessionId: String, item: UserItem) = act { client ->
+        val id = item.messageId ?: return@act
+        if (_state.value.edits[sessionId] != null) return@act
+        client.hold(sessionId, id)
+        launchMain {
+            openEdit(sessionId, id, item.text, item.tabs, item.chats, item.notes) { newId ->
+                // A file it already has goes back by its path, which is how the server knows it.
+                item.attachments.map { PendingFile(newId(), it.name, it.size, uploadId = it.path, mime = it.mime) }
+            }
+        }
+    }
+
+    private fun openEdit(
+        sessionId: String, messageId: String, text: String, tabs: List<BrowserTab>, chats: List<ChatRef>, notes: List<ReplyNote>,
+        files: (newId: () -> Long) -> List<PendingFile>,
+    ) {
+        if (_state.value.edits[sessionId] != null) return
+        val key = editKey(sessionId)
+        val list = files { synchronized(this) { nextLocalId++ } }
+        val (draft, inNotes) = Refs.incoming(text, list.map { it.localId }, chats, notes.map { it.note })
+        prefs.setTextDraft(key, draft)
+        updateDraft(key) { list }
+        setDraftChats(key, chats)
+        setDraftNotes(key, notes.mapIndexed { i, n -> n.copy(note = inNotes[i]) })
+        setEdit(sessionId, MessageEdit(messageId, tabs)) // last: the composer opens on what is above
+    }
+
+    private fun setEdit(sessionId: String, edit: MessageEdit?) {
+        prefs.setEdit(sessionId, edit)
+        _state.update { it.copy(edits = if (edit == null) it.edits - sessionId else it.edits + (sessionId to edit)) }
+    }
+
+    fun removeEditTab(sessionId: String, tabId: String) {
+        val edit = _state.value.edits[sessionId] ?: return
+        setEdit(sessionId, edit.copy(tabs = edit.tabs.filterNot { it.id == tabId }))
+    }
+
+    /** The edit is over on this phone (saved, cancelled, or the message or its chat is gone). */
+    private fun endEdit(sessionId: String, deleteCopies: Boolean = true) {
+        if (_state.value.edits[sessionId] == null) return
+        val key = editKey(sessionId)
+        setEdit(sessionId, null)
+        clearDraft(key, deleteCopies)
+        prefs.setTextDraft(key, "")
+        setDraftChats(key, emptyList())
+        setDraftNotes(key, emptyList())
+    }
+
+    /** Leaves the message as it was, waiting again. [steer]: its turn has gone, so it goes now. */
+    fun cancelEdit(sessionId: String, steer: Boolean) = act { client ->
+        val edit = _state.value.edits[sessionId] ?: return@act
+        client.release(sessionId, edit.messageId, if (steer) "steer" else null)
+        launchMain { endEdit(sessionId) }
+    }
+
+    /** Saves the edit through the outbox: files still uploading and a lost connection are waited for. */
+    fun saveEdit(sessionId: String, text: String, steer: Boolean) {
+        val edit = _state.value.edits[sessionId] ?: return
+        val key = editKey(sessionId)
+        val files = _state.value.draft(key)
+        val chats = _state.value.chatsOf(key)
+        val message = OutgoingMessage(
+            clientId = UUID.randomUUID().toString(), sessionId = sessionId, text = Refs.outgoing(text, files, chats), files = files,
+            tabs = edit.tabs, delivery = if (steer) "steer" else null, chats = chats,
+            notes = _state.value.notesOf(key).map { it.copy(note = Refs.outgoing(it.note, files, chats)) }, edits = edit.messageId,
+        )
+        updateOutbox { it + message }
+        endEdit(sessionId, deleteCopies = false)
+        wakeOutbox()
+    }
+
+    /**
+     * The message being edited in the open chat no longer waits (sent or removed from another device): what was typed
+     * goes into the chat's own draft instead, so it is not lost. Called with the chat's [items] as the server has them.
+     */
+    private fun checkEdit(sessionId: String, items: List<ChatItem>) {
+        val edit = _state.value.edits[sessionId] ?: return
+        if (items.any { it is UserItem && it.messageId == edit.messageId && it.undelivered }) return
+        launchMain {
+            if (_state.value.edits[sessionId] != edit) return@launchMain
+            val key = editKey(sessionId)
+            val files = _state.value.draft(key)
+            val chats = _state.value.chatsOf(key)
+            fun plain(t: String) = Refs.plain(Refs.outgoing(t, files, chats), files.map { it.name }, chats)
+            val text = plain(prefs.textDraft(key))
+            val notes = _state.value.notesOf(key).map { it.copy(note = plain(it.note)) }
+            endEdit(sessionId)
+            returnNotes(sessionId, notes)
+            if (text.isNotBlank()) changeDraft(sessionId) { old -> if (old.isBlank()) text else text + "\n\n" + old }
+            toast("That message no longer waits. Your changed text is in the message box.")
         }
     }
 
@@ -1645,6 +1762,7 @@ class KrewdViewModel(private val app: Application) {
     private fun showSession(id: String) {
         synchronized(pendingLive) {
             timeline = null
+            chatFresh = false
             pendingLive.clear()
             chatEvents.clear()
         }
@@ -1675,6 +1793,8 @@ class KrewdViewModel(private val app: Application) {
 
     /** The open chat's events as received (kept copy plus new ones), for the copy kept on the phone. */
     private val chatEvents = ArrayList<Event>()
+    /** The open chat has been loaded from the server, not only from the copy kept here. */
+    @Volatile private var chatFresh = false
     private var chatSave: Job? = null
 
     /** Keeps the open chat's events on the phone a couple of seconds after they last changed. */
@@ -1723,8 +1843,10 @@ class KrewdViewModel(private val app: Application) {
                 timeline = fresh
                 chatEvents.clear()
                 chatEvents.addAll(all)
+                chatFresh = true
             }
             _state.update { it.copy(timeline = fresh.snapshot(), timelineLoading = false) }
+            checkEdit(id, fresh.snapshot())
             saveChatSoon(id)
             dropStored()
             markSeen()
@@ -1797,11 +1919,33 @@ class KrewdViewModel(private val app: Application) {
         return now.size + 1
     }
 
-    fun setNoteText(sessionId: String, index: Int, note: String) =
-        setDraftNotes(sessionId, _state.value.notesOf(sessionId).mapIndexed { i, n -> if (i == index) n.copy(note = note) else n })
+    /** Puts a taken-back message's notes in front of the ones waiting; two on the same part become one, both texts kept. */
+    private fun returnNotes(sessionId: String, back: List<ReplyNote>) {
+        if (back.isEmpty()) return
+        val now = _state.value.notesOf(sessionId)
+        val merged = back.map { b ->
+            val here = now.firstOrNull { it.key == b.key } ?: return@map b
+            val text = listOf(b.note, here.note).filter { it.isNotBlank() }.joinToString("\n")
+            here.copy(note = text, rev = here.rev + 1, caret = text.length)
+        } + now.filter { n -> back.none { it.key == n.key } }
+        if (merged.size > MAX_DRAFT_NOTES) toast("Up to $MAX_DRAFT_NOTES notes per message: remove ${merged.size - MAX_DRAFT_NOTES} before sending")
+        setDraftNotes(sessionId, merged)
+    }
 
-    fun removeNote(sessionId: String, index: Int) =
-        setDraftNotes(sessionId, _state.value.notesOf(sessionId).filterIndexed { i, _ -> i != index })
+    fun setNoteText(sessionId: String, index: Int, note: String) =
+        editNotes(sessionId) { list -> list.mapIndexed { i, n -> if (i == index) n.copy(note = note) else n } }
+
+    fun removeNote(sessionId: String, index: Int) = editNotes(sessionId) { list -> list.filterIndexed { i, _ -> i != index } }
+
+    fun clearNotes(sessionId: String) = editNotes(sessionId) { emptyList() }
+
+    /** The owner's change to the notes: a file taken out with it leaves the message too (as in the composer's text). */
+    private fun editNotes(sessionId: String, change: (List<ReplyNote>) -> List<ReplyNote>) {
+        val before = _state.value.notesOf(sessionId)
+        val after = change(before)
+        setDraftNotes(sessionId, after)
+        (before.flatMap { Refs.fileIds(it.note) } - after.flatMap { Refs.fileIds(it.note) }.toSet()).forEach { removeAttachment(sessionId, it) }
+    }
 
     fun setDraftNotes(key: String, notes: List<ReplyNote>) {
         prefs.setNoteDraft(key, notes)
@@ -1982,22 +2126,30 @@ class KrewdViewModel(private val app: Application) {
     fun setMessageDraft(sessionId: String, text: String) = prefs.setTextDraft(sessionId, text)
 
     /** The composer on screen and where heard words go into it, so they land where the owner is typing. */
-    private var composerSink: Pair<String, ((String) -> String) -> Unit>? = null
+    private class ComposerSink(val sessionId: String, val draft: String, val change: ((String) -> String) -> Unit)
+    private var composerSink: ComposerSink? = null
 
-    fun attachComposer(sessionId: String, sink: (change: (String) -> String) -> Unit) {
-        composerSink = sessionId to sink
+    /** [draft]: what the composer shows, the chat's own text (its id) or a waiting message being edited ([editKey]). */
+    fun attachComposer(sessionId: String, draft: String, sink: (change: (String) -> String) -> Unit) {
+        composerSink = ComposerSink(sessionId, draft, sink)
     }
 
-    fun detachComposer(sessionId: String) {
-        if (composerSink?.first == sessionId) composerSink = null
+    fun detachComposer(draft: String) {
+        if (composerSink?.draft == draft) composerSink = null
+    }
+
+    /** Changes the chat's own unsent text (main thread), also while its composer shows it or edits a waiting message. */
+    private fun changeDraft(sessionId: String, change: (String) -> String) {
+        composerSink?.takeIf { it.draft == sessionId }?.let { return it.change(change) }
+        prefs.setTextDraft(sessionId, change(prefs.textDraft(sessionId)))
     }
 
     /** Words voice input heard in [sessionId] (main thread), as a [change] of the text: into its composer when on
      *  screen, else its saved draft. */
     private fun addHeard(sessionId: String, change: (String) -> String) {
         val sink = composerSink
-        if (sink != null && sink.first == sessionId) {
-            sink.second(change)
+        if (sink != null && sink.sessionId == sessionId) {
+            sink.change(change)
         } else {
             prefs.setTextDraft(sessionId, change(prefs.textDraft(sessionId)))
         }
@@ -2064,7 +2216,7 @@ class KrewdViewModel(private val app: Application) {
             tabs = _state.value.draftTabs[id].orEmpty(),
             delivery = delivery,
             chats = chats,
-            notes = _state.value.notesOf(id),
+            notes = _state.value.notesOf(id).map { it.copy(note = Refs.outgoing(it.note, files, chats)) },
             voice = voice,
         )
         // Into the outbox first, then out of the draft: the files and text are never only in memory.
@@ -2124,7 +2276,7 @@ class KrewdViewModel(private val app: Application) {
             try {
                 client.send(
                     message.sessionId, message.text, message.files.mapNotNull { it.uploadId }, message.tabs,
-                    message.delivery, message.clientId, message.chats, message.notes, message.voice,
+                    message.delivery, message.clientId, message.chats, message.notes, message.voice, message.edits,
                 )
                 attempt = 0
                 updateOutbox { list -> list.map { if (it.clientId == message.clientId) it.copy(sent = true) else it } }
@@ -2146,6 +2298,17 @@ class KrewdViewModel(private val app: Application) {
 
     /** The server answered but refused: resending would fail the same way, so the owner decides. */
     private fun refused(message: OutgoingMessage, reason: String) {
+        if (message.edits != null) {
+            // Back into the edit; when the message itself is gone, checkEdit keeps its words.
+            launchMain {
+                openEdit(message.sessionId, message.edits, message.text, message.tabs, message.chats, message.notes) { message.files }
+                updateOutbox { list -> list.filterNot { it.clientId == message.clientId } }
+                if (_state.value.openSessionId == message.sessionId) synchronized(pendingLive) { timeline?.takeIf { chatFresh }?.snapshot() }?.let { checkEdit(message.sessionId, it) }
+            }
+            updateOutbox { list -> list.map { if (it.clientId == message.clientId) it.copy(failed = true) else it } }
+            _state.update { it.copy(message = reason) }
+            return
+        }
         updateOutbox { list -> list.map { if (it.clientId == message.clientId) it.copy(failed = true) else it } }
         _state.update { it.copy(message = reason) }
     }
@@ -2166,7 +2329,7 @@ class KrewdViewModel(private val app: Application) {
     /** Rows for the open chat that are not stored on the server yet. */
     fun localRows(sessionId: String): List<UserItem> {
         val online = _state.value.connection is Connection.Online
-        return _state.value.outbox.filter { it.sessionId == sessionId }.map {
+        return _state.value.outbox.filter { it.sessionId == sessionId && it.edits == null }.map {
             UserItem(
                 key = "local-${it.clientId}",
                 text = Refs.plain(it.text, it.files.map { f -> f.name }, it.chats),
@@ -2181,11 +2344,20 @@ class KrewdViewModel(private val app: Application) {
                     else -> "sending"
                 },
                 chats = it.chats,
-                notes = it.notes,
+                notes = it.notes.map { n -> n.copy(note = Refs.plain(n.note, it.files.map { f -> f.name }, it.chats)) },
                 voice = it.voice,
             )
         }
     }
+
+    /** Edits of this chat's queued messages on their way to the server, as they will read, by message id. */
+    fun savingEdits(sessionId: String): Map<String, UserItem> =
+        _state.value.outbox.filter { it.sessionId == sessionId && it.edits != null }.associate { m ->
+            m.edits!! to UserItem(
+                key = "saving-${m.clientId}", text = m.text, chats = m.chats, notes = m.notes, tabs = m.tabs, state = "saving",
+                attachments = m.files.map { Attachment(it.name, it.uploadId.orEmpty(), it.size ?: 0, it.mime.orEmpty()) },
+            )
+        }
 
     // attachments: each picked file is copied into the app at once and uploads in the background (retrying
     // while offline); the message carries the upload ids, and waits in the outbox for files still uploading
@@ -2193,8 +2365,20 @@ class KrewdViewModel(private val app: Application) {
     private var nextLocalId = 1L
     private val uploadJobs = java.util.concurrent.ConcurrentHashMap<Long, Job>()
 
-    fun attach(draft: String, uris: List<android.net.Uri>) {
-        attachEach(draft, uris)
+    /**
+     * Adds picked files to [draft]. The composer puts them into its text at its caret; with [note] (a margin note's
+     * [ReplyNote.key]) they go into that note at [caret] instead, in the same step, so the composer never sees them
+     * as its own.
+     */
+    fun attach(draft: String, uris: List<android.net.Uri>, note: String? = null, caret: Int = 0) {
+        val tokens = attachEach(draft, uris).map { (id, _) -> Refs.fileToken(id) }
+        val notes = _state.value.notesOf(draft)
+        if (note == null || notes.none { it.key == note }) return
+        setDraftNotes(draft, notes.map { n ->
+            if (n.key != note) return@map n
+            val (text, at) = Refs.insert(n.note, caret, tokens)
+            n.copy(note = text, rev = n.rev + 1, caret = at)
+        })
     }
 
     /** Adds [uris] to [draft]: each file's local id, and a job that ends once it is copied into the app (or could not be). */
@@ -2354,7 +2538,7 @@ class KrewdViewModel(private val app: Application) {
             _state.update { it.copy(askNewTask = it.askNewTask + 1) }
         } else {
             // Into the chat's composer when it is on screen, else its saved draft (read when the chat opens).
-            if (text.isNotBlank()) addHeard(sessionId) { joinShared(it, text) }
+            if (text.isNotBlank()) changeDraft(sessionId) { joinShared(it, text) }
             if (before.openSessionId != sessionId) openSession(sessionId)
         }
     }
@@ -2613,12 +2797,14 @@ class KrewdViewModel(private val app: Application) {
         AlertCenter.clearChat(app, session.id)
         prefs.setTextDraft(session.id, "")
         setDraftNotes(session.id, emptyList())
+        endEdit(session.id)
         act { it.deleteSession(session.id) }
     }
 
     /** Deletes a chat on the server at once (Settings > Storage confirms first, so there is no Undo). */
     /** A deleted chat leaves the copy kept on the phone too. */
     private fun forgetKept(id: String) {
+        launchMain { endEdit(id) }
         rawSessions.remove(id)
         scope.launch(Dispatchers.IO) { cache.forgetChat(id) }
     }

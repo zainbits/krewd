@@ -149,7 +149,7 @@ fun AttachmentTray(files: List<PendingFile>, onRemove: (Long) -> Unit, modifier:
     if (files.isEmpty()) return
     val viewer = LocalImageViewer.current
     val pictures = files.filter { it.isImage }
-    val refs = pictures.map { ImageRef.Local(it.uri!!, it.name, it.mime) }
+    val refs = pictures.map { it.image }
     LazyRow(
         modifier,
         horizontalArrangement = Arrangement.spacedBy(8.dp),

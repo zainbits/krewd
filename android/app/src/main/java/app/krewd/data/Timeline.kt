@@ -49,7 +49,14 @@ data class UserItem(
     val notes: List<ReplyNote> = emptyList(),
     /** Sent from voice mode (heard lines from the composer): the bubble shows a small mic. */
     val voice: Boolean = false,
-) : ChatItem
+    /** Changed by the owner while it waited. */
+    val edited: Boolean = false,
+    /** The owner edits it (state `editing`) and the turn it waited for has ended: it is held for them. */
+    val passed: Boolean = false,
+) : ChatItem {
+    /** Not with the agent yet: queued, on its way into the turn, or being edited. */
+    val undelivered: Boolean get() = state == "queued" || state == "steering" || state == "editing"
+}
 
 /** This chat started a side session or sub-agent, or sent a message to another chat ([kind] side, subagent, prompt). */
 data class LinkItem(override val key: String, val kind: String, val chatId: String, val title: String, val returns: Boolean) : ChatItem
@@ -196,7 +203,8 @@ class Timeline {
     var lastSeq: Long = 0
         private set
 
-    fun snapshot(): List<ChatItem> = items.toList()
+    /** What the chat shows: a message taken back is out of it, but keeps its place here for Undo. */
+    fun snapshot(): List<ChatItem> = items.filterNot { it is UserItem && it.state == "withdrawn" }
 
     fun apply(event: Event): Boolean {
         if (event.seq <= lastSeq) return false
@@ -234,6 +242,7 @@ class Timeline {
                     notes = ReplyNote.list(p.optJSONArray("notes")),
                     // true since 0.33.0; an object (who said it, how it was routed) on 0.32 voice messages
                     voice = p.optJSONObject("meta")?.opt("voice").let { it != null && it != false && it != org.json.JSONObject.NULL },
+                    edited = p.optBoolean("edited"),
                 )
                 add(item)
                 if (messageId != null) messages[messageId] = item.key
@@ -244,18 +253,25 @@ class Timeline {
                 val at = index[key] ?: return false
                 val item = items[at] as? UserItem ?: return false
                 val state = p.optString("state")
-                val updated = item.copy(
+                // An edit: the message as it is now.
+                val now = p.optJSONObject("content")?.let { c ->
+                    item.copy(
+                        text = c.optString("text"), attachments = Attachment.list(c.optJSONArray("attachments")),
+                        tabs = c.optJSONArray("tabs").objects().map { BrowserTab(it.optString("id"), it.optString("title"), it.optString("url")) },
+                        chats = ChatRef.list(c.optJSONArray("chats")), notes = ReplyNote.list(c.optJSONArray("notes")), edited = true,
+                    )
+                } ?: item
+                val updated = now.copy(
+                    passed = state == "editing" && item.passed,
                     state = state, how = p.optStringOrNull("delivered_how"),
                     delivery = p.optStringOrNull("delivery") ?: item.delivery,
                     // Queued again (a steer that came too late): it now waits for the next turn.
                     waits = state == "queued" || item.waits,
                 )
-                val waited = item.state == "queued" || item.state == "steering"
                 when {
-                    state == "withdrawn" -> remove(at)  // taken back before it ran: gone from the chat
                     // A message that waited joins the chat where it was sent to the agent (or stopped), not where
                     // it was written.
-                    waited && state != "queued" && state != "steering" -> { remove(at); add(updated) }
+                    (item.undelivered || item.state == "withdrawn") && !updated.undelivered && state != "withdrawn" -> { remove(at); add(updated) }
                     else -> put(key, updated)
                 }
             }
@@ -333,6 +349,7 @@ class Timeline {
             "phone_stop" -> add(NoticeItem("phone-stop-${event.seq}", "You stopped phone control on ${p.optString("phone", "the phone")}", isError = false))
             "turn_end" -> {
                 closePlan()
+                items.forEachIndexed { i, it -> if (it is UserItem && it.state == "editing") items[i] = it.copy(passed = true) }
                 changes(event.seq)?.let(::add)
                 ChatRef.list(p.optJSONArray("chats")).takeIf { it.isNotEmpty() }?.let { add(NamedChatsItem("chats-${event.seq}", it)) }
                 Attachment.list(p.optJSONArray("files")).takeIf { it.isNotEmpty() }?.let { add(FilesItem("files-${event.seq}", it)) }

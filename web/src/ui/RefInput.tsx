@@ -1,5 +1,5 @@
 /**
- * The composer's text box with chats, files and pictures inside the text (the app's composer field): an editable
+ * The text box of the composer and of a margin note, with chats, files and pictures inside the text (the app's composer field): an editable
  * box (plain text only) whose value is the draft's text, each `[[file:KEY]]` / `[[chat:ID]]` in it shown as a chip
  * or picture in the line ([renderRef], drawn by React into a slot the editing cannot touch). Backspace takes a chip
  * out like a letter. Line breaks are plain `\n`; the box grows with its text up to a limit, then scrolls.
@@ -57,7 +57,11 @@ export const RefInput = forwardRef<RefInputHandle, {
   onKeyDown?: (e: React.KeyboardEvent<HTMLDivElement>) => void
   /** The caret may have moved: a key let go ([key]) or a click (no key). */
   onCaret?: (key?: string) => void
-  onPasteFiles?: (files: FileList) => void
+  /** Files pasted or dropped into the box: they go in here, whichever box had the caret. */
+  onFiles?: (files: FileList) => void
+  onFocus?: () => void
+  className?: string
+  label?: string
 }>(function RefInput(props, handle) {
   const box = useRef<HTMLDivElement>(null)
   /** The text the box shows now: a new value from outside (a draft loaded, sent, a ref removed) rebuilds it. */
@@ -107,6 +111,16 @@ export const RefInput = forwardRef<RefInputHandle, {
     return r
   }
 
+  /** The box's text up to the start of [at], refs included. */
+  const textBefore = (at: Range): string => {
+    const r = document.createRange()
+    r.setStart(box.current!, 0)
+    r.setEnd(at.startContainer, at.startOffset)
+    const tmp = document.createElement('div')
+    tmp.appendChild(r.cloneContents())
+    return serialize(tmp)
+  }
+
   /** Takes [n] characters before the caret out when they sit in its text node (the typed `@name` or `/cmd`). */
   const cut = (r: Range, n: number) => {
     if (n > 0 && r.startContainer.nodeType === Node.TEXT_NODE && r.startOffset >= n) {
@@ -130,22 +144,28 @@ export const RefInput = forwardRef<RefInputHandle, {
   }
 
   useImperativeHandle(handle, () => ({
-    focus: () => box.current?.focus(),
+    // Back to where the caret was, or the end of the text.
+    focus: () => {
+      const el = box.current
+      if (!el || document.activeElement === el) return
+      const r = caret()
+      el.focus()
+      const sel = document.getSelection()!
+      sel.removeAllRanges()
+      sel.addRange(r)
+    },
     before: () => {
       const el = box.current
       const sel = document.getSelection()
       if (!el || !sel || !sel.rangeCount || !el.contains(sel.getRangeAt(0).startContainer)) return ''
-      const r = document.createRange()
-      r.setStart(el, 0)
-      r.setEnd(sel.getRangeAt(0).startContainer, sel.getRangeAt(0).startOffset)
-      const tmp = document.createElement('div')
-      tmp.appendChild(r.cloneContents())
-      return serialize(tmp)
+      return textBefore(sel.getRangeAt(0))
     },
     insertRef: (kind, key, replace = 0) => {
       const r = caret()
       cut(r, replace)
-      place(r, [slotOf(kind, key), document.createTextNode(' ')])
+      // Right after a word it gets a space, or the agent would read the word and the file's path as one.
+      const lead = /\S$/.test(textBefore(r)) ? [document.createTextNode(' ')] : []
+      place(r, [...lead, slotOf(kind, key), document.createTextNode(' ')])
     },
     insertText: (text, replace = 0) => {
       const r = caret()
@@ -158,19 +178,23 @@ export const RefInput = forwardRef<RefInputHandle, {
     <>
       <div
         ref={box}
-        className={`ref-input${props.value ? '' : ' empty'}`}
+        className={`ref-input${props.value ? '' : ' empty'}${props.className ? ` ${props.className}` : ''}`}
         contentEditable="plaintext-only"
         role="textbox"
         aria-multiline
-        aria-label="Message"
+        aria-label={props.label ?? 'Message'}
         data-placeholder={props.placeholder}
         suppressContentEditableWarning
         onInput={changed}
+        onFocus={props.onFocus}
         onKeyDown={props.onKeyDown}
         onKeyUp={(e) => props.onCaret?.(e.key)}
         onClick={() => props.onCaret?.()}
         onPaste={(e) => {
-          if (e.clipboardData.files.length) { e.preventDefault(); props.onPasteFiles?.(e.clipboardData.files) }
+          if (e.clipboardData.files.length) { e.preventDefault(); props.onFiles?.(e.clipboardData.files) }
+        }}
+        onDrop={(e) => {
+          if (e.dataTransfer.files.length && props.onFiles) { e.preventDefault(); props.onFiles(e.dataTransfer.files) }
         }}
       />
       {slots.map((s, i) => {
