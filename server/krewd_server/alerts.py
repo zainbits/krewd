@@ -129,7 +129,11 @@ class Alerts:
     async def drain(self) -> None:
         """Wait for pushes in flight (tests, shutdown)."""
         while self.tasks:
-            await asyncio.gather(*list(self.tasks), return_exceptions=True)
+            tasks = list(self.tasks)
+            await asyncio.gather(*tasks, return_exceptions=True)
+            # Not left to their done callbacks: waiting for finished tasks does not let the event loop run those, and
+            # this would go round for ever.
+            self.tasks.difference_update(tasks)
 
     # alerts
 

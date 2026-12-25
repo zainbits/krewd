@@ -12,7 +12,7 @@ import pytest
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
-from krewd_server.alerts import agent_level, run_level
+from krewd_server.alerts import Alerts, agent_level, run_level
 from krewd_server.api import create_app
 from krewd_server.push import Fcm, signed_assertion
 
@@ -260,3 +260,24 @@ async def test_api_push_needs_and_test_alert(hub):
         assert (await client.get(f"/api/alerts/{test['id']}")).json()["open"]
         await client.post(f"/api/alerts/{test['id']}/ack")
         assert not (await client.get(f"/api/alerts/{test['id']}")).json()["open"]
+
+
+async def test_shutdown_does_not_spin_on_a_push_that_has_just_finished(monkeypatch):
+    alerts = Alerts(None, None)
+    gather, rounds = asyncio.gather, []
+
+    def counted(*tasks, **kwargs):
+        rounds.append(tasks)
+        assert len(rounds) < 10, "drain goes round without letting the event loop run"
+        return gather(*tasks, **kwargs)
+
+    monkeypatch.setattr(asyncio, "gather", counted)
+
+    async def push():
+        pass
+
+    task = asyncio.create_task(push())
+    alerts.tasks.add(task)
+    task.add_done_callback(alerts.tasks.discard)
+    await asyncio.create_task(alerts.drain())  # runs right after the push ends, before its done callback
+    assert len(rounds) == 1 and not alerts.tasks
