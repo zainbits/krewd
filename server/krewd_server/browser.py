@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import io
 import itertools
 import json
 import logging
@@ -36,6 +37,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import websockets
+from PIL import Image
 
 log = logging.getLogger("krewd.browser")
 
@@ -74,9 +76,10 @@ FRAMES_IN_FLIGHT = 2
 # After Krewd's own screenshot or restart that odd-sized frame is not news; the regular one that follows within
 # this time is compared with the last regular one, which tells whether the page changed.
 QUIET_SECONDS = 0.4
-# A tab's still for a card (Page.captureScreenshot): full size, since Brave cannot make a smaller one without
-# resizing the page (see TabLink.screenshot), so the format is the one with the fewest bytes (30 to 70 KB).
-SNAPSHOT_FORMAT = ("webp", 10)
+# A tab's still for a card: taken at full size, since Brave makes a smaller one only by resizing the page (see
+# TabLink.screenshot), and shrunk here to a JPEG of this quality (360 px wide: about 10 KB).
+SNAPSHOT_FORMAT = ("jpeg", 80)
+SNAPSHOT_QUALITY = 60
 # How long a screenshot may take. A navigation can swallow one: it never gets an answer, and in the phone layout
 # the page then stays at the screenshot's scale until the layout is set again, so there the wait is short.
 SHOT_SECONDS = 5.0
@@ -358,6 +361,18 @@ def jpeg_size(jpeg: bytes) -> tuple[int, int] | None:
             return int.from_bytes(jpeg[at + 7:at + 9], "big"), int.from_bytes(jpeg[at + 5:at + 7], "big")
         at += 2 + length
     return None
+
+
+def shrink(picture: bytes, width: int) -> bytes:
+    """A JPEG of [picture] (JPEG or WebP) at most [width] pixels wide. Takes some 10 ms: call it in a thread."""
+    with Image.open(io.BytesIO(picture)) as image:
+        width = min(width, image.width)
+        size = (width, max(1, round(image.height * width / image.width)))
+        image.draft("RGB", size)  # a JPEG is decoded at about the size needed
+        small = image.convert("RGB").resize(size, Image.Resampling.LANCZOS)
+    out = io.BytesIO()
+    small.save(out, "JPEG", quality=SNAPSHOT_QUALITY)
+    return out.getvalue()
 
 
 def cast_params(viewers: list[Viewer]) -> dict[str, Any]:
@@ -1026,11 +1041,11 @@ class Browser:
                 raise
             log.debug("screencast of %s: %r", link.target_id, exc)
 
-    async def snapshot(self, target_id: str) -> tuple[bytes, str]:
-        """A still of a tab's visible viewport for the phone's task cards, as (picture, media type), without
-        bringing the tab to the front. The connection closes once snapshots stop.
+    async def snapshot(self, target_id: str, width: int = 360) -> bytes:
+        """A small JPEG of a tab's visible viewport for the phone's task cards, at most [width] pixels wide,
+        without bringing the tab to the front. The connection closes once snapshots stop.
 
-        While someone watches the tab, its newest frame is the snapshot."""
+        While someone watches the tab, its newest frame is what is shrunk."""
         link = await self.link(target_id)
 
         def live() -> bool:
@@ -1038,11 +1053,11 @@ class Browser:
 
         try:
             shot = None if live() else await link.screenshot(*SNAPSHOT_FORMAT, wanted=lambda: not live())
-            if shot is not None:
-                return shot, f"image/{SNAPSHOT_FORMAT[0]}"
-            if link.closed or not link.frame:
-                raise TabGone(target_id)
-            return link.frame.jpeg, link.frame.mime
+            if shot is None:
+                if link.closed or not link.frame:
+                    raise TabGone(target_id)
+                shot = link.frame.jpeg
+            return await asyncio.to_thread(shrink, shot, width)
         finally:
             if not link.watching and not link.closed:
                 if link.idle_task:

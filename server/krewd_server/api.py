@@ -2231,13 +2231,13 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
                 await ws.close()
 
     @app.get("/api/browser/tabs/{tab_id}/snapshot", dependencies=auth)
-    async def browser_snapshot(tab_id: str) -> Response:
-        """A still of a tab for the phone's working-task cards (apps still send a width; it is not used)."""
+    async def browser_snapshot(tab_id: str, width: int = Query(360, ge=80, le=1280)) -> Response:
+        """A small still of a tab (JPEG) for the phone's working-task cards."""
         try:
-            picture, mime = await (await fleet.browser_of(tab_id)).snapshot(tab_id)
+            jpeg = await (await fleet.browser_of(tab_id)).snapshot(tab_id, width)
         except (RuntimeError, TimeoutError) as exc:
             raise HTTPException(503, f"no snapshot: {exc}") from exc
-        return Response(content=picture, media_type=mime, headers={"Cache-Control": "no-store"})
+        return Response(content=jpeg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
 
     @app.post("/api/browser/tabs/{tab_id}/input", dependencies=auth)
     async def browser_input(tab_id: str, body: BrowserInput) -> dict[str, Any]:

@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import json
 
 import pytest
+from PIL import Image
 
 from krewd_server import browser as browser_mod
 from krewd_server.browser import DEFAULT_PHONE_VIEW, Browser, Frame, TabLink
@@ -69,6 +71,17 @@ async def test_vertical_tab_keeps_its_connection_when_nobody_watches(monkeypatch
     await asyncio.sleep(0)
 
 
+def picture(kind: str) -> bytes:
+    out = io.BytesIO()
+    Image.new("RGB", (1920, 1000), "navy").save(out, kind)
+    return out.getvalue()
+
+
+def shape(jpeg: bytes) -> tuple[str, tuple[int, int]]:
+    with Image.open(io.BytesIO(jpeg)) as image:
+        return image.format, image.size
+
+
 class FakeBrave:
     """The DevTools end of a TabLink: answers every call but the screenshots, which wait for `finish`."""
 
@@ -90,8 +103,8 @@ class FakeBrave:
         else:
             self.link.pending[message["id"]].set_result({"id": message["id"], "result": {}})
 
-    def finish(self):
-        self.link.pending[self.shots.pop(0)].set_result({"result": {"data": base64.b64encode(b"picture").decode()}})
+    def finish(self, shot: bytes = b"picture"):
+        self.link.pending[self.shots.pop(0)].set_result({"result": {"data": base64.b64encode(shot).decode()}})
 
     def layouts(self) -> list[str]:
         return [m.split(".")[1] for m, _ in self.calls if "DeviceMetricsOverride" in m]
@@ -119,13 +132,14 @@ async def until(true, seconds: float = 2):
 
 
 async def test_a_still_never_resizes_the_page(monkeypatch):
-    """No `clip`: Brave makes a clipped or scaled screenshot by resizing the page, and a navigation then leaves it so."""
+    """No `clip`: Brave makes a clipped or scaled screenshot by resizing the page, and a navigation then leaves it so.
+    Krewd shrinks the full-size picture itself."""
     b, link, brave = linked(monkeypatch)
     still = asyncio.create_task(b.snapshot("T1"))
     await until(lambda: brave.shots)
     assert set(brave.calls[-1][1]) == {"format", "quality", "optimizeForSpeed"}
-    brave.finish()
-    assert await still == (b"picture", "image/webp")
+    brave.finish(picture("JPEG"))
+    assert shape(await still) == ("JPEG", (360, 188))
     assert not brave.layouts()
     link.idle_task.cancel()
 
@@ -134,8 +148,8 @@ async def test_snapshot_of_a_watched_tab_is_its_live_frame(monkeypatch):
     b, link, brave = linked(monkeypatch)
     link.casting = {"maxWidth": 1080}
     link.watching = [object()]
-    link.frame = Frame(b"live-frame", 1920, 1000, 7, mime="image/webp")
-    assert await b.snapshot("T1") == (b"live-frame", "image/webp")
+    link.frame = Frame(picture("WEBP"), 1920, 1000, 7, mime="image/webp")
+    assert shape(await b.snapshot("T1", 640)) == ("JPEG", (640, 333))
     assert not brave.calls
 
 
