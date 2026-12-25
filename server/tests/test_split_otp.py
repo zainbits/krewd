@@ -5,58 +5,11 @@ Runs a headless Brave or Chromium from this machine (skipped when there is none)
 from __future__ import annotations
 
 import asyncio
-import os
-import shutil
-import socket
-import subprocess
-import urllib.request
 from pathlib import Path
 
 import pytest
 
 from krewd_server.browser import Browser
-
-BINARIES = ["/opt/brave.com/brave/brave", "brave-browser", "chromium", "chromium-browser", "google-chrome"]
-
-
-def _binary() -> str | None:
-    for name in BINARIES:
-        found = name if os.path.isabs(name) and os.access(name, os.X_OK) else shutil.which(name)
-        if found:
-            return found
-    return None
-
-
-@pytest.fixture
-async def browser(tmp_path):
-    binary = _binary()
-    if not binary:
-        pytest.skip("no Brave or Chromium here")
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    proc = subprocess.Popen(
-        [binary, "--headless=new", "--no-sandbox", "--disable-gpu", f"--user-data-dir={tmp_path / 'profile'}",
-         f"--remote-debugging-port={port}", "about:blank"],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-    )
-    try:
-        for _ in range(60):
-            try:
-                urllib.request.urlopen(f"http://127.0.0.1:{port}/json/version", timeout=1).read()
-                break
-            except OSError:
-                await asyncio.sleep(0.25)
-        else:
-            pytest.skip("the headless browser did not start")
-        yield Browser(port)
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-
 
 # Four boxes the page moves focus between itself, no maxlength (like airtel.in's login).
 AUTO_ADVANCE = """

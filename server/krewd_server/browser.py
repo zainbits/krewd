@@ -31,7 +31,7 @@ import time
 import urllib.parse
 import urllib.request
 from collections import deque
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -74,6 +74,18 @@ FRAMES_IN_FLIGHT = 2
 # After Krewd's own screenshot or restart that odd-sized frame is not news; the regular one that follows within
 # this time is compared with the last regular one, which tells whether the page changed.
 QUIET_SECONDS = 0.4
+# A tab's still for a card (Page.captureScreenshot): full size, since Brave cannot make a smaller one without
+# resizing the page (see TabLink.screenshot), so the format is the one with the fewest bytes (30 to 70 KB).
+SNAPSHOT_FORMAT = ("webp", 10)
+# How long a screenshot may take. A navigation can swallow one: it never gets an answer, and in the phone layout
+# the page then stays at the screenshot's scale until the layout is set again, so there the wait is short.
+SHOT_SECONDS = 5.0
+SHOT_SECONDS_EMULATED = 2.0
+SHOT_LATE_SECONDS = 60.0  # a page too busy to paint can still answer this late
+# While one page replaces another, Brave refuses calls about the page with this message, having done nothing: they
+# are asked again for a moment. (Taken as a failure, it would end the connection, and the phone layout with it.)
+BETWEEN_PAGES = "Not attached to an active page"
+BETWEEN_PAGES_SECONDS = 2.0
 NEW_TAB_SECONDS = 10
 KEEPALIVE_SECONDS = 10  # resend the last frame so idle streams stay open and dead ones are noticed
 IDLE_CLOSE_SECONDS = 30
@@ -431,12 +443,24 @@ class TabLink:
     scroll_y: float = 0
     content_height: float = 0
     metrics_at: float = 0
-    # Held while a snapshot takes a scaled screenshot, and by a screencast starting: Chrome draws the page at the
-    # screenshot's scale for a moment, and a screencast frame taken then shows the page tiny in a corner (and stays,
-    # since frames come only when the page repaints).
+    # Held by a screenshot until Brave has answered it, by a screencast starting and by a change of the layout: in
+    # the phone layout a screenshot changes the page's scale and then puts back the layout from before it.
     capture_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    # Set the tab's layout again whatever Krewd believes it is (Browser.link sets this). Called with capture_lock held.
+    reset_view: Callable[[], Awaitable[None]] | None = None
+    shots: set[asyncio.Task] = field(default_factory=set)  # screenshots under way, also those nobody waits for now
 
     async def call(self, method: str, params: dict[str, Any] | None = None, timeout: float = 10) -> dict[str, Any]:
+        until = time.monotonic() + BETWEEN_PAGES_SECONDS
+        while True:
+            try:
+                return await self._call(method, params, timeout)
+            except RuntimeError as exc:
+                if BETWEEN_PAGES not in str(exc) or time.monotonic() >= until:
+                    raise
+            await asyncio.sleep(0.05)
+
+    async def _call(self, method: str, params: dict[str, Any] | None, timeout: float) -> dict[str, Any]:
         if self.closed:
             raise TabGone(self.target_id)
         msg_id = next(self.ids)
@@ -526,6 +550,74 @@ class TabLink:
                     future.set_exception(TabGone(self.target_id))
             async with self.changed:
                 self.changed.notify_all()
+
+    async def screenshot(self, fmt: str, quality: int, timeout: float = SHOT_SECONDS,
+                         wanted: Callable[[], bool] = lambda: True) -> bytes | None:
+        """The visible viewport at full size; None when `wanted` (asked once it is this one's turn) says no.
+
+        Never with `clip` (or its `scale`): Brave then resizes the page to the clip and switches on a device
+        emulation of this connection, and undoes both only when the screenshot is done. A navigation or a closed
+        connection in between leaves a page that is tiny in a corner or 360 px wide, again after every navigation.
+        Without a clip a tab in its normal layout is not touched. In the phone layout Brave still changes the
+        emulation for the moment of the screenshot, so the lock is held until it has answered, even when the
+        caller is cancelled, and the layout is set again when no answer came."""
+        task = asyncio.create_task(self._shoot(fmt, quality, timeout, wanted))
+        self.shots.add(task)
+        task.add_done_callback(self._shot_done)
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if not self.emulated:
+                task.cancel()  # nothing to put back: the next screenshot, or a resized viewer, need not wait
+            raise
+
+    def _shot_done(self, task: asyncio.Task) -> None:
+        self.shots.discard(task)
+        if not task.cancelled() and task.exception():  # read here: the caller may be gone
+            log.debug("screenshot of %s: %r", self.target_id, task.exception())
+
+    async def _shoot(self, fmt: str, quality: int, timeout: float, wanted: Callable[[], bool]) -> bytes | None:
+        async with self.capture_lock:
+            if self.closed or not wanted():
+                return None
+            emulated = self.emulated
+            self.quiet_until = time.monotonic() + 10  # from before the call: frames can come before its answer
+            call = asyncio.create_task(self.call(
+                "Page.captureScreenshot", {"format": fmt, "quality": quality, "optimizeForSpeed": True},
+                timeout=SHOT_LATE_SECONDS))
+            self.shots.add(call)
+            call.add_done_callback(self._shot_done)
+            try:
+                await asyncio.wait({call}, timeout=min(timeout, SHOT_SECONDS_EMULATED) if emulated else timeout)
+            finally:
+                self.quiet_until = time.monotonic() + QUIET_SECONDS
+                if not emulated:
+                    call.cancel()  # no answer yet: a late one changes nothing (a finished call stays as it is)
+            if call.done() and not call.exception():
+                return base64.b64decode(call.result()["data"])
+            if emulated:
+                await self._put_view_back()
+                if not call.done():  # answered late, Brave goes back to the layout from before the screenshot
+                    late = asyncio.create_task(self._after_late_shot(call))
+                    self.shots.add(late)
+                    late.add_done_callback(self._shot_done)
+        if call.done():
+            raise call.exception()
+        raise TimeoutError("the page gave no picture in time")
+
+    async def _after_late_shot(self, call: asyncio.Task) -> None:
+        await asyncio.wait({call})
+        if not call.exception():
+            async with self.capture_lock:
+                await self._put_view_back()
+
+    async def _put_view_back(self) -> None:
+        if self.closed or not self.reset_view:
+            return
+        try:
+            await self.reset_view()
+        except Exception as exc:
+            log.warning("the layout of %s was not set again: %r", self.target_id, exc)
 
     async def _metrics(self) -> None:
         try:
@@ -627,19 +719,11 @@ class TabLink:
                 return
             if self.sharp_wait > still:
                 await asyncio.sleep(self.sharp_wait - still)
-            async with self.capture_lock:
-                if self.closed or seq != self.cast_seq or not self.casting:
-                    return
-                self.quiet_until = time.monotonic() + 10  # from before the call: frames can come before its answer
-                try:
-                    shot = await self.call("Page.captureScreenshot", {
-                        "format": sharp[0], "quality": sharp[1], "optimizeForSpeed": True}, timeout=5)
-                finally:
-                    self.quiet_until = time.monotonic() + QUIET_SECONDS
+            shot = await self.screenshot(*sharp, wanted=lambda: seq == self.cast_seq and bool(self.casting))
             last = self.cast
-            if self.closed or seq != self.cast_seq or last is None:
+            if shot is None or self.closed or seq != self.cast_seq or last is None:
                 return
-            self.frame = Frame(base64.b64decode(shot["data"]), last.width, last.height, next(self.numbers),
+            self.frame = Frame(shot, last.width, last.height, next(self.numbers),
                                last.emulated, last.scroll_y, last.content_height, sharp=True,
                                mime=f"image/{sharp[0]}")
             self.sharp_at = time.monotonic()
@@ -729,22 +813,24 @@ class Browser:
             else:
                 raise ValueError("vertical needs width 200..1500, height 200..3000 and scale 0.5..5")
             self.views[target_id] = view
-            await self._emulate(await self.link(target_id))
         elif mode == "horizontal":
             self.views.pop(target_id, None)
-            await self._emulate(await self.link(target_id))
         else:
             raise ValueError("mode is vertical or horizontal")
+        link = await self.link(target_id)
+        async with link.capture_lock:  # a screenshot under way would put the old layout back after this
+            await self._emulate(link)
         self.touched[target_id] = time.monotonic()
 
-    async def _emulate(self, link: TabLink) -> None:
-        """Make the tab's layout match the owner's choice in self.views."""
+    async def _emulate(self, link: TabLink, force: bool = False) -> None:
+        """Make the tab's layout match the owner's choice in self.views (hold link.capture_lock). `force`: also
+        when Krewd believes nothing is emulated."""
         view = self.views.get(link.target_id)
         if view:
             await link.call("Emulation.setDeviceMetricsOverride",
                             {"width": view["width"], "height": view["height"], "deviceScaleFactor": view["scale"], "mobile": True})
             link.emulated = True
-        elif link.emulated:
+        elif link.emulated or force:
             await link.call("Emulation.clearDeviceMetricsOverride")
             link.emulated = False
 
@@ -851,6 +937,7 @@ class Browser:
                 f"ws://127.0.0.1:{self.port}/devtools/page/{target_id}", max_size=None, open_timeout=5
             )
             link = TabLink(target_id, ws)
+            link.reset_view = lambda: self._emulate(link, force=True)
             link.reader = asyncio.create_task(link.read_loop())
             self.links[target_id] = link
             return link
@@ -868,7 +955,8 @@ class Browser:
             link.idle_task = None
         try:
             if self.views.get(target_id) and not link.emulated:
-                await self._emulate(link)  # the owner's vertical view, after a reconnect
+                async with link.capture_lock:
+                    await self._emulate(link)  # the owner's vertical view, after a reconnect
             await self._recast(link)
             last = 0
             due = 0.0
@@ -928,8 +1016,7 @@ class Browser:
         try:
             if not link.watching or cast_params(link.watching) == link.casting:
                 return
-            # The lock: a screencast frame taken while a snapshot draws the page at another scale shows it tiny
-            # in a corner.
+            # The lock: a screencast frame taken during a screenshot of the phone layout has another scale.
             async with link.capture_lock:
                 params = cast_params(link.watching)
                 if link.watching and params != link.casting and not link.closed:
@@ -939,45 +1026,28 @@ class Browser:
                 raise
             log.debug("screencast of %s: %r", link.target_id, exc)
 
-    async def snapshot(self, target_id: str, width: int = 360) -> bytes:
-        """A small JPEG of a tab for the phone's task cards: one screenshot of the visible viewport, scaled to
-        [width] pixels, without bringing the tab to the front. The connection closes once snapshots stop.
+    async def snapshot(self, target_id: str) -> tuple[bytes, str]:
+        """A still of a tab's visible viewport for the phone's task cards, as (picture, media type), without
+        bringing the tab to the front. The connection closes once snapshots stop.
 
-        While someone watches the tab, its newest screencast frame is the snapshot (full size): a scaled
-        screenshot then would show up in their stream as the page shrunk into a corner."""
+        While someone watches the tab, its newest frame is the snapshot."""
         link = await self.link(target_id)
+
+        def live() -> bool:
+            return bool(link.casting and link.frame)
+
         try:
-            if link.casting and link.frame:
-                return link.frame.jpeg
-            async with link.capture_lock:
-                if link.casting and link.frame:
-                    return link.frame.jpeg
-                return await self._scaled_shot(link, width)
+            shot = None if live() else await link.screenshot(*SNAPSHOT_FORMAT, wanted=lambda: not live())
+            if shot is not None:
+                return shot, f"image/{SNAPSHOT_FORMAT[0]}"
+            if link.closed or not link.frame:
+                raise TabGone(target_id)
+            return link.frame.jpeg, link.frame.mime
         finally:
             if not link.watching and not link.closed:
                 if link.idle_task:
                     link.idle_task.cancel()
                 link.idle_task = asyncio.create_task(self._close_when_idle(link))
-
-    async def _scaled_shot(self, link: TabLink, width: int) -> bytes:
-        """A screenshot of the visible viewport scaled to [width] pixels (hold link.capture_lock)."""
-        metrics = await link.call("Page.getLayoutMetrics")
-        view = metrics.get("cssVisualViewport") or metrics.get("visualViewport") or {}
-        w = float(view.get("clientWidth") or 1280)
-        h = float(view.get("clientHeight") or 720)
-        clip = {
-            "x": float(view.get("pageX") or 0),
-            "y": float(view.get("pageY") or 0),
-            "width": w,
-            "height": h,
-            "scale": max(0.05, min(1.0, width / w)),
-        }
-        shot = await link.call(
-            "Page.captureScreenshot",
-            {"format": "jpeg", "quality": 55, "optimizeForSpeed": True, "clip": clip},
-            timeout=8,
-        )
-        return base64.b64decode(shot["data"])
 
     async def _close_when_idle(self, link: TabLink) -> None:
         await asyncio.sleep(IDLE_CLOSE_SECONDS)

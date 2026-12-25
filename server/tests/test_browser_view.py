@@ -1,11 +1,16 @@
-"""The vertical view: the phone's last size for an agent's "vertical", and it outlives an idle connection."""
+"""The vertical view: the phone's last size for an agent's "vertical", and it outlives an idle connection. Stills and
+screenshots leave a tab's layout as it was (test_browser_size.py checks the same in a real browser)."""
 
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
+
+import pytest
 
 from krewd_server import browser as browser_mod
-from krewd_server.browser import DEFAULT_PHONE_VIEW, Browser
+from krewd_server.browser import DEFAULT_PHONE_VIEW, Browser, Frame, TabLink
 
 
 class FakeLink:
@@ -19,6 +24,7 @@ class FakeLink:
         self.calls: list[tuple[str, dict]] = []
         self.ws = self
         self.closed = False
+        self.capture_lock = asyncio.Lock()
 
     async def call(self, method, params=None, timeout=None):
         self.calls.append((method, params or {}))
@@ -63,36 +69,122 @@ async def test_vertical_tab_keeps_its_connection_when_nobody_watches(monkeypatch
     await asyncio.sleep(0)
 
 
+class FakeBrave:
+    """The DevTools end of a TabLink: answers every call but the screenshots, which wait for `finish`."""
+
+    def __init__(self):
+        self.calls: list[tuple[str, dict]] = []
+        self.shots: list[int] = []
+        self.link: TabLink | None = None
+        self.between_pages = 0  # refuses this many calls, as Brave does while one page replaces another
+
+    async def send(self, raw):
+        message = json.loads(raw)
+        self.calls.append((message["method"], message.get("params") or {}))
+        if self.between_pages:
+            self.between_pages -= 1
+            self.link.pending[message["id"]].set_result(
+                {"id": message["id"], "error": {"code": -32000, "message": "Not attached to an active page"}})
+        elif message["method"] == "Page.captureScreenshot":
+            self.shots.append(message["id"])
+        else:
+            self.link.pending[message["id"]].set_result({"id": message["id"], "result": {}})
+
+    def finish(self):
+        self.link.pending[self.shots.pop(0)].set_result({"result": {"data": base64.b64encode(b"picture").decode()}})
+
+    def layouts(self) -> list[str]:
+        return [m.split(".")[1] for m, _ in self.calls if "DeviceMetricsOverride" in m]
+
+    async def close(self):
+        pass
+
+
+def linked(monkeypatch) -> tuple[Browser, TabLink, FakeBrave]:
+    b, brave = Browser(1), FakeBrave()
+    link = brave.link = TabLink("T1", brave)
+    link.reset_view = lambda: b._emulate(link, force=True)
+
+    async def the_link(target_id):
+        return link
+
+    monkeypatch.setattr(b, "link", the_link)
+    return b, link, brave
+
+
+async def until(true, seconds: float = 2):
+    async with asyncio.timeout(seconds):
+        while not true():
+            await asyncio.sleep(0.005)
+
+
+async def test_a_still_never_resizes_the_page(monkeypatch):
+    """No `clip`: Brave makes a clipped or scaled screenshot by resizing the page, and a navigation then leaves it so."""
+    b, link, brave = linked(monkeypatch)
+    still = asyncio.create_task(b.snapshot("T1"))
+    await until(lambda: brave.shots)
+    assert set(brave.calls[-1][1]) == {"format", "quality", "optimizeForSpeed"}
+    brave.finish()
+    assert await still == (b"picture", "image/webp")
+    assert not brave.layouts()
+    link.idle_task.cancel()
+
+
 async def test_snapshot_of_a_watched_tab_is_its_live_frame(monkeypatch):
-    """A scaled screenshot while the tab streams shows up in the stream as the page shrunk into a corner."""
-    import base64
-
-    from krewd_server.browser import Frame
-
-    b, link = make(monkeypatch)
-    link.capture_lock = asyncio.Lock()
-    link.idle_task = None
+    b, link, brave = linked(monkeypatch)
     link.casting = {"maxWidth": 1080}
     link.watching = [object()]
-    link.frame = Frame(b"live-frame", 1920, 1000, 7)
-    assert await b.snapshot("T1", 360) == b"live-frame"
-    assert not any(m == "Page.captureScreenshot" for m, _ in link.calls)
+    link.frame = Frame(b"live-frame", 1920, 1000, 7, mime="image/webp")
+    assert await b.snapshot("T1") == (b"live-frame", "image/webp")
+    assert not brave.calls
 
-    # Nobody watching: a small scaled screenshot, as before.
-    link.casting = None
-    link.watching = []
-    link.frame = None
 
-    async def call(method, params=None, timeout=None):
-        link.calls.append((method, params or {}))
-        if method == "Page.getLayoutMetrics":
-            return {"cssVisualViewport": {"clientWidth": 1920, "clientHeight": 1000}}
-        if method == "Page.captureScreenshot":
-            return {"data": base64.b64encode(b"small").decode()}
-        return {}
+async def test_a_layout_change_waits_for_a_screenshot_under_way(monkeypatch):
+    """In the phone layout Brave puts the layout from before the screenshot back once it is done: a change made
+    meanwhile would be undone. Also when whoever asked for the screenshot has stopped waiting (a new frame came)."""
+    b, link, brave = linked(monkeypatch)
+    await b.set_view("T1", "vertical", 400, 800, 2)
+    shot = asyncio.create_task(link.screenshot("jpeg", 80))
+    await until(lambda: brave.shots)
+    shot.cancel()
+    change = asyncio.create_task(b.set_view("T1", "horizontal"))
+    await asyncio.sleep(0.05)
+    assert brave.layouts() == ["setDeviceMetricsOverride"] and not change.done()
+    brave.finish()
+    await change
+    assert brave.layouts() == ["setDeviceMetricsOverride", "clearDeviceMetricsOverride"] and not link.emulated
 
-    link.call = call
-    assert await b.snapshot("T1", 360) == b"small"
-    shot = [p for m, p in link.calls if m == "Page.captureScreenshot"][-1]
-    assert shot["clip"]["scale"] == 360 / 1920
-    await asyncio.sleep(0)
+
+async def test_the_phone_layout_is_set_again_when_a_screenshot_gets_no_answer(monkeypatch):
+    monkeypatch.setattr(browser_mod, "SHOT_SECONDS_EMULATED", 0.05)
+    b, link, brave = linked(monkeypatch)
+    await b.set_view("T1", "vertical", 400, 800, 2)
+    with pytest.raises(TimeoutError):
+        await link.screenshot("jpeg", 80)
+    assert brave.layouts() == ["setDeviceMetricsOverride"] * 2
+    # Answered after all, when the tab is back in the desktop layout: Brave has just set the phone layout again.
+    await b.set_view("T1", "horizontal")
+    brave.finish()
+    await until(lambda: brave.layouts()[-2:] == ["clearDeviceMetricsOverride"] * 2)
+
+
+async def test_a_lost_screenshot_of_the_desktop_layout_holds_nothing_up(monkeypatch):
+    """A navigation swallowed it and its caller went on with the new page: the next one does not wait for it."""
+    b, link, brave = linked(monkeypatch)
+    lost = asyncio.create_task(link.screenshot("jpeg", 80))
+    await until(lambda: brave.shots)
+    lost.cancel()
+    brave.shots.clear()
+    after = asyncio.create_task(link.screenshot("jpeg", 80))
+    await until(lambda: brave.shots, 0.5)
+    brave.finish()
+    assert await after == b"picture" and not link.capture_lock.locked() and not brave.layouts()
+
+
+async def test_a_call_refused_between_two_pages_is_asked_again(monkeypatch):
+    b, link, brave = linked(monkeypatch)
+    link.watching, link.casting = [object()], {"maxWidth": 400}
+    brave.between_pages = 2
+    await link._refresh()  # a failure here would close the connection, and the phone layout would end with it
+    assert link.casting == {"maxWidth": 400}
+    assert [m for m, _ in brave.calls] == ["Page.stopScreencast"] * 3 + ["Page.startScreencast"]
