@@ -109,7 +109,7 @@ import urllib.request
 from datetime import datetime, timedelta
 from typing import Any
 
-from .config import CONFIG_DIR, load_env_file
+from .config import CONFIG_DIR, forget_database_urls, load_env_file
 
 RULES = """\
 Rules for agents:
@@ -225,6 +225,7 @@ class CliError(Exception):
 
 def _base() -> tuple[str, str]:
     load_env_file()
+    forget_database_urls()  # `krewd secret run` hands this environment to the command it runs
     port = os.environ.get("KREWD_PORT", "8800")
     token_file = os.environ.get("KREWD_TOKEN_FILE", str(CONFIG_DIR / "token"))
     try:

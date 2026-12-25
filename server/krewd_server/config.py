@@ -135,6 +135,16 @@ def load_env_file(path: Path = ENV_FILE) -> None:
         os.environ.setdefault(key.strip(), value.strip())
 
 
+# These hold a password, and everything Krewd starts (agents, their commands, sign-in tools) inherits its environment.
+DATABASE_VARS = ("KREWD_DATABASE_URL", "KREWD_TEST_DATABASE_URL")
+
+
+def forget_database_urls() -> None:
+    """Drop the database URLs from os.environ, so no child process gets them (one `env` would print the password)."""
+    for name in DATABASE_VARS:
+        os.environ.pop(name, None)
+
+
 def _default_engines() -> dict[str, Engine]:
     return {
         "claude": Engine(id="claude", name="Claude Code", command=["claude-agent-acp"]),
@@ -210,6 +220,7 @@ def load_agent_profiles(path: Path) -> dict[str, str]:
 def load_settings() -> Settings:
     load_env_file()
     database_url = os.environ.get("KREWD_DATABASE_URL")
+    forget_database_urls()
     if not database_url:
         raise SystemExit(f"KREWD_DATABASE_URL is not set (put it in {ENV_FILE})")
     engines, default_engine = load_engines(Path(os.environ.get("KREWD_ENGINES_FILE", CONFIG_DIR / "engines.toml")))
