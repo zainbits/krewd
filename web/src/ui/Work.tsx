@@ -14,7 +14,8 @@ import { CaretDown, Check, Copy } from '@phosphor-icons/react'
 import { isDone, type TextItem, type ToolItem, type WorkItem } from '../lib/timeline'
 import { durationText, elapsedText, ERROR_WORDS, errorLine, quickKind, stepLine, toolView, workSummary, type ToolKind, type ToolView } from '../lib/tools'
 import { CARD_OUTPUT_LINES, fieldsText, lineCount, runText, stepLog } from '../lib/copy'
-import { Button, Chip, Chips, cx, IconButton, Menu, MenuItem, Popover, PopCard, Segments } from './kit'
+import { isTouch } from '../lib/device'
+import { Button, Chip, Chips, cx, IconButton, Menu, MenuItem, Popover, PopCard, Segments, useLongPress } from './kit'
 
 const PAGE = 40
 const TAIL_LINES = 14
@@ -135,11 +136,11 @@ function RunCopyCard({ tools, what, close }: { tools: ToolItem[]; what: string; 
   )
 }
 
-/** Opens a popover on a right click (and keeps the browser's own menu away). */
+/** Opens a popover on a right click or a held finger (and keeps the browser's own menu away). */
 function useContextPop() {
   const [open, setOpen] = useState(false)
-  const onContextMenu = (e: MouseEvent) => { e.preventDefault(); setOpen(true) }
-  return { open, close: () => setOpen(false), onContextMenu }
+  const hold = useLongPress(() => setOpen(true))
+  return { open, close: () => setOpen(false), hold }
 }
 
 /**
@@ -169,7 +170,7 @@ export function WorkCard({ item, busy, live, images }: { item: WorkItem; busy: b
   return (
     <div className={cx('work-card', solo && failed > 0 && 'failed')}>
       <Popover open={pop.open} onClose={pop.close} placement="down-end" trigger={
-      <button className="work-head" onClick={() => setOpen(!open)} onContextMenu={pop.onContextMenu} aria-expanded={open} title="Right-click to copy">
+      <button className="work-head" onClick={() => setOpen(!open)} {...pop.hold} aria-expanded={open} title={isTouch() ? undefined : 'Right-click to copy'}>
         <GlyphTile running={!!running || thinking} tone={!running && !thinking && solo && failed > 0 ? 'error' : undefined}>
           <ToolGlyph kind={running ? leadView.kind : thinking ? 'think' : solo ? leadView.kind : 'work'} />
         </GlyphTile>
@@ -254,7 +255,7 @@ function StepRow({ item, busy, images }: { item: ToolItem; busy: boolean; images
   return (
     <div className="step">
       <Popover open={pop.open} onClose={pop.close} placement="down-end" trigger={
-      <button className="step-row" onClick={() => setOpen(!open)} onContextMenu={pop.onContextMenu} aria-expanded={open}>
+      <button className="step-row" onClick={() => setOpen(!open)} {...pop.hold} aria-expanded={open}>
         <span className={cx('step-glyph', going && 'breathing', failed ? 'error-ink' : going ? 'primary-ink' : view.kind === 'phoneShot' && 'saw-ink')}><ToolGlyph kind={view.kind} size={15} /></span>
         <span className={cx('step-line', mono && 'mono', going && 'shimmer')}>{line}</span>
         {item.images.length > 0 && !open && <span className={cx('step-meta', view.kind === 'phoneShot' && 'saw-ink')}>picture</span>}

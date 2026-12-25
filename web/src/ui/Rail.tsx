@@ -1,4 +1,4 @@
-/** The left rail: Krewd, Routines, Browser, Settings (the phone's nav bar), and the connection. */
+/** The left rail (on a phone, the bar at the bottom): Krewd, Routines, Browser, Settings (the phone's nav bar), and the connection. */
 import { ChatsCircle, Clock, Globe, SlidersHorizontal } from '@phosphor-icons/react'
 import { useStore, type Connection } from '../lib/store'
 import { navigate, type Route } from './nav'
@@ -45,7 +45,7 @@ export function connectionText(c: Connection): string {
     case 'online': return 'Connected to Krewd'
     case 'connecting': return 'Connecting to Krewd…'
     case 'reconnecting': return c.reason ? `Reconnecting… (${c.reason})` : 'Reconnecting…'
-    case 'nonetwork': return 'This computer has no network. Krewd connects again when it is back.'
+    case 'nonetwork': return 'This device has no network. Krewd connects again when it is back.'
     case 'offline': return `Cannot reach Krewd: ${c.reason}. Trying again…`
   }
 }

@@ -3,7 +3,7 @@
  * chats are kept in this browser per chat (localStorage), so leaving the chat or reloading loses nothing. Files upload
  * as soon as they are picked, dropped, pasted or taken with the camera (the + menu). Chats (@) and files sit in the
  * text where they were added, as chips and pictures (RefInput), and the agent reads them in that spot (lib/refs).
- * Enter sends, Shift+Enter is a new line; / suggests the agent's own commands. While a turn runs, a message steers
+ * Enter sends, Shift+Enter is a new line (on a phone's keyboard Enter is a new line and the button sends); / suggests the agent's own commands. While a turn runs, a message steers
  * into it, waits for it, or interrupts it.
  *
  * A file goes where the caret is, or last was: the composer's text, or a margin note's field in its [head]
@@ -18,6 +18,7 @@ import type { AgentCommand, ChatRef, EngineInfo, Session } from '../lib/models'
 import { prunePictures, readPicture, savePicture } from '../lib/cache'
 import { clearDraft, placesFile, readDraft, writeDraft, type Draft } from '../lib/draft'
 import { store, useStore, type Upload } from '../lib/store'
+import { isTouch } from '../lib/device'
 import { bytes } from '../lib/format'
 import { CrewFace, lookFor } from './CrewFace'
 import { Button, Chip, IconButton, Menu, MenuItem, Pill, PopCard, Popover } from './kit'
@@ -121,6 +122,7 @@ export function Composer(props: {
   const field = useRef<(() => RefInputHandle | null) | null>(null)
   const caretBox = () => field.current?.() ?? area.current
   const fileInput = useRef<HTMLInputElement>(null)
+  const photoInput = useRef<HTMLInputElement>(null)
   const sessions = useStore((s) => s.sessions)
   const engines = useStore((s) => s.engines)
 
@@ -225,6 +227,8 @@ export function Composer(props: {
   const canSend = stop || ((hasDraft || props.canSendEmpty) && !uploading && !refused && !sending && (changed || !!edit?.passed))
 
   const send = async () => {
+    // On a phone the keyboard stays open only if it was.
+    const typing = !isTouch() || !!(document.activeElement as HTMLElement | null)?.isContentEditable
     if (stop) return props.onStop?.()
     if (!canSend) return
     setSending(true)
@@ -239,7 +243,7 @@ export function Composer(props: {
       }
     } finally {
       setSending(false)
-      area.current?.focus()
+      if (typing) area.current?.focus()
     }
   }
 
@@ -250,7 +254,7 @@ export function Composer(props: {
       if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) { e.preventDefault(); choose(pick); return }
       if (e.key === 'Escape') { e.preventDefault(); setSuggest(null); return }
     }
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !isTouch()) {
       e.preventDefault()
       void send()
     }
@@ -333,11 +337,13 @@ export function Composer(props: {
         <Popover open={addOpen} onClose={() => setAddOpen(false)} placement="up-start"
           trigger={<IconButton label="Add a photo or files" active={addOpen} className={addOpen ? 'turned' : ''} onClick={() => setAddOpen(!addOpen)}><Plus /></IconButton>}>
           <Menu>
-            <MenuItem icon={<Camera />} onClick={() => { setAddOpen(false); setCamera(true) }}>Camera</MenuItem>
+            <MenuItem icon={<Camera />} onClick={() => { setAddOpen(false); if (isTouch()) photoInput.current?.click(); else setCamera(true) }}>Camera</MenuItem>
             <MenuItem icon={<Paperclip />} onClick={() => { setAddOpen(false); fileInput.current?.click() }}>Attach files</MenuItem>
           </Menu>
         </Popover>
         <input ref={fileInput} type="file" multiple hidden onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = '' }} />
+        {/* A phone's own camera app takes the photo. */}
+        <input ref={photoInput} type="file" accept="image/*" capture="environment" hidden onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = '' }} />
         {camera && <CameraDialog onClose={() => { setCamera(false); caretBox()?.focus() }} onPhoto={(file) => { setCamera(false); addFiles([file]) }} />}
         {props.left}
         {props.steps ? <span className="steps-pill"><span className="shimmer">{props.steps === 1 ? '1 step' : `${props.steps} steps`}</span></span> : null}
@@ -371,13 +377,13 @@ export function Composer(props: {
               onCompact={props.onCompact ? () => { setContextOpen(false); props.onCompact!() } : undefined} />
           </Popover>
         )}
-        {edit && !edit.passed && <span className="keys small muted nowrap"><kbd>Esc</kbd> cancel · <kbd>Enter</kbd> save</span>}
+        {edit && !edit.passed && !isTouch() && <span className="keys small muted nowrap"><kbd>Esc</kbd> cancel · <kbd>Enter</kbd> save</span>}
         {edit ? (
-          <button className={`send wide${canSend ? ' on' : ''}`} disabled={!canSend} onClick={() => void send()}
+          <button className={`send wide${canSend ? ' on' : ''}`} disabled={!canSend} onMouseDown={(e) => e.preventDefault()} onClick={() => void send()}
             title={refused ? 'Remove the file that could not be uploaded' : uploading ? 'Waiting for the upload' : !changed && !edit.passed ? 'Nothing changed yet' : undefined}>
             {edit.passed ? <><ArrowUp weight="bold" /> Send</> : <><Check weight="bold" /> Save</>}
           </button>
-        ) : <button className={`send${canSend ? ' on' : ''}`} disabled={!canSend} onClick={() => void send()} title={stop ? 'Stop' : refused ? 'Remove the file that could not be uploaded' : uploading ? 'Waiting for the upload' : props.sendLabel ?? 'Send (Enter)'}>
+        ) : <button className={`send${canSend ? ' on' : ''}`} disabled={!canSend} onMouseDown={(e) => e.preventDefault()} onClick={() => void send()} title={stop ? 'Stop' : refused ? 'Remove the file that could not be uploaded' : uploading ? 'Waiting for the upload' : props.sendLabel ?? 'Send (Enter)'}>
           {stop ? <Stop weight="fill" /> : <ArrowUp weight="bold" />}
         </button>}
       </div>

@@ -5,15 +5,16 @@
  * which only starts when sent from here or the phone.
  */
 import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
-import { BookmarkSimple, Plus, SlidersHorizontal, X } from '@phosphor-icons/react'
+import { ArrowLeft, BookmarkSimple, Plus, SlidersHorizontal, X } from '@phosphor-icons/react'
 import type { ConfigOption, EngineInfo, Proposal } from '../lib/models'
 import { settingsSummary } from '../lib/models'
 import { store, useStore } from '../lib/store'
 import { AgentOptions, CrewPicker } from './AgentOptions'
 import { Composer } from './Composer'
 import { CrewFace, faceOfEngine, lookFor } from './CrewFace'
-import { navigate } from './nav'
-import { Button, Segments, ToggleRow } from './kit'
+import { goBack, navigate } from './nav'
+import { isPhone, isTouch, usePhone } from '../lib/device'
+import { Button, IconButton, Segments, ToggleRow } from './kit'
 
 interface Ask { engine: string | null; proposal: Proposal | null; seq: number }
 let ask: Ask = { engine: null, proposal: null, seq: 0 }
@@ -24,13 +25,13 @@ const emit = () => listeners.forEach((f) => f())
 export function askWith(engine: string | null) {
   ask = { engine, proposal: null, seq: ask.seq + 1 }
   emit()
-  navigate('/')
+  navigate(isPhone() ? '/new' : '/')
 }
 
 export function reviewProposal(p: Proposal) {
   ask = { engine: p.engine ?? null, proposal: p, seq: ask.seq + 1 }
   emit()
-  navigate('/')
+  navigate(isPhone() ? '/new' : '/')
 }
 
 interface Defaults { config: Record<string, string>; mode: string | null; auto_approve: boolean }
@@ -56,6 +57,7 @@ export function NewTask() {
   const [inject, setInject] = useState<{ text: string; n: number; replace: boolean } | null>(null)
   const saved: string[] = Array.isArray(prefs.saved_prompts) ? prefs.saved_prompts.filter((p: unknown) => typeof p === 'string') : []
   const proposal = a.proposal
+  const phone = usePhone()
 
   useEffect(() => { setEngineId(a.engine ?? fallback); setReturns(!!a.proposal?.returns); setError(null) }, [a.seq]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (!engineId && fallback) setEngineId(fallback) }, [fallback, engineId])
@@ -82,7 +84,7 @@ export function NewTask() {
         })
         ask = { engine: null, proposal: null, seq: ask.seq + 1 }
         emit()
-        if (r.result_id) navigate(`/chat/${r.result_id}`)
+        if (r.result_id) navigate(`/chat/${r.result_id}`, phone)
         return true
       }
       const s = await store.newTask({
@@ -91,7 +93,7 @@ export function NewTask() {
       })
       void store.setPref(`engine.${engineId}`, { config: picks.config, mode: picks.mode, auto_approve: picks.auto_approve, cursor: prefs[`engine.${engineId}`]?.cursor ?? null })
       void store.setPref('last_engine', engineId)
-      navigate(`/chat/${s.id}`)
+      navigate(`/chat/${s.id}`, phone) // on a phone Back goes to the list, not to an empty new task
       return true
     } catch (e) {
       setError((e as Error).message)
@@ -103,6 +105,7 @@ export function NewTask() {
 
   return (
     <div className="new-task">
+      {phone && <IconButton label="Back" className="page-back" onClick={() => goBack('/')}><ArrowLeft /></IconButton>}
       <div className="new-task-inner">
         <div className="new-hero">
           {engine && <CrewFace look={lookFor(engine.id, engines)} state={faces[engine.id] ?? 'idle'} size={72} />}
@@ -148,7 +151,7 @@ export function NewTask() {
           draftId={proposal ? `proposal-${proposal.id}` : 'new'}
           initialText={proposal?.text}
           placeholder={proposal ? 'The proposed message (edit it, then Send)' : 'Ask Krewd… (@ attaches a chat)'}
-          autoFocus
+          autoFocus={!isTouch()}
           commands={engine?.commands}
           sendLabel={proposal ? 'Send it' : 'Start the task'}
           onSend={(text, uploads, chats) => send(text, uploads, chats)}
@@ -169,7 +172,7 @@ export function NewTask() {
             </div>
           </div>
         )}
-        <p className="fine center">Runs on your server, with its terminal and browser. Enter sends, Shift+Enter adds a line.</p>
+        <p className="fine center">Runs on your server, with its terminal and browser.{phone ? '' : ' Enter sends, Shift+Enter adds a line.'}</p>
       </div>
     </div>
   )

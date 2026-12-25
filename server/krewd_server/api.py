@@ -2361,7 +2361,7 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
     web_root = hub.settings.web_dir.resolve()
 
     @app.get("/{path:path}", include_in_schema=False)
-    async def web_app(path: str) -> FileResponse:
+    async def web_app(path: str, request: Request) -> FileResponse:
         if path == "api" or path.startswith(("api/", ".well-known/")):
             raise HTTPException(404, "Not Found")
         index = web_root / "index.html"
@@ -2371,7 +2371,15 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
             target = (web_root / path).resolve()
             if target.is_file() and target.is_relative_to(web_root) and target != index:
                 cache = "public, max-age=31536000, immutable" if path.startswith("assets/") else "no-cache"
-                return FileResponse(target, headers={**WEB_HEADERS, "Cache-Control": cache})
+                headers = {**WEB_HEADERS, "Cache-Control": cache}
+                # The build leaves a .gz beside each large text file (web/vite.config.ts): a phone's first load is a third.
+                packed = target.with_name(target.name + ".gz")
+                if packed.is_file():
+                    headers["Vary"] = "Accept-Encoding"
+                    if "gzip" in request.headers.get("accept-encoding", ""):
+                        return FileResponse(packed, media_type=mimetypes.guess_type(target.name)[0] or "application/octet-stream",
+                                            headers={**headers, "Content-Encoding": "gzip"})
+                return FileResponse(target, headers=headers)
             if "." in path.rsplit("/", 1)[-1]:
                 raise HTTPException(404, "Not Found")  # a missing file, not one of the app's own pages
         return FileResponse(index, media_type="text/html", headers={**WEB_HEADERS, "Cache-Control": "no-cache"})

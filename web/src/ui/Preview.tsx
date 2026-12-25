@@ -1,12 +1,13 @@
 /**
  * Files the agents hand back, opened here (the app's FilePreview.kt): Markdown drawn like a reply, text as text,
- * pictures in the viewer, PDF in the browser's own viewer (a new tab), HTML in a sandboxed frame with no scripts and
+ * pictures in the viewer, PDF in the browser's own viewer (a new tab; on a phone it goes to the phone's apps), HTML in a sandboxed frame with no scripts and
  * no network (an opaque origin: nothing in it can reach this page or its keys). Anything else downloads.
  */
 import { useEffect, useState, useSyncExternalStore } from 'react'
 import { DownloadSimple } from '@phosphor-icons/react'
 import type { FileRef } from '../lib/models'
 import { store } from '../lib/store'
+import { ANDROID, IOS, installed } from '../lib/device'
 import { Markdown } from './Markdown'
 import { openLightbox } from './Lightbox'
 import { Button, Dialog } from './kit'
@@ -36,6 +37,8 @@ export const openPreview = Object.assign(
       const src = await store.blobUrl(path)
       return openLightbox([{ src, name: file.name }], 0)
     }
+    // A phone has no PDF viewer for a new tab here: it is saved or shared, and opens in the phone's own app.
+    if (kind === 'pdf' && (ANDROID || (IOS && installed()))) return store.download(path, file.name)
     if (kind === 'pdf') {
       const tab = window.open('about:blank', '_blank')
       const src = await store.blobUrl(path)

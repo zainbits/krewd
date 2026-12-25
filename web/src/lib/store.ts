@@ -15,6 +15,8 @@ import { clearAll as clearCache, forgetChat, readChat, readState, saveChat, save
 import { connLog, sendConnLog } from './connlog'
 import { clearDraft, saveDraft } from './draft'
 import { incoming } from './refs'
+import { IOS, isTouch, presenceName } from './device'
+import { TapCancelled, withTap } from './tap'
 
 /** Not connected for this long: "Offline" with the reason (before it, "Reconnecting"). */
 const OFFLINE_AFTER_MS = 15_000
@@ -646,8 +648,8 @@ export class Store {
         this.saveChatSoon(chat.id)
         this.set({ chat: { ...chat, items: this.timeline.snapshot() } })
         this.dropDelivered()
-        this.markSeen()
       }
+      this.markSeen() // also when only the chat's row changed (the end of a turn makes it unread)
     }
   }
 
@@ -725,7 +727,7 @@ export class Store {
   /** The open chat is on screen: tell the server it was seen up to the newest event (the unread dot goes, everywhere). */
   markSeen() {
     const chat = this.state.chat
-    if (!chat || !this.timeline || document.visibilityState !== 'visible' || !document.hasFocus()) return
+    if (!chat || !this.timeline || document.visibilityState !== 'visible' || !(isTouch() || document.hasFocus())) return // a phone shows one page: seen is on screen
     const s = this.state.sessions.find((x) => x.id === chat.id)
     const seq = this.timeline.lastSeq
     if (!s?.unread || seq <= 0 || (this.readSent.get(chat.id) ?? -1) >= seq) return
@@ -1073,7 +1075,7 @@ export class Store {
       this.set((st) => ({ secrets: st.secrets.filter((x) => x.id !== ask.id) }))
       return result.status === 'filled' ? null : result.error || `Not filled: ${result.status}`
     } catch (e: any) {
-      if (e?.name === 'NotAllowedError') return 'Touch ID was cancelled'
+      if (e?.name === 'NotAllowedError') return `${presenceName} was cancelled`
       return e?.message ?? 'Could not send it'
     }
   }
@@ -1159,9 +1161,12 @@ export class Store {
   /**
    * Hands a file to the browser's own download manager (its progress, its downloads list, no copy in this page):
    * Krewd gives a one-time ticket for it, posted in a form, since a plain download cannot send this browser's token.
+   * On an iPhone the share sheet takes it (Save to Files, Save Image, WhatsApp): opened from the home screen, Krewd
+   * would be replaced by the file, with no way back.
    */
   async download(path: string, name: string) {
     await this.act(`Downloading ${name}`, async () => {
+      if (IOS && await this.shareFile(path, name)) return
       const { ticket } = await this.api.call<{ ticket: string }>('POST', '/api/downloads', { body: { path, name } })
       const form = document.createElement('form')
       form.method = 'POST'
@@ -1176,6 +1181,22 @@ export class Store {
       form.submit()
       form.remove()
     })
+  }
+
+  /** False: this browser cannot share files, or it is too big to hold in memory. */
+  private async shareFile(path: string, name: string): Promise<boolean> {
+    if (!navigator.canShare) return false
+    const res = await this.api.fetch('GET', path, { timeoutMs: 10 * 60_000 })
+    if (Number(res.headers.get('content-length') ?? 0) > 300_000_000) { await res.body?.cancel(); return false }
+    const blob = await res.blob()
+    const file = new File([blob], name, { type: blob.type || 'application/octet-stream' })
+    if (!navigator.canShare({ files: [file] })) return false
+    try {
+      await withTap(name, 'The file is here. Choose where it goes: Files, Photos or another app.', 'Save or share', () => navigator.share({ files: [file] }))
+    } catch (e) {
+      if (!(e instanceof TapCancelled) && (e as DOMException).name !== 'AbortError') throw e // closed without a pick
+    }
+    return true
   }
 }
 

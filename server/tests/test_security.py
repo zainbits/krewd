@@ -766,6 +766,14 @@ async def test_the_web_app_is_served_with_strict_headers_and_the_api_stays_the_a
         asset = await c.get("/assets/app-1234.js")
         assert asset.status_code == 200 and "immutable" in asset.headers["cache-control"]
         assert (await c.get("/assets/missing.js")).status_code == 404
+        # A packed copy from the build goes to a browser that takes gzip, as the same file.
+        import gzip
+        (hub.settings.web_dir / "assets" / "app-1234.js.gz").write_bytes(gzip.compress(b"console.log('krewd')"))
+        packed = await c.get("/assets/app-1234.js", headers={"Accept-Encoding": "gzip"})
+        assert packed.headers["content-encoding"] == "gzip" and packed.text == asset.text
+        assert packed.headers["content-type"] == asset.headers["content-type"] and "immutable" in packed.headers["cache-control"]
+        plain = await c.get("/assets/app-1234.js", headers={"Accept-Encoding": "identity"})
+        assert "content-encoding" not in plain.headers and plain.text == asset.text
         # Paths that climb out of the app's folder never reach a file there: the app's page or 404.
         for path in ("/../../etc/passwd", "/assets/%2e%2e/%2e%2e/%2e%2e/etc/passwd", "/%2e%2e/%2e%2e/etc/hosts"):
             r = await c.get(path)

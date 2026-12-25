@@ -8,6 +8,7 @@ import type { ChatItem } from '../lib/timeline'
 import type { ChatRef, EngineInfo, FileRef } from '../lib/models'
 import { store, useStore, type OutboxMsg } from '../lib/store'
 import { bytes } from '../lib/format'
+import { isTouch } from '../lib/device'
 import { ChangesCard, EditCard } from './Diff'
 import { WorkCard } from './Work'
 import { ApprovalCard, AskCard, ProposalCard, SharedPlace } from './Cards'
@@ -109,7 +110,7 @@ function Delivery({ state, how, delivery, busy }: { state?: string; how?: string
   switch (state) {
     case 'sending': label = 'Sending…'; break
     case 'stored': ticks = 'one'; break
-    case 'failed': label = 'Not sent · click to resend'; break
+    case 'failed': label = isTouch() ? 'Not sent · tap to resend' : 'Not sent · click to resend'; break
     case 'cancelled': label = 'Not run (stopped)'; break
     case 'delivered': ticks = 'two'; label = how === 'steered' ? 'Steered' : ''; break
     case 'queued': case 'steering': ticks = 'one'; label = delivery === 'queue' || busy ? 'Queued' : ''; break

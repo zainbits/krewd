@@ -1,17 +1,20 @@
 /**
  * The agents' browser (the app's BrowserScreen.kt): every open tab with a still of it and which chat is using it, and
  * a tab live (`/browser/<tab id>`): the server's screencast drawn on a canvas, with this computer's mouse, wheel and
- * keyboard going straight into the page (typed text is never kept anywhere), back, forward, reload, an address
+ * keyboard (or fingers: a tap clicks, a drag scrolls, a hold right-clicks, and the keyboard button opens the phone's own)
+ * going straight into the page (typed text is never kept anywhere), back, forward, reload, an address
  * field, new and closed tabs. While an agent's turn uses the tab it is view only, with Stop for that turn.
  * The picture and the input share one socket per tab (`useTabStream`, docs/api.md "A tab's socket"): frames no
  * larger than the canvas shows, each confirmed so a slow link gets a smaller picture instead of a late one, and
  * input with no request per event.
  */
 import { useCallback, useEffect, useRef, useState, type MutableRefObject, type RefObject } from 'react'
-import { ArrowLeft, ArrowRight, ArrowClockwise, Broom, Plus, X, SquaresFour, DeviceMobile, Sparkle } from '@phosphor-icons/react'
+import { ArrowLeft, ArrowRight, ArrowClockwise, Broom, Desktop, Keyboard, Plus, X, SquaresFour, DeviceMobile, Sparkle } from '@phosphor-icons/react'
 import { ApiError } from '../lib/api'
 import { canvasSize, parseTabFrame, type TabFrame } from '../lib/tabFrame'
 import { store, useStore } from '../lib/store'
+import { isTouch, usePhone } from '../lib/device'
+import { typed } from '../lib/typing'
 import { navigate } from './nav'
 import { Button, IconButton, Pill } from './kit'
 
@@ -66,6 +69,7 @@ export function BrowserPage({ tab }: { tab: string | null }) {
 }
 
 function TabGrid({ tabs, reason, reload }: { tabs: Tab[] | null; reason: string | null; reload: () => void }) {
+  const phone = usePhone()
   const sessions = useStore((s) => s.sessions)
   const [closing, setClosing] = useState<string[]>([])
   const close = async (t: Tab) => {
@@ -88,14 +92,14 @@ function TabGrid({ tabs, reason, reload }: { tabs: Tab[] | null; reason: string 
   return (
     <div className="page">
       <div className="page-inner wide">
-        <div className="routine-head">
+        <div className="routine-head browser-head">
           <h1 className="grow">Browser</h1>
           <Button icon={<Broom />} disabled={unused.length === 0 || closing.length > 0} title="Close every tab no agent is using right now" onClick={closeUnused}>
             Close unused{unused.length > 0 ? ` (${unused.length})` : ''}
           </Button>
-          <Button icon={<Plus />} onClick={newTab}>New tab</Button>
+          {phone ? <IconButton label="New tab" onClick={newTab}><Plus /></IconButton> : <Button icon={<Plus />} onClick={newTab}>New tab</Button>}
         </div>
-        <p className="muted">The agents' Brave on the server. Open a tab to watch it live and use it with your mouse and keyboard (logins, codes, a CAPTCHA).</p>
+        <p className="muted">The agents' Brave on the server. Open a tab to watch it live and use it yourself (logins, codes, a CAPTCHA).</p>
         {reason && <div className="notice error">{reason}</div>}
         <div className="tab-grid">
           {(tabs ?? []).filter((t) => !closing.includes(t.id)).map((t) => {
@@ -358,6 +362,46 @@ export function useTabStream(
   return status
 }
 
+/**
+ * The phone's own keyboard, typing straight into the page: a hidden box takes what it types, and each change goes on
+ * as text, Backspace or Enter (lib/typing). The box keeps a few invisible characters, so Backspace always has one to
+ * take, and nothing typed stays in it for long.
+ */
+const BLANK = '\u200b'.repeat(12)
+function PhoneKeyboard({ send, disabled }: { send: (e: Record<string, unknown>) => void; disabled: boolean }) {
+  const box = useRef<HTMLTextAreaElement>(null)
+  const last = useRef(BLANK)
+  const composing = useRef(false)
+  const [on, setOn] = useState(false)
+  const fresh = () => {
+    const el = box.current
+    if (!el) return
+    el.value = last.current = BLANK
+    el.setSelectionRange(BLANK.length, BLANK.length)
+  }
+  const tidy = () => { if (!composing.current && (last.current.length < 6 || last.current.length > 60 || last.current.includes('\n'))) fresh() }
+  const changed = () => {
+    const now = box.current!.value
+    const { removed, added } = typed(last.current, now)
+    last.current = now
+    for (let i = 0; i < removed; i++) send({ type: 'key', key: 'Backspace', modifiers: [] })
+    for (const part of added.replaceAll('\u200b', '').split(/(\n)/)) {
+      if (part === '\n') send({ type: 'key', key: 'Enter', modifiers: [] })
+      else if (part) send({ type: 'text', text: part })
+    }
+    tidy()
+  }
+  return (
+    <>
+      <IconButton label={on ? 'Hide the keyboard' : 'Type into the page'} active={on} disabled={disabled}
+        onMouseDown={(e) => e.preventDefault()} onClick={() => (on ? box.current?.blur() : box.current?.focus())}><Keyboard /></IconButton>
+      <textarea ref={box} className="phone-keys" aria-label="Typing goes into the page" defaultValue={BLANK} autoCapitalize="off" autoCorrect="off" autoComplete="off" spellCheck={false}
+        onFocus={() => { fresh(); setOn(true) }} onBlur={() => { fresh(); setOn(false) }} onInput={changed}
+        onCompositionStart={() => { composing.current = true }} onCompositionEnd={() => { composing.current = false; tidy() }} />
+    </>
+  )
+}
+
 function LiveTab({ id, tabs, reason, reload }: { id: string; tabs: Tab[]; reason: string | null; reload: () => void }) {
   const tab = tabs.find((t) => t.id === id)
   const sessions = useStore((s) => s.sessions)
@@ -368,6 +412,8 @@ function LiveTab({ id, tabs, reason, reload }: { id: string; tabs: Tab[]; reason
   const [editing, setEditing] = useState(false)
   const [blocked, setBlocked] = useState<string | null>(null)
   const viewOnly = !!tab?.agent_active
+  const phone = usePhone()
+  const finger = useRef<{ id: number; x: number; y: number; moved: boolean; hold?: ReturnType<typeof setTimeout> } | null>(null)
   const chat = sessions.find((s) => s.id === tab?.session_id)
 
   useEffect(() => { if (!editing) setAddress(tab?.url ?? '') }, [tab?.url, editing])
@@ -450,7 +496,7 @@ function LiveTab({ id, tabs, reason, reload }: { id: string; tabs: Tab[]; reason
     return () => { c.removeEventListener('wheel', wheel); c.removeEventListener('keydown', key); c.removeEventListener('paste', paste) }
   }, [send])
 
-  const go = (e: Record<string, unknown>) => { send({ type: 'navigate', ...e }); canvas.current?.focus() }
+  const go = (e: Record<string, unknown>) => { send({ type: 'navigate', ...e }); if (isTouch()) (document.activeElement as HTMLElement | null)?.blur(); else canvas.current?.focus() }
   const openAddress = () => {
     const v = address.trim()
     if (!v) return
@@ -462,6 +508,40 @@ function LiveTab({ id, tabs, reason, reload }: { id: string; tabs: Tab[]; reason
     setEditing(false)
     go({ url })
   }
+  // A finger: nothing is pressed in the page until it lets go without having moved (a tap), so a drag only scrolls.
+  const touchDown = (e: React.PointerEvent) => {
+    if (!e.isPrimary) { clearTimeout(finger.current?.hold); finger.current = null; return }
+    canvas.current?.setPointerCapture(e.pointerId)
+    const spot = at(e)
+    const f: NonNullable<typeof finger.current> = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false }
+    f.hold = setTimeout(() => {
+      if (finger.current !== f || f.moved) return
+      finger.current = null
+      navigator.vibrate?.(10)
+      for (const action of ['move', 'down', 'up']) send({ type: 'mouse', action, ...spot, button: 'right', clicks: 1 })
+    }, 550)
+    finger.current = f
+  }
+  const touchMove = (e: React.PointerEvent) => {
+    const f = finger.current
+    if (!f || f.id !== e.pointerId) return
+    if (!f.moved && Math.hypot(e.clientX - f.x, e.clientY - f.y) < 8) return
+    f.moved = true
+    clearTimeout(f.hold)
+    const r = canvas.current!.getBoundingClientRect()
+    send({ type: 'scroll', ...at(e), dx: (f.x - e.clientX) / r.width, dy: (f.y - e.clientY) / r.height })
+    f.x = e.clientX
+    f.y = e.clientY
+  }
+  const touchUp = (e: React.PointerEvent) => {
+    const f = finger.current
+    if (!f || f.id !== e.pointerId) return
+    clearTimeout(f.hold)
+    finger.current = null
+    if (!f.moved) for (const action of ['move', 'down', 'up']) send({ type: 'mouse', action, ...at(e), button: 'left', clicks: 1 })
+  }
+  const layout = (mode: 'vertical' | 'horizontal') =>
+    store.request('Switching the layout', 'POST', `/api/browser/tabs/${encodeURIComponent(id)}/view`, { mode }).then(reload)
   const close = async () => {
     const ok = await store.request('Closing the tab', 'DELETE', `/api/browser/tabs/${encodeURIComponent(id)}`)
     if (ok) { const next = tabs.find((t) => t.id !== id); navigate(next ? `/browser/${next.id}` : '/browser', true) }
@@ -481,20 +561,25 @@ function LiveTab({ id, tabs, reason, reload }: { id: string; tabs: Tab[]; reason
       </div>
       <div className="live-bar">
         <IconButton label="Back" disabled={viewOnly} onClick={() => go({ action: 'back' })}><ArrowLeft /></IconButton>
-        <IconButton label="Forward" disabled={viewOnly} onClick={() => go({ action: 'forward' })}><ArrowRight /></IconButton>
+        {!phone && <IconButton label="Forward" disabled={viewOnly} onClick={() => go({ action: 'forward' })}><ArrowRight /></IconButton>}
         <IconButton label="Reload" disabled={viewOnly} onClick={() => go({ action: 'reload' })}><ArrowClockwise /></IconButton>
         <form className="live-address grow" onSubmit={(e) => { e.preventDefault(); openAddress() }}>
           <input value={address} disabled={viewOnly} spellCheck={false} aria-label="Address"
+            type="text" inputMode="url" enterKeyHint="go" autoCapitalize="off" autoCorrect="off" autoComplete="off"
             onFocus={(e) => { setEditing(true); e.target.select() }} onBlur={() => setEditing(false)}
             onKeyDown={(e) => { if (e.key === 'Escape') { setEditing(false); setAddress(tab?.url ?? ''); canvas.current?.focus() } }}
             onChange={(e) => setAddress(e.target.value)} />
         </form>
-        {tab?.view === 'vertical' && (
-          <Pill title="The tab is laid out for the phone" onClick={() => store.request('Switching the layout', 'POST', `/api/browser/tabs/${encodeURIComponent(id)}/view`, { mode: 'horizontal' }).then(reload)}>
+        {(phone || isTouch()) && <PhoneKeyboard send={send} disabled={viewOnly || gone} />}
+        {phone && tab && (tab.view === 'vertical'
+          ? <IconButton label="Use the desktop layout" disabled={viewOnly} onClick={() => layout('horizontal')}><Desktop /></IconButton>
+          : <IconButton label="Lay the page out for a phone" disabled={viewOnly} onClick={() => layout('vertical')}><DeviceMobile /></IconButton>)}
+        {!phone && tab?.view === 'vertical' && (
+          <Pill title="The tab is laid out for the phone" onClick={() => layout('horizontal')}>
             <DeviceMobile /> Phone layout · use desktop
           </Pill>
         )}
-        <Pill title="Picture quality (high: sharper, up to 60 fps; more data)" onClick={() => store.setPref('browser_high_quality', !high)}>{high ? 'High quality' : 'Standard'}</Pill>
+        {!phone && <Pill title="Picture quality (high: sharper, up to 60 fps; more data)" onClick={() => store.setPref('browser_high_quality', !high)}>{high ? 'High quality' : 'Standard'}</Pill>}
         <IconButton label="Close the tab" disabled={viewOnly} onClick={close}><X /></IconButton>
       </div>
       {(viewOnly || blocked) && (
@@ -513,15 +598,18 @@ function LiveTab({ id, tabs, reason, reload }: { id: string; tabs: Tab[]; reason
               ref={canvas} className={`live-canvas${viewOnly ? ' view-only' : ''}`} tabIndex={0} width={1280} height={720}
               aria-label={`Live view of ${tab?.title ?? 'the tab'}; click to use it, then type`}
               onContextMenu={(e) => e.preventDefault()}
+              onMouseDown={(e) => { if (isTouch()) e.preventDefault() }} // a tap leaves the phone's keyboard as it is
               onPointerDown={(e) => {
+                if (e.pointerType === 'touch') return touchDown(e)
                 canvas.current?.focus()
                 if (e.pointerType === 'mouse' || e.isPrimary) {
                   canvas.current?.setPointerCapture(e.pointerId)
                   send({ type: 'mouse', action: 'down', ...at(e), button: button(e.button), clicks: e.detail >= 2 ? 2 : 1 })
                 }
               }}
-              onPointerUp={(e) => send({ type: 'mouse', action: 'up', ...at(e), button: button(e.button), clicks: e.detail >= 2 ? 2 : 1 })}
-              onPointerMove={(e) => send({ type: 'mouse', action: 'move', ...at(e), ...(e.buttons ? { held: true } : {}) })}
+              onPointerUp={(e) => e.pointerType === 'touch' ? touchUp(e) : send({ type: 'mouse', action: 'up', ...at(e), button: button(e.button), clicks: e.detail >= 2 ? 2 : 1 })}
+              onPointerCancel={() => { clearTimeout(finger.current?.hold); finger.current = null }}
+              onPointerMove={(e) => e.pointerType === 'touch' ? touchMove(e) : send({ type: 'mouse', action: 'move', ...at(e), ...(e.buttons ? { held: true } : {}) })}
             />
             {status && <div className="live-status">{status}</div>}
           </>

@@ -4,6 +4,7 @@ import { Alarm, ArrowSquareOut, ChatCircleDots, Check, Clock, DeviceMobile, Key,
 import type { Approval, Ask, EngineInfo, NeedItem, Proposal, SecretAsk, Session, SharedLocation } from '../lib/models'
 import { approvalAllows } from '../lib/models'
 import { DiffBlock } from './Diff'
+import { presenceName } from '../lib/device'
 import { store } from '../lib/store'
 import { dueText, shortAge, shortTime } from '../lib/format'
 import { CrewFace, lookFor } from './CrewFace'
@@ -145,7 +146,7 @@ const FIELD_TYPES: Record<string, { type: string; autoComplete: string; inputMod
 
 /**
  * A sign-in request, filled from this browser (the app's SecretSheet.kt): the fields the agent asked for, then Send
- * asks for Touch ID and Krewd types the values into the page and submits it. The agent only hears whether it worked;
+ * asks for Touch ID (Face ID, a fingerprint) and Krewd types the values into the page and submits it. The agent only hears whether it worked;
  * the values live in this dialog until it closes and are never saved.
  */
 function SecretDialog({ ask, onClose }: { ask: SecretAsk; onClose: () => void }) {
@@ -178,8 +179,8 @@ function SecretDialog({ ask, onClose }: { ask: SecretAsk; onClose: () => void })
         <p className="muted small">{ask.sudo
           ? "Approving runs exactly this command as root, once. Type this computer's password: it goes only to sudo, never to the agent, the chat or a file. Every admin command asks again."
           : ask.command
-          ? 'Only this browser sees what you type. After Touch ID, Krewd hands it to this one command, once; it is never shown to the agent, put in the chat or kept.'
-          : 'Only this browser sees what you type. Krewd types it into the page and submits it after Touch ID; the agent never sees it.'}</p>
+          ? `Only this browser sees what you type. After ${presenceName}, Krewd hands it to this one command, once; it is never shown to the agent, put in the chat or kept.`
+          : `Only this browser sees what you type. Krewd types it into the page and submits it after ${presenceName}; the agent never sees it.`}</p>
         {fields.map((f, i) => {
           const t = FIELD_TYPES[f.kind] ?? FIELD_TYPES.text
           return (
@@ -201,7 +202,7 @@ function SecretDialog({ ask, onClose }: { ask: SecretAsk; onClose: () => void })
         <div className="actions">
           <span className="grow" />
           <Button disabled={sending} onClick={() => { store.cancelSecret(ask); onClose() }}>Decline</Button>
-          <Button submit variant="primary" icon={<Key />} disabled={!ready}>{sending ? 'Sending…' : ask.sudo ? 'Approve with Touch ID' : 'Send with Touch ID'}</Button>
+          <Button submit variant="primary" icon={<Key />} disabled={!ready}>{sending ? 'Sending…' : ask.sudo ? `Approve with ${presenceName}` : `Send with ${presenceName}`}</Button>
         </div>
       </form>
     </Dialog>
@@ -264,7 +265,7 @@ function readBrowserLocation(): Promise<SharedLocation> {
     if (!('geolocation' in navigator)) return reject(new Error('This browser cannot share a location'))
     navigator.geolocation.getCurrentPosition(
       (p) => resolve({ latitude: p.coords.latitude, longitude: p.coords.longitude, accuracy: p.coords.accuracy, time: p.timestamp / 1000, source: 'browser' }),
-      (e) => reject(new Error(e.code === e.PERMISSION_DENIED ? 'Location is blocked for this site: allow it in the address bar, then try again'
+      (e) => reject(new Error(e.code === e.PERMISSION_DENIED ? 'Location is blocked for this site: allow it for this site in the browser settings, then try again'
         : e.code === e.TIMEOUT ? 'Could not get a position in 30 s. Try again.' : 'Could not read the location')),
       { enableHighAccuracy: true, timeout: 30_000, maximumAge: 0 },
     )

@@ -33,7 +33,8 @@ export function Popover({ open, onClose, trigger, placement = 'down-start', chil
     let left = end ? a.right - f.width : a.left
     left = Math.max(EDGE, Math.min(left, vw - f.width - EDGE))
     const s: CSSProperties = { left }
-    if (up) s.bottom = Math.max(EDGE, vh - a.top + GAP)
+    // Placed from the top either way: with a phone's keyboard open, the page's bottom is not where it seems.
+    if (up) s.top = Math.max(EDGE, a.top - GAP - f.height)
     else s.top = Math.min(a.bottom + GAP, Math.max(EDGE, vh - f.height - EDGE))
     setStyle(s)
   }, [placement])

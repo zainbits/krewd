@@ -12,6 +12,7 @@ import { useContext, useEffect, useMemo, useRef, useState, type RefObject } from
 import { NotePencil, X } from '@phosphor-icons/react'
 import type { Note } from '../lib/timeline'
 import { store } from '../lib/store'
+import { isTouch } from '../lib/device'
 import { IconButton } from './kit'
 import { ComposerFiles } from './Composer'
 import { RefInput, type RefInputHandle } from './RefInput'
@@ -135,11 +136,12 @@ export function NoteLayer({ noteKey: chatId, column, notes }: { noteKey: string;
         // Words inside one part point at it; words across parts point at the reply's first of them.
         ref: a?.ref ?? b?.ref ?? null,
         quote,
-        top: rect.bottom - outer.top + 6,
+        top: rect.bottom - outer.top + (isTouch() ? 30 : 6), // clear of the selection's handles
         left: Math.min(Math.max(0, rect.right - outer.left - 40), outer.width - 90),
       })
     }
-    document.addEventListener('mousemove', move, { passive: true })
+    // A finger has no hover: its made-up mousemove would only show a button nobody can reach. Words are selected instead.
+    if (!isTouch()) document.addEventListener('mousemove', move, { passive: true })
     document.addEventListener('selectionchange', select)
     return () => {
       document.removeEventListener('mousemove', move)
@@ -185,7 +187,8 @@ export function NoteLayer({ noteKey: chatId, column, notes }: { noteKey: string;
       {picked && (
         <button className="note-btn words" style={{ top: picked.top, left: picked.left }}
           onMouseDown={(e) => e.preventDefault()}
-          onClick={() => { add(picked.quote, picked.ref); window.getSelection()?.removeAllRanges(); setPicked(null) }}>
+          // At the press, not the click: on an iPhone the tap clears the selection (and this button) before its click.
+          onPointerDown={(e) => { e.preventDefault(); add(picked.quote, picked.ref); window.getSelection()?.removeAllRanges(); setPicked(null) }}>
           <NotePencil weight="bold" /> Note
         </button>
       )}

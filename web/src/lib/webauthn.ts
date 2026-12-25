@@ -1,5 +1,7 @@
-/** WebAuthn for Krewd: this browser's presence credential (Touch ID) and the owner's passkey signing for it. */
+/** WebAuthn for Krewd: this browser's presence credential (Touch ID, Face ID, an Android phone's fingerprint) and the owner's passkey signing for it. */
 import { b64, b64url, unb64url } from './b64'
+import { IOS, presenceName } from './device'
+import { withTap } from './tap'
 
 export class WebAuthnError extends Error {}
 
@@ -15,7 +17,7 @@ function explain(e: unknown, what: string): never {
 export async function makePresenceCredential(rpId: string, deviceId: string, name: string, challenge: Uint8Array<ArrayBuffer>) {
   let cred: PublicKeyCredential | null
   try {
-    cred = (await navigator.credentials.create({
+    cred = (await withTap('This device\'s key', `Next, ${presenceName} makes this device's own key.`, 'Continue', () => navigator.credentials.create({
       publicKey: {
         rp: { id: rpId, name: 'Krewd' },
         user: { id: new TextEncoder().encode(`browser:${deviceId}`), name: `Krewd · ${name}`, displayName: `Krewd presence · ${name}` },
@@ -25,9 +27,9 @@ export async function makePresenceCredential(rpId: string, deviceId: string, nam
         attestation: 'none',
         timeout: 120_000,
       },
-    })) as PublicKeyCredential | null
+    }))) as PublicKeyCredential | null
   } catch (e) {
-    explain(e, 'Making this browser\'s Touch ID key')
+    explain(e, `Making this device's key with ${presenceName}${IOS ? ' (it is kept in Passwords: iCloud Keychain must be on)' : ''}`)
   }
   if (!cred) throw new WebAuthnError('No key was made.')
   const res = cred.response as AuthenticatorAttestationResponse
@@ -47,11 +49,14 @@ export interface PasskeyAnswer {
   signature: string
 }
 
+/** What the owner does with their key, said before the prompt where a tap is needed first (Safari). */
+export const OWNER_TAP = 'Next, your Krewd key. Security key: hold it to the top of the phone. Phone passkey: pick the option for another device, then scan the QR code with that phone.'
+
 /** A passkey's signature over [challenge]; [allow] limits it to those credentials (base64url ids). */
-export async function signWithPasskey(rpId: string, challenge: Uint8Array<ArrayBuffer>, allow: string[], what: string, hints?: string[]): Promise<PasskeyAnswer> {
+export async function signWithPasskey(rpId: string, challenge: Uint8Array<ArrayBuffer>, allow: string[], what: string, hints?: string[], tapText?: string): Promise<PasskeyAnswer> {
   let cred: PublicKeyCredential | null
   try {
-    cred = (await navigator.credentials.get({
+    cred = (await withTap(what, tapText ?? `Next, ${presenceName} confirms it.`, 'Continue', () => navigator.credentials.get({
       publicKey: {
         rpId,
         challenge,
@@ -60,7 +65,7 @@ export async function signWithPasskey(rpId: string, challenge: Uint8Array<ArrayB
         timeout: 180_000,
         ...(hints ? { hints } : {}),
       } as PublicKeyCredentialRequestOptions,
-    })) as PublicKeyCredential | null
+    }))) as PublicKeyCredential | null
   } catch (e) {
     explain(e, what)
   }
@@ -80,7 +85,7 @@ export const webauthnAvailable = () => typeof PublicKeyCredential !== 'undefined
 export async function makeSecurityKey(rpId: string, challenge: Uint8Array<ArrayBuffer>, exclude: string[]) {
   let cred: PublicKeyCredential | null
   try {
-    cred = (await navigator.credentials.create({
+    cred = (await withTap('The new security key', 'Next, the new key: its PIN and a touch.', 'Continue', () => navigator.credentials.create({
       publicKey: {
         rp: { id: rpId, name: 'Krewd' },
         user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'Krewd owner', displayName: 'Krewd owner key' },
@@ -92,7 +97,7 @@ export async function makeSecurityKey(rpId: string, challenge: Uint8Array<ArrayB
         timeout: 180_000,
         hints: ['security-key'],
       } as PublicKeyCredentialCreationOptions,
-    })) as PublicKeyCredential | null
+    }))) as PublicKeyCredential | null
   } catch (e) {
     explain(e, 'Registering the security key')
   }

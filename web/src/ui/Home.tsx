@@ -3,7 +3,7 @@
  * running with what each agent is doing, what runs next, and the rest of the chats.
  */
 import { useEffect, useMemo, useState } from 'react'
-import { PushPin, PushPinSlash, Trash, Stop, CalendarBlank, NotePencil, CaretDown, CaretRight } from '@phosphor-icons/react'
+import { Archive, EnvelopeSimple, MagnifyingGlass, PushPin, PushPinSlash, Trash, Stop, CalendarBlank, NotePencil, CaretDown, CaretRight } from '@phosphor-icons/react'
 import type { Session } from '../lib/models'
 import { isBusy, needSnoozed, sideLabel, sortNeeds } from '../lib/models'
 import { store, useStore, type LiveInfo } from '../lib/store'
@@ -13,7 +13,8 @@ import { CrewFace, FACE_LABEL, faceOf, faceOfEngine, lookFor } from './CrewFace'
 import { navigate } from './nav'
 import { askWith, reviewProposal } from './NewTask'
 import { ConnectionPill } from './Rail'
-import { Button, IconButton } from './kit'
+import { ActionSheet, Button, IconButton, MenuItem, useLongPress } from './kit'
+import { usePhone } from '../lib/device'
 
 export function useNow(ms: number) {
   const [now, setNow] = useState(Date.now())
@@ -24,7 +25,8 @@ export function useNow(ms: number) {
   return now
 }
 
-export function Home({ openChat }: { openChat: string | null }) {
+export function Home({ openChat, onFind }: { openChat: string | null; onFind: () => void }) {
+  const phone = usePhone()
   const sessions = useStore((s) => s.sessions)
   const approvals = useStore((s) => s.approvals)
   const needs = useStore((s) => s.needs)
@@ -75,7 +77,8 @@ export function Home({ openChat }: { openChat: string | null }) {
         <span className="wordmark small">Krewd</span>
         <span className="grow" />
         <ConnectionPill />
-        <Button size="s" title="New task (Ctrl+Shift+O)" onClick={() => askWith(null)}><NotePencil /> New</Button>
+        {phone ? <IconButton label="Find a chat" onClick={onFind}><MagnifyingGlass /></IconButton>
+          : <Button size="s" title="New task (Ctrl+Shift+O)" onClick={() => askWith(null)}><NotePencil /> New</Button>}
       </header>
       <div className="hero">
         <h1>
@@ -141,7 +144,7 @@ export function Home({ openChat }: { openChat: string | null }) {
         </>
       )}
 
-      {sessions.length === 0 && <p className="muted empty">No tasks yet. Write one in the middle: it runs on your server with its terminal and browser.</p>}
+      {sessions.length === 0 && <p className="muted empty">No tasks yet. {phone ? 'Tap New task' : 'Write one in the middle'}: it runs on your server with its terminal and browser.</p>}
       {v.unread.length > 0 && <><SectionTitle text="Unread" count={v.unread.length} /><div className="rows">{v.unread.map((s) => <TaskRow key={s.id} s={s} open={s.id === openChat} />)}</div></>}
       {v.pinned.length > 0 && <><SectionTitle text="Pinned" /><div className="rows">{v.pinned.map((s) => <TaskRow key={s.id} s={s} open={s.id === openChat} />)}</div></>}
       {v.today.length > 0 && <><SectionTitle text="Today" /><div className="rows">{v.today.map((s) => <TaskRow key={s.id} s={s} open={s.id === openChat} />)}</div></>}
@@ -151,6 +154,7 @@ export function Home({ openChat }: { openChat: string | null }) {
         <Button variant="text" className="center" onClick={() => setShowEarlier(true)}>{v.earlier.length === 1 ? '1 earlier task' : `${v.earlier.length} earlier tasks`}</Button>
       ))}
       {archivedCount > 0 && <Button variant="text" className="center" onClick={() => navigate('/settings/chats')}>Archived ({archivedCount})</Button>}
+      {phone && <button className="new-fab" onClick={() => askWith(null)}><NotePencil weight="bold" /> New task</button>}
     </div>
   )
 }
@@ -174,8 +178,12 @@ function WorkingCard({ session, live, open }: { session: Session; live?: LiveInf
   const engine = engines.find((e) => e.id === session.engine)
   const face = faceOf(session, live)
   const side = sideLabel(session)
+  const [held, setHeld] = useState(false)
+  const hold = useLongPress(() => setHeld(true))
   return (
-    <div className={`card working-card${open ? ' open' : ''}`} onClick={() => navigate(`/chat/${session.id}`)}>
+    <>
+    {held && <ChatSheet s={session} onClose={() => setHeld(false)} working />}
+    <div className={`card working-card${open ? ' open' : ''}`} onClick={() => navigate(`/chat/${session.id}`)} {...hold}>
       <div className="grow col min0">
         <div className="card-head">
           <CrewFace look={lookFor(session.engine, engines)} state={face} size={22} />
@@ -193,6 +201,7 @@ function WorkingCard({ session, live, open }: { session: Session; live?: LiveInf
         <IconButton size="s" label="Stop" onClick={() => store.stop(session.id)}><Stop /></IconButton>
       </div>
     </div>
+    </>
   )
 }
 
@@ -226,14 +235,31 @@ function TabStill({ tabId, url }: { tabId: string; url?: string }) {
   )
 }
 
+/** What holding a finger on a chat's row (or a right click) offers; with a mouse the row's own buttons do Pin and Delete. */
+function ChatSheet({ s, onClose, onDelete, working }: { s: Session; onClose: () => void; onDelete?: () => void; working?: boolean }) {
+  return (
+    <ActionSheet title={s.title} onClose={onClose}>
+      <MenuItem icon={s.pinned ? <PushPinSlash /> : <PushPin />} onClick={() => store.setPinned(s.id, !s.pinned)}>{s.pinned ? 'Unpin' : 'Pin'}</MenuItem>
+      {working && <MenuItem icon={<Stop />} onClick={() => store.stop(s.id)}>Stop</MenuItem>}
+      {!working && !s.unread && <MenuItem icon={<EnvelopeSimple />} onClick={() => store.markUnread(s.id)}>Mark unread</MenuItem>}
+      {!working && <MenuItem icon={<Archive />} onClick={() => store.patchSession(s.id, { archived: true })}>Archive</MenuItem>}
+      {onDelete && <MenuItem icon={<Trash />} danger onClick={onDelete}>Delete</MenuItem>}
+    </ActionSheet>
+  )
+}
+
 function TaskRow({ s, open }: { s: Session; open: boolean }) {
   const engines = useStore((st) => st.engines)
   const sessions = useStore((st) => st.sessions)
   const [confirm, setConfirm] = useState(false)
+  const [held, setHeld] = useState(false)
+  const hold = useLongPress(() => setHeld(true))
   const parent = s.parent_id ? sessions.find((x) => x.id === s.parent_id)?.title ?? s.parent_title : null
   const side = sideLabel(s)
   return (
-    <div className={`task-row${open ? ' open' : ''}${s.unread ? ' unread' : ''}`} onClick={() => navigate(`/chat/${s.id}`)} role="link" tabIndex={0}
+    <>
+    {held && <ChatSheet s={s} onClose={() => setHeld(false)} onDelete={() => setConfirm(true)} />}
+    <div className={`task-row${open ? ' open' : ''}${s.unread ? ' unread' : ''}`} onClick={() => navigate(`/chat/${s.id}`)} {...hold} role="link" tabIndex={0}
       onKeyDown={(e) => { if (e.key === 'Enter') navigate(`/chat/${s.id}`) }}>
       <CrewFace look={lookFor(s.engine, engines)} state={faceOf(s)} size={28} animate={false} />
       <div className="grow col min0">
@@ -263,5 +289,6 @@ function TaskRow({ s, open }: { s: Session; open: boolean }) {
         </div>
       )}
     </div>
+    </>
   )
 }

@@ -225,7 +225,7 @@ PY
   else
     bad "passkeys are off: owner keys are passkeys, so no phone can be set up or added" "set KREWD_PASSKEY_RP_ID and KREWD_PASSKEY_CERTS in $ENV_FILE (see deploy/krewd.env.example)"
   fi
-  # The desktop web app: built for this version, served at /, and an origin browsers may pair from.
+  # The web app: built for this version, served at /, and an origin browsers may pair from.
   if [[ ! -f "$REPO/web/dist/index.html" ]]; then
     warn "the web app is not built (web/dist)" "./master.sh web (needs Node.js 20+)"
   elif [[ "$(cat "$REPO/web/dist/version.txt" 2>/dev/null)" != "$(cat "$REPO/VERSION")" ]]; then
@@ -318,7 +318,7 @@ install_units() {
 }
 
 # The web app (web/): built into web/dist, which the server serves at /. Needs Node.js (npm); without it the
-# server still runs, and only the desktop web app is missing.
+# server still runs, and only the web app is missing.
 build_web() {
   if ! has npm; then say "${Y}No npm here: the web app (web/) is not built.${N} Install Node.js 20 or newer, then ./master.sh web."; return 0; fi
   say "Building the web app..."
@@ -547,7 +547,7 @@ ${B}Krewd master script${N} ($REPO)
   security       the owner's phones, browsers and passkeys: status | revoke PHONE | remove-key ID | reset
   test           run the server tests
   update         pull the latest code, reinstall, restart
-  web            build the desktop web app (web/, served by the server at /; needs Node.js)
+  web            build the web app (web/, served by the server at /; needs Node.js)
   app [plain]    build the Android app (google flavor: push through FCM; plain: without Google push) and install it over adb
   demo ACTION    the throwaway demo server for screenshots and videos:
                  setup | up | down | seed | reset | status | token | app

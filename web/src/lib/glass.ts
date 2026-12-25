@@ -12,6 +12,8 @@ export function readBlur(): number {
 }
 
 export function applyBlur(px: number) {
+  // Safari before 18 (only the prefixed name) cannot blur with a custom property: a nearly solid glass keeps text readable.
+  if (!CSS.supports('backdrop-filter', 'blur(1px)')) document.documentElement.style.setProperty('--glass', 'color-mix(in srgb, var(--surface-container-high) 96%, transparent)')
   document.documentElement.style.setProperty('--glass-filter', px > 0 ? `blur(${px}px) saturate(1.8)` : 'none')
 }
 

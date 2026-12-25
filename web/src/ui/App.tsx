@@ -1,7 +1,12 @@
-/** The desktop layout: the rail, the Krewd list (or routines), and the open chat or new task in the middle. */
+/**
+ * The layout. Desktop: the rail, the Krewd list (or routines), and the open chat or new task in the middle. Phone: one
+ * page at a time, with the rail as a bar at the bottom; a chat, the new task, a routine or a live tab covers it, and
+ * the list under it stays as it was (its scroll place too).
+ */
 import { useEffect, useState } from 'react'
 import { store, useStore } from '../lib/store'
 import { applyTheme } from '../lib/theme'
+import { usePhone } from '../lib/device'
 import { BrowserPage } from './BrowserPage'
 import { Chat } from './Chat'
 import { Home } from './Home'
@@ -18,6 +23,7 @@ import { ChatsStorage } from './ChatsStorage'
 import { PlanUsage } from './PlanUsage'
 import { useRoute } from './nav'
 import { CrewFace } from './CrewFace'
+import { TapHost } from './TapHost'
 import { Button } from './kit'
 
 function Toasts() {
@@ -45,6 +51,7 @@ export function App() {
   const secrets = useStore((s) => s.secrets)
   const asks = useStore((s) => s.asks)
   const [palette, setPalette] = useState(false)
+  const phone = usePhone()
 
   // Colours: the phone's when shared, else the picked seed; light or dark with the system unless picked.
   useEffect(() => {
@@ -81,7 +88,7 @@ export function App() {
     }
   }, [])
 
-  if (phase === 'unpaired') return <><Pairing /><Toasts /></>
+  if (phase === 'unpaired') return <><Pairing /><TapHost /><Toasts /></>
   if (phase === 'loading') {
     return (
       <div className="splash">
@@ -92,21 +99,24 @@ export function App() {
   }
 
   const twoColumn = route.page === 'home' || route.page === 'routines'
+  // On a phone: a page over the lists and the bar (Settings' own pages keep the bar, they have a back button).
+  const over = route.page === 'home' ? !!route.chat || !!route.compose : route.page === 'routines' ? !!route.routine : route.page === 'browser' && !!route.tab
   return (
-    <div className={`app${twoColumn ? '' : ' one-column'}`}>
+    <div className={`app${twoColumn ? '' : ' one-column'}${phone && over ? ' over' : ''}`}>
       <Rail route={route} needs={count} />
-      {route.page === 'home' && <aside className="list-pane"><Home openChat={route.chat} /></aside>}
+      {route.page === 'home' && <aside className="list-pane"><Home openChat={route.chat} onFind={() => setPalette(true)} /></aside>}
       {route.page === 'routines' && <aside className="list-pane"><RoutineList open={route.routine} /></aside>}
-      <main className="main-pane">
+      {(!phone || over || !twoColumn) && <main className="main-pane">
         {route.page === 'home' && (route.chat ? <Chat id={route.chat} /> : <NewTask />)}
         {route.page === 'routines' && (route.routine ? <RoutinePage id={route.routine} /> : <div className="center-empty muted">Pick a routine to see its schedule, instructions and runs.</div>)}
         {route.page === 'browser' && <BrowserPage tab={route.tab} />}
         {route.page === 'settings' && (route.sub === 'chats' ? <ChatsStorage /> : route.sub === 'usage' ? <PlanUsage /> : <Settings />)}
-      </main>
+      </main>}
       {palette && <Palette onClose={() => setPalette(false)} />}
       <Lightbox />
       <DiffViewerHost />
       <PreviewHost />
+      <TapHost />
       <Toasts />
     </div>
   )

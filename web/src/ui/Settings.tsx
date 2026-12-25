@@ -8,9 +8,10 @@ import { Check, DeviceMobile, Browser as BrowserIcon, Key, Plus, Trash } from '@
 import { store, useStore } from '../lib/store'
 import { b64, unb64 } from '../lib/b64'
 import { challengeParam } from '../lib/keys'
-import { makeSecurityKey, signWithPasskey } from '../lib/webauthn'
+import { makeSecurityKey, OWNER_TAP, signWithPasskey } from '../lib/webauthn'
 import { SEEDS, phoneScheme, readChoice, saveChoice, type ModeChoice, type ThemeChoice } from '../lib/theme'
 import { shortAge } from '../lib/format'
+import { isTouch } from '../lib/device'
 import { SectionTitle } from './Home'
 import { navigate } from './nav'
 import { CrewFace, lookFor } from './CrewFace'
@@ -41,7 +42,7 @@ function setTheme(next: { theme: ThemeChoice; mode: ModeChoice }) {
 /** One of the owner passkeys signs [purpose] for [payload] (what the server's challenge_param expects). */
 async function ownerSign(n: any, purpose: string, payload: string, what: string) {
   const owners: string[] = (n.keys ?? []).map((k: any) => k.credential_id)
-  return signWithPasskey(n.passkey_rp_id, await challengeParam(purpose, n.nonce, payload), owners, what, OWNER_HINTS)
+  return signWithPasskey(n.passkey_rp_id, await challengeParam(purpose, n.nonce, payload), owners, what, OWNER_HINTS, OWNER_TAP)
 }
 
 /** Removing a device: one of your owner passkeys signs for it, as on the phone. */
@@ -218,6 +219,7 @@ export function Settings() {
           <Button onClick={() => navigate('/settings/usage')}>Plan usage</Button>
         </div>
 
+        {!isTouch() && <>
         <SectionTitle text="Keyboard" />
         <div className="card keys">
           <div><kbd>Ctrl</kbd> <kbd>K</kbd> Find a chat or a page</div>
@@ -225,6 +227,7 @@ export function Settings() {
           <div><kbd>Enter</kbd> Send · <kbd>Shift</kbd> <kbd>Enter</kbd> New line</div>
           <div><kbd>Esc</kbd> Close a panel or picture</div>
         </div>
+        </>}
 
         <SectionTitle text="Krewd" />
         <div className="card list">

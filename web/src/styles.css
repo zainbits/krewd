@@ -1,9 +1,9 @@
-/* Krewd for the desktop. Colours are the Material 3 roles set by theme.ts (--primary, --surface-container, ...),
+/* Krewd in a browser: the desktop's layout first, the phone's at the end ("Phones"). Colours are the Material 3 roles set by theme.ts (--primary, --surface-container, ...),
    plus Krewd's own --needs (amber) and --ok (green). Display type is Roboto Flex, wide and heavy, as on the phone. */
 
 @font-face {
   font-family: 'Roboto Flex';
-  src: url('./assets/RobotoFlex.ttf') format('truetype');
+  src: url('./assets/RobotoFlex.woff2') format('woff2');
   font-weight: 100 1000;
   font-stretch: 25% 151%;
   font-display: swap;
@@ -159,7 +159,8 @@ kbd { font-family: var(--mono); font-size: 12px; background: var(--surface-conta
 .task-row.unread .preview { color: var(--on-surface); }
 .unread-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--primary); }
 .row-actions { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); display: none; gap: 2px; background: var(--surface-container-highest); border-radius: 999px; padding: 2px; box-shadow: 0 2px 8px rgba(0,0,0,0.2); }
-.task-row:hover .row-actions, .working-card:hover .row-actions, .task-row:focus-within .row-actions { display: flex; }
+/* Only with a mouse: on an iPhone a row that shows something on hover needs two taps to open. A finger holds the row. */
+@media (hover: hover) { .task-row:hover .row-actions, .working-card:hover .row-actions, .task-row:focus-within .row-actions { display: flex; } }
 .working-card .row-actions { top: 14px; transform: none; }
 .confirm { position: absolute; inset: 0; border-radius: inherit; background: var(--surface-container-highest); display: flex; align-items: center; gap: 6px; padding: 0 10px 0 16px; z-index: 2; font-size: 13.5px; }
 .run-status { font-size: 11px; font-weight: 700; text-transform: uppercase; padding: 2px 8px; border-radius: 999px; background: var(--surface-container-highest); }
@@ -206,7 +207,7 @@ kbd { font-family: var(--mono); font-size: 12px; background: var(--surface-conta
 .composer kbd { font: 600 11px var(--mono); border: 1px solid var(--outline-variant); border-radius: 5px; padding: 1px 5px; }
 .composer .keys { margin-right: 10px; }
 .composer-dock .composer { position: relative; z-index: 1; }
-.down-btn { position: absolute; right: 32px; bottom: 150px; z-index: 4; width: 44px; height: 44px; border-radius: 50%; background: var(--glass); -webkit-backdrop-filter: var(--glass-filter); backdrop-filter: var(--glass-filter); border: 1px solid var(--glass-edge); box-shadow: 0 4px 14px rgba(0,0,0,0.3); display: flex; align-items: center; justify-content: center; font-size: 18px; }
+.down-btn { position: absolute; left: 0; right: 0; margin: 0 auto; bottom: 150px; z-index: 4; width: 44px; height: 44px; border-radius: 50%; background: var(--glass); -webkit-backdrop-filter: var(--glass-filter); backdrop-filter: var(--glass-filter); border: 1px solid var(--glass-edge); box-shadow: 0 4px 14px rgba(0,0,0,0.3); display: flex; align-items: center; justify-content: center; font-size: 18px; }
 .working-line { display: flex; align-items: center; gap: 8px; color: var(--primary); font-size: 13.5px; padding: 0 4px; min-width: 0; }
 .working-line .spinner { flex-shrink: 0; }
 
@@ -695,3 +696,116 @@ kbd { font-family: var(--mono); font-size: 12px; background: var(--surface-conta
   .shimmer, .shimmer * { color: var(--on-surface-variant) !important; background: none; }
 }
 @media (max-width: 560px) { .diff-stat .bars { display: none; } }
+
+/* Fingers (any size of screen). iOS zooms into a field whose text is smaller than 16px. */
+@media (hover: none) and (pointer: coarse) {
+  input, textarea, select, .ref-input, .composer textarea, .field input, .field textarea, .field .mono, .ref-input.note-field, .live-address input { font-size: 16px !important; }
+  button, .task-row, .working-card, .need-card, .tab-card { -webkit-tap-highlight-color: transparent; }
+  .task-row, .working-card, .work-head, .step-row, .btn, .icon-btn, .rail-item, .chat-title { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+  .ref-pic .icon-btn, .pip-close, .tab-close { opacity: 1; }
+  .saved-prompt-remove { opacity: 0.8; }
+  .icon-btn.small { width: 36px; height: 36px; }
+  .icon-btn.tiny { width: 26px; height: 26px; }
+  .pip-close { width: 32px; height: 32px; }
+  .pip-resize { width: 32px; height: 32px; }
+  .menu button { padding: 12px 14px; font-size: 16px; }
+  .slider { height: 32px; }
+  .live-canvas { touch-action: none; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+}
+/* The box the phone's keyboard types into (BrowserPage): there, but not seen. */
+.phone-keys { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; pointer-events: none; }
+.popover-layer .menu, .popover-layer .pop-card { max-height: calc(var(--vvh, 100vh) - 24px); overflow-y: auto; }
+.action-sheet { width: min(520px, 100%); }
+.action-sheet .menu { border-radius: var(--radius-l); padding: 10px; }
+.action-sheet .menu button { padding: 14px; font-size: 16px; }
+.action-sheet .menu-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.modal.tap-dialog { width: min(440px, 100%); }
+.modal.tap-dialog p { margin: 0 0 16px; }
+
+/* Phones (lib/device.ts sets data-phone): one page at a time over the lists, the rail as a bar at the bottom. The app is
+   fixed to the screen, so only its own panes scroll; while iOS's keyboard is open it takes just the part still seen. */
+[data-phone] { --bar: calc(64px + env(safe-area-inset-bottom)); --side-l: env(safe-area-inset-left); --side-r: env(safe-area-inset-right); }
+[data-phone], [data-phone] body { overflow: hidden; overscroll-behavior: none; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+[data-phone] #root { position: fixed; inset: 0; height: auto; }
+[data-phone][data-keyboard] #root, [data-phone][data-keyboard] .modal-scrim { top: var(--vvt); bottom: auto; height: var(--vvh); }
+[data-phone] .app { display: block; position: relative; }
+[data-phone] .list-pane, [data-phone] .main-pane { position: absolute; inset: env(safe-area-inset-top) 0 var(--bar); padding-left: var(--side-l); padding-right: var(--side-r); border: 0; overscroll-behavior: contain; }
+[data-phone] .main-pane { background: var(--surface); }
+[data-phone] .app.over .main-pane { inset: 0; padding-top: env(safe-area-inset-top); background: var(--surface-container-lowest); }
+[data-phone] .app.over .list-pane, [data-phone] .app.over .rail { visibility: hidden; }
+[data-phone][data-keyboard] .rail { display: none; }
+[data-phone][data-keyboard] .list-pane, [data-phone][data-keyboard] .main-pane { bottom: 0; }
+
+[data-phone] .rail { position: absolute; left: 0; right: 0; bottom: 0; height: var(--bar); z-index: 6; flex-direction: row; align-items: flex-start; gap: 0; padding: 8px var(--side-r) 0 var(--side-l); }
+[data-phone] .rail-logo { display: none; }
+[data-phone] .rail-item { flex: 1; padding: 0; gap: 2px; }
+[data-phone] .rail-pill { height: 30px; }
+[data-phone] .home { padding: 12px 12px 96px; }
+[data-phone] .hero { padding-top: 12px; }
+[data-phone] .hero h1 { font-size: 42px; }
+[data-phone] .new-fab { position: fixed; right: calc(16px + var(--side-r)); bottom: calc(var(--bar) + 16px); z-index: 5; display: inline-flex; align-items: center; gap: 8px; height: 54px; padding: 0 22px 0 18px; border-radius: 999px; background: var(--primary); color: var(--on-primary); font-weight: 600; font-size: 16px; box-shadow: var(--shadow-float); }
+[data-phone] .new-fab svg { font-size: 20px; }
+[data-phone] .app.over .new-fab { visibility: hidden; }
+
+[data-phone] .chat-top { top: 6px; left: 8px; right: 8px; max-height: calc(100% - 90px); }
+[data-phone] .timeline { padding-left: 12px; padding-right: 12px; padding-top: 78px; overscroll-behavior: contain; }
+[data-phone] .composer-dock { padding: 0 8px max(8px, env(safe-area-inset-bottom)); }
+[data-phone][data-keyboard] .composer-dock { padding-bottom: 6px; }
+[data-phone] .ref-input { max-height: 30vh; }
+[data-phone] .ref-input.empty::before { right: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[data-phone] .bubble { max-width: 88%; }
+[data-phone] .quick-panel { padding: 6px 14px 14px; overscroll-behavior: contain; }
+[data-phone] .fields div { grid-template-columns: 1fr auto; gap: 2px 8px; }
+[data-phone] .fields dt { grid-column: 1 / -1; }
+[data-phone] .copy-foot { flex-wrap: wrap; }
+[data-phone] .pop-card { max-width: calc(100vw - 16px); }
+[data-phone][data-keyboard] .pip { visibility: hidden !important; }
+/* No gutter on a phone: a noted part's number sits in its top right corner. */
+[data-phone] .reply [data-part]:not(tr)::before { left: auto !important; right: 0 !important; margin-top: 0 !important; z-index: 1; }
+
+[data-phone] .new-task { flex-direction: column; }
+[data-phone] .new-task-inner { padding: 4px 14px calc(20px + env(safe-area-inset-bottom)); }
+[data-phone] .new-hero h1 { font-size: 27px; }
+[data-phone] .page-back { position: sticky; top: 0; margin: 6px; flex: none; z-index: 2; background: var(--surface-container-lowest); }
+[data-phone] .page-inner { padding: 16px 14px 40px; }
+[data-phone] .page h1 { font-size: 30px; }
+[data-phone] .routine-head { gap: 8px; }
+[data-phone] .routine-head h1 { font-size: 24px; }
+[data-phone] .routine-head > .col { flex-basis: 50%; }
+[data-phone] .routine-head > .face { width: 40px; height: 40px; }
+[data-phone] .browser-head .btn { height: 38px; padding: 0 12px; font-size: 13.5px; }
+[data-phone] .browser-head h1 { flex: 1 1 0; min-width: 0; }
+[data-phone] .head-actions { flex-wrap: wrap; width: 100%; }
+[data-phone] .device { gap: 10px; flex-wrap: wrap; }
+[data-phone] .device > .col { flex-basis: 55%; }
+[data-phone] .segments.wide button { padding: 0 8px; }
+[data-phone] .swatches { gap: 4px; }
+
+[data-phone] .modal-scrim { align-items: flex-end; padding: calc(env(safe-area-inset-top) + 10px) 0 0; }
+[data-phone] .modal { width: 100%; border-radius: var(--radius-l) var(--radius-l) 0 0; }
+[data-phone] .modal-body { padding: 14px 16px calc(16px + env(safe-area-inset-bottom)); overscroll-behavior: contain; }
+[data-phone][data-keyboard] .modal-body { padding-bottom: 14px; }
+[data-phone] .modal.diff-viewer .modal-body { padding: 0 0 calc(16px + env(safe-area-inset-bottom)); }
+[data-phone] .modal-scrim:has(> .action-sheet) { padding: 0 8px calc(8px + env(safe-area-inset-bottom)); }
+[data-phone] .modal-scrim.top { align-items: flex-start; padding: calc(env(safe-area-inset-top) + 8px) 8px 0; }
+[data-phone] .palette-list { max-height: calc(var(--vvh, 100vh) - 110px); }
+[data-phone] .toasts { top: calc(env(safe-area-inset-top) + 10px); bottom: auto; width: calc(100vw - 20px); }
+[data-phone] .toast { min-width: 0; max-width: 100%; }
+
+[data-phone] .lightbox-bar { padding: calc(env(safe-area-inset-top) + 6px) 10px 6px 16px; z-index: 1; background: linear-gradient(rgba(0,0,0,0.5), transparent); }
+[data-phone] .lightbox.themed .lightbox-bar { background: var(--surface); }
+[data-phone] .lightbox img { max-width: 100vw; }
+[data-phone] .lightbox.zoom { display: block; overflow: auto; }
+[data-phone] .lightbox img.zoomed { width: 250vw; max-width: none; margin-top: 60px; }
+[data-phone] .lightbox-nav { width: 40px; height: 40px; }
+[data-phone] .lightbox-nav.left { left: 8px; } [data-phone] .lightbox-nav.right { right: 8px; }
+
+[data-phone] .live { padding-bottom: env(safe-area-inset-bottom); }
+[data-phone][data-keyboard] .live { padding-bottom: 0; }
+[data-phone] .live-tab { flex: 0 0 auto; max-width: 150px; }
+[data-phone] .live-bar { gap: 0; padding: 4px; }
+[data-phone] .live-address { min-width: 0; }
+[data-phone] .live-note { flex-wrap: wrap; }
+[data-phone] .live-note > .grow { flex-basis: 100%; }
+[data-phone] .live-stage { padding: 4px; }
+[data-phone] .pairing { min-height: 100%; height: 100%; overflow-y: auto; justify-content: safe center; padding: calc(env(safe-area-inset-top) + 24px) 20px calc(env(safe-area-inset-bottom) + 24px); }

@@ -4,7 +4,7 @@
  * text you are on, and a button goes back to the latest.
  */
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { ArrowDown, CaretDown, DotsThree, PushPin, PushPinSlash, Trash, PencilSimple, EnvelopeSimple, Archive, X } from '@phosphor-icons/react'
+import { ArrowDown, ArrowLeft, CaretDown, DotsThree, PushPin, PushPinSlash, Trash, PencilSimple, EnvelopeSimple, Archive, X } from '@phosphor-icons/react'
 import type { ConfigOption, Session } from '../lib/models'
 import { isBusy, sideLabel, settingsSummary } from '../lib/models'
 import { editKey, pipTabOf, store, useStore } from '../lib/store'
@@ -20,7 +20,8 @@ import { NoteLayer, NoteTray } from './Notes'
 import { BrowserPip } from './Pip'
 import { SecretCard } from './Cards'
 import { Button, IconButton, Menu, MenuItem, Popover, Segments, inPopover } from './kit'
-import { navigate } from './nav'
+import { goBack, navigate } from './nav'
+import { isTouch, usePhone } from '../lib/device'
 
 function subtitle(s: Session, engineName: string): string {
   const opts = s.config_options ?? []
@@ -48,6 +49,8 @@ export function Chat({ id }: { id: string }) {
   const secrets = useStore((s) => s.secrets)
   const pipTab = useStore((s) => pipTabOf(s, s.sessions.find((x) => x.id === id)))
   const column = useRef<HTMLDivElement>(null)
+  const phone = usePhone()
+  const leave = () => { if (phone) goBack('/'); else navigate('/') }
   const [panel, setPanel] = useState(false)
   const [menu, setMenu] = useState(false)
   const [renaming, setRenaming] = useState(false)
@@ -133,6 +136,7 @@ export function Chat({ id }: { id: string }) {
     const el = scroller.current
     if (!el) return
     const watch = new ResizeObserver(() => { if (atBottom.current) el.scrollTop = el.scrollHeight })
+    watch.observe(el) // a phone's keyboard makes the view itself shorter
     if (el.firstElementChild) watch.observe(el.firstElementChild)
     return () => watch.disconnect()
   }, [chat?.loading])
@@ -161,7 +165,7 @@ export function Chat({ id }: { id: string }) {
   }
 
   if (!session && chat && !chat.loading && store.state.phase === 'ready') {
-    return <div className="center-empty"><p className="muted">This chat is not here any more.</p><Button onClick={() => navigate('/')}>Back to Krewd</Button></div>
+    return <div className="center-empty"><p className="muted">This chat is not here any more.</p><Button onClick={() => navigate('/', phone)}>Back to Krewd</Button></div>
   }
   const engine = engines.find((e) => e.id === session?.engine)
   const steering = !!engine?.steering
@@ -172,6 +176,7 @@ export function Chat({ id }: { id: string }) {
     <div className="chat" onKeyDown={(e) => { if (e.key === 'Escape') { setPanel(false); setMenu(false) } }}>
       <div className={`chat-top${panel ? ' open' : ''}`} ref={top}>
       <header className="chat-head">
+        {phone && <IconButton label="Back" onClick={leave}><ArrowLeft /></IconButton>}
         <button className="chat-title" onClick={() => setPanel(!panel)} aria-expanded={panel} disabled={!session}>
           {session && <CrewFace look={lookFor(session.engine, engines)} state={faceOf(session, live)} size={30} />}
           <span className="grow col min0">
@@ -196,13 +201,13 @@ export function Chat({ id }: { id: string }) {
             <Menu>
               <MenuItem icon={<PencilSimple />} onClick={() => { setMenu(false); setRenaming(true) }}>Rename</MenuItem>
               <MenuItem icon={session.pinned ? <PushPinSlash /> : <PushPin />} onClick={() => { setMenu(false); store.setPinned(id, !session.pinned) }}>{session.pinned ? 'Unpin' : 'Pin'}</MenuItem>
-              <MenuItem icon={<EnvelopeSimple />} onClick={() => { setMenu(false); store.markUnread(id); navigate('/') }}>Mark unread</MenuItem>
+              <MenuItem icon={<EnvelopeSimple />} onClick={() => { setMenu(false); store.markUnread(id); leave() }}>Mark unread</MenuItem>
               <MenuItem icon={<Archive />} onClick={() => { setMenu(false); store.patchSession(id, { archived: !session.archived }) }}>{session.archived ? 'Unarchive' : 'Archive'}</MenuItem>
-              <MenuItem icon={<Trash />} danger onClick={() => { setMenu(false); if (confirm(`Delete “${session.title}” and its chat?`)) store.deleteSession(id) }}>Delete</MenuItem>
+              <MenuItem icon={<Trash />} danger onClick={() => { setMenu(false); if (confirm(`Delete “${session.title}” and its chat?`)) { store.deleteSession(id); if (phone) leave() } }}>Delete</MenuItem>
             </Menu>
           )}
         </Popover>
-        <IconButton label="Close (back to the new task)" onClick={() => navigate('/')}><X /></IconButton>
+        {!phone && <IconButton label="Close (back to the new task)" onClick={leave}><X /></IconButton>}
       </header>
       {panel && session && <QuickPanel session={session} options={options} onClose={() => setPanel(false)} />}
       </div>
@@ -247,7 +252,7 @@ export function Chat({ id }: { id: string }) {
           edit={{ was: wasSigned, changed: editChanged, passed: !!edited.passed,
             onCancel: (changed) => { if (!edited.passed && (!changed || confirm('Leave the message as it was? Your changes are lost.'))) cancelEdit(false) } }}
           placeholder="The message"
-          autoFocus
+          autoFocus={!isTouch()}
           commands={session?.commands}
           excludeChat={id}
           onSend={(text, uploads, chats, _delivery, said) => {
@@ -266,8 +271,8 @@ export function Chat({ id }: { id: string }) {
           </>)}
           inject={inject}
           draftId={id}
-          placeholder={busy ? 'Steer the agent…' : 'Reply · @ adds a chat · / for commands'}
-          autoFocus={!edited}
+          placeholder={busy ? 'Steer the agent…' : phone ? 'Reply' : 'Reply · @ adds a chat · / for commands'}
+          autoFocus={!edited && !isTouch()}
           busy={busy}
           steering={steering}
           commands={session?.commands}

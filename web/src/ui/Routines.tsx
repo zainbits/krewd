@@ -5,7 +5,7 @@
  * menu); only a new routine shows the whole editor. Schedules are checked on the server as you type.
  */
 import { useEffect, useMemo, useState } from 'react'
-import { Play, Pause, ChatsCircle, PencilSimple, DotsThree, Trash, Plus, X, CalendarX, TextAa } from '@phosphor-icons/react'
+import { ArrowLeft, Play, Pause, ChatsCircle, PencilSimple, DotsThree, Trash, Plus, X, CalendarX, TextAa } from '@phosphor-icons/react'
 import type { ConfigOption, Routine, RoutineTrigger } from '../lib/models'
 import { nameOf, orderedOptions } from '../lib/models'
 import { store, useStore } from '../lib/store'
@@ -13,7 +13,8 @@ import { dayOf, shortAge, shortTime } from '../lib/format'
 import { AgentOptions, CrewPicker } from './AgentOptions'
 import { CrewFace, lookFor } from './CrewFace'
 import { Markdown } from './Markdown'
-import { navigate } from './nav'
+import { goBack, navigate } from './nav'
+import { usePhone } from '../lib/device'
 import { SectionTitle } from './Home'
 import { ReminderSection } from './Reminders'
 import { Button, Dialog, IconButton, Menu, MenuItem, Popover, Stepper, Switch, TextField, ToggleRow } from './kit'
@@ -56,6 +57,7 @@ export function RoutineList({ open }: { open: string | null }) {
 type Part = 'all' | 'title' | 'schedule' | 'instructions' | 'agent'
 
 export function RoutinePage({ id }: { id: string }) {
+  const phone = usePhone()
   const summary = useStore((s) => s.routines.find((r) => r.id === id))
   const engines = useStore((s) => s.engines)
   const online = useStore((s) => s.connection.kind === 'online')
@@ -86,7 +88,7 @@ export function RoutinePage({ id }: { id: string }) {
     setMenu(false)
     if (!confirm(`Delete “${r.title}” and its run history? Its run chats stay as ordinary tasks.`)) return
     const ok = await store.routineCall('Deleting', 'DELETE', `/api/routines/${r.id}`)
-    if (ok) navigate('/routines')
+    if (ok) navigate('/routines', phone)
   }
   const skipping = cron.reduce((n, t) => n + (t.skip_runs ?? 0), 0)
 
@@ -94,6 +96,7 @@ export function RoutinePage({ id }: { id: string }) {
     <div className="page">
       <div className="page-inner">
         <div className="routine-head">
+          {phone && <IconButton label="Back" onClick={() => goBack('/routines')}><ArrowLeft /></IconButton>}
           <CrewFace look={lookFor(r.engine, engines)} state={r.enabled ? 'idle' : 'asleep'} size={56} />
           <div className="grow col">
             <h1>{r.title}</h1>
