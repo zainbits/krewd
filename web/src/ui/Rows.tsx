@@ -1,5 +1,5 @@
 /** A chat's rows (the app's ChatScreen.kt rows and ToolCard.kt). */
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowsClockwise, BellSimpleRinging, CalendarBlank, Check, Checks, ChatsCircle, DownloadSimple, File as FileIcon, Globe, Microphone, Quotes, ArrowsLeftRight, Eye,
   ArrowBendDownRight, CaretRight,
@@ -13,14 +13,14 @@ import { ChangesCard, EditCard } from './Diff'
 import { WorkCard } from './Work'
 import { ApprovalCard, AskCard, ProposalCard, SharedPlace } from './Cards'
 import { CrewFace, lookFor } from './CrewFace'
-import { Markdown } from './Markdown'
+import { Markdown, TypedMarkdown, type TypedRefs } from './Markdown'
 import { jumpToPart, shownQuote } from './Notes'
 import { navigate } from './nav'
 import { reviewProposal } from './NewTask'
 import { HandedImages, NoteHere, Thumb } from './Pictures'
 import { openPreview } from './Preview'
 import { Button, Chip, Chips } from './kit'
-import { hasRefs, segments } from '../lib/refs'
+import { segments } from '../lib/refs'
 import { fileQuote, isPicture, showsInline } from '../lib/pictures'
 
 const baseName = (p: string) => p.split('/').pop() ?? p
@@ -56,27 +56,28 @@ function ChatChips({ chats }: { chats: ChatRef[] }) {
   return <Chips>{chats.map((c) => <ChatChip key={c.id} chat={c} />)}</Chips>
 }
 
-/** A sent message's text with its files and chats where the owner placed them (lib/refs): pictures and chips in
- *  the line. */
-function PlacedText({ text, files, chats }: { text: string; files: FileRef[]; chats: ChatRef[] }) {
-  const pics = files.filter((f) => f.path && isPicture(f))
-  const all = pics.map((f) => ({ path: `/api/attachments/${encodeURIComponent(baseName(f.path))}`, name: f.name }))
-  return (
-    <div className="bubble-text">
-      {segments(text).map((seg, i) => {
-        if ('text' in seg) return <span key={i}>{seg.text}</span>
-        if (seg.kind === 'chat') return chats[seg.n] ? <ChatChip key={i} chat={chats[seg.n]} className="inline-ref" /> : null
-        const f = files[seg.n]
+/** The owner's text as Markdown, with its files and chats where they placed them: pictures, file and chat chips in the
+ *  line. */
+function OwnText({ text, files, chats }: { text: string; files: FileRef[]; chats: ChatRef[] }) {
+  const refs = useMemo((): TypedRefs => {
+    const pics = files.filter((f) => f.path && isPicture(f))
+    const all = pics.map((f) => ({ path: `/api/attachments/${encodeURIComponent(baseName(f.path))}`, name: f.name }))
+    return {
+      nameOf: (kind, n) => (kind === 'file' ? files[n]?.name : chats[n] && (chats[n].title ?? 'Chat')) ?? '',
+      show: (kind, n) => {
+        if (kind === 'chat') return chats[n] ? <ChatChip chat={chats[n]} className="inline-ref" /> : null
+        const f = files[n]
         if (!f) return null
         const at = pics.indexOf(f)
-        if (at >= 0) return <Thumb key={i} path={all[at].path} name={f.name} all={all} at={at} className="inline-ref" />
+        if (at >= 0) return <Thumb path={all[at].path} name={f.name} all={all} at={at} className="inline-ref" />
         return (
-          <Chip key={i} className="inline-ref" tone="onColor" icon={<FileIcon />} meta={f.size != null ? bytes(f.size) : undefined} title="Download"
+          <Chip className="inline-ref" tone="onColor" icon={<FileIcon />} meta={f.size != null ? bytes(f.size) : undefined} title="Download"
             onClick={f.path ? () => store.download(`/api/attachments/${encodeURIComponent(baseName(f.path))}`, f.name) : undefined}>{f.name}</Chip>
         )
-      })}
-    </div>
-  )
+      },
+    }
+  }, [files, chats])
+  return <TypedMarkdown text={text} refs={refs} />
 }
 
 function Delivery({ state, how, delivery, busy }: { state?: string; how?: string; delivery?: string; busy: boolean }) {
@@ -104,7 +105,7 @@ export function UserBubble({ item, busy, local }: { item: Extract<ChatItem, { ty
   const failed = item.state === 'failed'
   return (
     <div className="row-user">
-      <div className={`bubble${failed ? ' failed' : ''}`} onClick={failed && local ? () => store.resend(local.clientId) : undefined} title={failed ? local?.error : undefined}>
+      <div className={`bubble${failed ? ' failed' : ''}`} onClick={failed && local ? (e) => { if (!(e.target as Element).closest('a, button')) store.resend(local.clientId) } : undefined} title={failed ? local?.error : undefined}>
         {item.tabs.map((t) => <div key={t.id} className="bubble-tab"><Globe /> <span className="ellipsis">{t.title || t.url}</span></div>)}
         {item.notes.length > 0 && (
           <div className="sent-notes">
@@ -112,19 +113,15 @@ export function UserBubble({ item, busy, local }: { item: Extract<ChatItem, { ty
               <div key={i} className={`sent-note${n.ref ? ' jumps' : ''}`} title={n.ref ? 'Show where it is' : undefined}
                 onClick={n.ref ? (e) => {
                   e.stopPropagation()
-                  if (!(e.target as Element).closest('button')) jumpToPart(n.ref!) // a picture or file in the note opens itself
+                  if (!(e.target as Element).closest('button, a')) jumpToPart(n.ref!) // a picture, file or link in the note opens itself
                 } : undefined}>
-                <Quotes /><div><div className="quote">{shownQuote(n.quote)}</div>{n.note && (hasRefs(n.note)
-                  ? <PlacedText text={n.note} files={item.attachments} chats={item.chats} />
-                  : <div>{n.note}</div>)}</div>
+                <Quotes /><div><div className="quote">{shownQuote(n.quote)}</div>{n.note && <OwnText text={n.note} files={item.attachments} chats={item.chats} />}</div>
               </div>
             ))}
           </div>
         )}
         {item.voice && <div className="voice-mark"><Microphone weight="fill" /> voice</div>}
-        {item.text && (hasRefs(item.text)
-          ? <PlacedText text={item.text} files={item.attachments} chats={item.chats} />
-          : <div className="bubble-text">{item.text}</div>)}
+        {item.text && <OwnText text={item.text} files={item.attachments} chats={item.chats} />}
         {(() => {
           // What the text and the notes do not place shows under it, as before.
           const placed = [item.text, ...item.notes.map((n) => n.note ?? '')].flatMap(segments)

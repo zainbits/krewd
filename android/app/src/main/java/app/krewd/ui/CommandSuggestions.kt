@@ -21,13 +21,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.input.OffsetMapping
-import androidx.compose.ui.text.input.TransformedText
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -141,18 +135,6 @@ fun commandRanges(text: String, commands: List<AgentCommand>): List<IntRange> {
         }
         if (known) start until start + word.length else null
     }.toList()
-}
-
-/** [text] with [ranges] in the command ink. */
-fun highlightCommands(text: String, ranges: List<IntRange>, ink: Color): AnnotatedString = buildAnnotatedString {
-    append(text)
-    ranges.forEach { addStyle(SpanStyle(color = ink, fontWeight = FontWeight.SemiBold), it.first, it.last + 1) }
-}
-
-/** Colours the agent's commands in a text field as they are typed; the pill behind them is [commandPills]. */
-data class CommandHighlight(val commands: List<AgentCommand>, val ink: Color) : VisualTransformation {
-    override fun filter(text: AnnotatedString): TransformedText =
-        TransformedText(highlightCommands(text.text, commandRanges(text.text, commands), ink), OffsetMapping.Identity)
 }
 
 /** A soft rounded pill behind each of [ranges] of the text laid out in [layout] (one per line it spans). */

@@ -86,7 +86,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.font.FontStyle
@@ -1154,10 +1153,11 @@ private fun UserRow(
 ) {
     val failed = item.state == "failed"
     val onBubble = if (failed) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer
+    val bubble = if (failed) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
         Surface(
             shape = RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp),
-            color = if (failed) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.primaryContainer,
+            color = bubble,
             modifier = Modifier.widthIn(max = 320.dp).then(if (failed) Modifier.clip(RoundedCornerShape(20.dp, 20.dp, 6.dp, 20.dp)).clickable(onClick = onResend) else Modifier),
         ) {
             Column(Modifier.padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1171,25 +1171,11 @@ private fun UserRow(
                         Text(tab.title.ifBlank { tab.host }, style = MaterialTheme.typography.labelMedium, color = onBubble, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                if (item.notes.isNotEmpty()) SentNotes(item, onBubble, known, onOpenChat, onJump)
+                if (item.notes.isNotEmpty()) SentNotes(item, onBubble, bubble, known, onOpenChat, onJump)
                 if (item.voice) VoiceMark(onBubble)
-                val placed = remember(item.text) { if (Refs.hasSentRefs(item.text)) Refs.segments(item.text) else null }
-                if (placed != null) {
-                    PlacedText(placed, item.attachments, item.chats, known, onBubble, onOpenChat)
-                } else if (item.text.isNotBlank()) {
-                    val ranges = remember(item.text, commands) { commandRanges(item.text, commands) }
-                    var laid by remember { mutableStateOf<TextLayoutResult?>(null) }
-                    SelectionContainer {
-                        Text(
-                            highlightCommands(item.text, ranges, onBubble),
-                            color = onBubble,
-                            onTextLayout = { laid = it },
-                            modifier = Modifier.commandPills(laid, ranges, onBubble.copy(alpha = 0.13f)),
-                        )
-                    }
-                }
+                if (item.text.isNotBlank()) TypedMarkdown(item.text, item.attachments, item.chats, known, onBubble, bubble, onOpenChat, commands)
                 // What the text and the notes do not place shows under it, as before.
-                val refs = (placed.orEmpty() + item.notes.flatMap { Refs.segments(it.note) }).filterIsInstance<Refs.Seg.Ref>()
+                val refs = (Refs.segments(item.text) + item.notes.flatMap { Refs.segments(it.note) }).filterIsInstance<Refs.Seg.Ref>()
                 val restChats = item.chats.filterIndexed { n, _ -> refs.none { it.kind == "chat" && it.n == n } }
                 val restFiles = item.attachments.filterIndexed { n, _ -> refs.none { it.kind == "file" && it.n == n } }
                 if (restChats.isNotEmpty()) SentChatChips(restChats, known, onBubble, onOpenChat)

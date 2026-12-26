@@ -235,7 +235,6 @@ kbd { font-family: var(--mono); font-size: 12px; background: var(--surface-conta
 .row-user { display: flex; justify-content: flex-end; }
 .bubble { max-width: min(560px, 85%); background: var(--primary-container); color: var(--on-primary-container); border-radius: 20px 20px 6px 20px; padding: 10px 14px 6px; display: flex; flex-direction: column; gap: 6px; }
 .bubble.failed { background: var(--error-container); color: var(--on-error-container); cursor: pointer; }
-.bubble-text { white-space: pre-wrap; word-break: break-word; }
 .bubble-tab { display: flex; align-items: center; gap: 6px; background: rgba(0,0,0,0.12); border-radius: 10px; padding: 4px 8px; font-size: 13px; }
 .delivery-line { align-self: flex-end; display: flex; align-items: center; gap: 5px; font-size: 11.5px; opacity: 0.8; }
 .row-buttons { display: flex; justify-content: flex-end; }
@@ -243,6 +242,8 @@ kbd { font-family: var(--mono); font-size: 12px; background: var(--surface-conta
 .sent-notes { display: flex; flex-direction: column; gap: 4px; }
 .sent-note { display: flex; gap: 6px; background: rgba(0,0,0,0.1); border-radius: 10px; padding: 6px 8px; font-size: 13px; }
 .sent-note .quote { opacity: 0.8; font-style: italic; white-space: pre-line; }
+/* The width it has, so wide code and tables in a note scroll. */
+.sent-note > div { min-width: 0; }
 .sent-note.jumps { cursor: pointer; }
 .sent-note.jumps:hover { background: rgba(0,0,0,0.16); }
 /* Margin notes (Notes.tsx) */
@@ -464,6 +465,18 @@ kbd { font-family: var(--mono); font-size: 12px; background: var(--surface-conta
 .mermaid figcaption { display: flex; gap: 4px; margin-top: 2px; }
 .mermaid-wait { color: var(--on-surface-variant); font-size: 13px; padding: 20px; background: var(--surface-container); border-radius: 14px; }
 
+/* The owner's messages: the bubble's own ink, and no space after the last part. */
+.typed { min-width: 0; font-size: inherit; line-height: inherit; word-break: break-word; }
+.typed > :last-child { margin-bottom: 0; }
+.typed .indent { white-space: pre; }
+.typed a { color: inherit; }
+.typed :not(pre) > code { background: color-mix(in srgb, currentColor 13%, transparent); }
+.typed blockquote { color: inherit; border-left-color: color-mix(in srgb, currentColor 45%, transparent); }
+.typed blockquote > :last-child { margin-bottom: 0; }
+.typed hr { border-top-color: color-mix(in srgb, currentColor 35%, transparent); }
+.typed th, .typed td { border-color: color-mix(in srgb, currentColor 30%, transparent); word-break: normal; }
+.typed th { background: color-mix(in srgb, currentColor 10%, transparent); }
+
 /* composer */
 /* Grows upwards: its row of buttons stays where it is. Short of room, first what waits in its head scrolls, then the text. */
 .composer { --box-lines: 7; position: relative; min-height: 0; display: flex; flex-direction: column; background: var(--glass); -webkit-backdrop-filter: var(--glass-filter); backdrop-filter: var(--glass-filter); border: 1px solid var(--glass-edge); border-radius: 30px; padding: 6px 6px 6px; box-shadow: 0 8px 28px rgba(0,0,0,0.18); }
@@ -484,12 +497,12 @@ kbd { font-family: var(--mono); font-size: 12px; background: var(--surface-conta
 .ref-pic.uploading img { opacity: 0.55; }
 .ref-pic .icon-btn { position: absolute; top: 3px; right: 3px; background: rgba(0, 0, 0, 0.55); color: #fff; opacity: 0; transition: opacity 0.12s; }
 .ref-pic:hover .icon-btn, .ref-pic:focus-within .icon-btn { opacity: 1; }
-/* A sent message's chats and files in its text (Rows PlacedText). */
-.bubble-text .inline-ref { vertical-align: middle; margin: 1px 2px; }
-.bubble-text .chip.inline-ref { height: 26px; max-width: 240px; }
-.bubble-text .thumb.inline-ref { display: inline-flex; max-width: 160px; border-radius: 10px; }
-.bubble-text .thumb.inline-ref.loading { width: 96px; height: 72px; }
-.bubble-text .thumb.inline-ref img { max-width: 160px; max-height: 72px; }
+/* A sent message's chats and files in its text (Rows OwnText). */
+.typed .inline-ref { vertical-align: middle; margin: 1px 2px; }
+.typed .chip.inline-ref { height: 26px; max-width: 240px; }
+.typed .thumb.inline-ref { display: inline-flex; max-width: 160px; border-radius: 10px; }
+.typed .thumb.inline-ref.loading { width: 96px; height: 72px; }
+.typed .thumb.inline-ref img { max-width: 160px; max-height: 72px; }
 /* More text above or below: it fades there. */
 .ref-box[data-above] > .ref-input { -webkit-mask-image: linear-gradient(transparent, #000 22px); mask-image: linear-gradient(transparent, #000 22px); }
 .ref-box[data-below] > .ref-input { -webkit-mask-image: linear-gradient(#000 calc(100% - 18px), transparent); mask-image: linear-gradient(#000 calc(100% - 18px), transparent); }

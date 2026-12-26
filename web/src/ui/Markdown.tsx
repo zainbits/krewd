@@ -2,7 +2,7 @@
  * Agents' replies: Markdown (GitHub flavour) drawn as React elements, never as HTML from the reply. Links open in a
  * new tab without the referrer; krewd://chat/<id> links open that chat here; remote images are not loaded (shown
  * as links). Chat ids in a reply read as the chat's title. A reply still being written is split into blocks, so
- * only the last one is parsed again as words arrive.
+ * only the last one is parsed again as words arrive. The owner's own messages are Markdown too ([TypedMarkdown]).
  */
 import { createContext, memo, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
@@ -13,6 +13,7 @@ import { renderMermaid } from '../lib/mermaid'
 import type { FileRef } from '../lib/models'
 import { rehypePictures } from '../lib/pictures'
 import { store, useStore } from '../lib/store'
+import { remarkTyped, typedMarkdown } from '../lib/typed'
 import { Copy, Check, TextAlignLeft, Code as CodeIcon, ArrowsOut } from '@phosphor-icons/react'
 import { openLightbox } from './Lightbox'
 import { HandedImages } from './Pictures'
@@ -153,8 +154,18 @@ function Placed(props: { children?: ReactNode }) {
   return ids.length ? <HandedImages files={ids.map((n) => pictures[n])} ids={ids} /> : null
 }
 
+/** What a message of the owner's shows for a file or chat placed in its text, and its name where only words fit. */
+export interface TypedRefs { show: (kind: 'file' | 'chat', n: number) => ReactNode; nameOf: (kind: 'file' | 'chat', n: number) => string }
+const Refs = createContext<TypedRefs | null>(null)
+function Span({ children, className, ...rest }: { children?: ReactNode; className?: string }) {
+  const refs = useContext(Refs)
+  const ref = /^(file|chat):(\d+)$/.exec(String((rest as any)['data-ref'] ?? ''))
+  return ref ? refs?.show(ref[1] as 'file' | 'chat', Number(ref[2])) : <span className={className}>{children}</span>
+}
+
 const components = (closed: boolean): Components => ({
   figure: Placed,
+  span: Span,
   a: ({ href, children }) => <Link href={href}>{children}</Link>,
   img: ({ src, alt }) => (src ? <a href={String(src)} target="_blank" rel="noopener noreferrer">[image: {alt || src}]</a> : null),
   pre: ({ children, ...rest }) => {
@@ -261,6 +272,20 @@ export function Markdown({ text, live = false, notes = false, pictures = NO_PICT
     </div>
   )
 }
+
+/** A message the owner sent, or a margin note's text: Markdown that keeps what they typed as they see it (lib/typed). */
+export const TypedMarkdown = memo(function TypedMarkdown({ text, refs }: { text: string; refs: TypedRefs }) {
+  const titles = useChatTitles()
+  const shown = useMemo(() => typedMarkdown(linkChats(text, titles)), [text, titles])
+  return (
+    <Refs value={refs}>
+      <div className="md typed">
+        <ReactMarkdown remarkPlugins={[remarkGfm, [remarkTyped, refs]]} urlTransform={urlTransform} components={TYPED_COMPONENTS}>{shown}</ReactMarkdown>
+      </div>
+    </Refs>
+  )
+})
+const TYPED_COMPONENTS = components(true)
 
 export function useChatTitles(): Map<string, string> {
   const sessions = useStore((s) => s.sessions)

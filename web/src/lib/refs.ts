@@ -23,8 +23,6 @@ export function segments(text: string): Seg[] {
   return out
 }
 
-export const hasRefs = (text: string) => new RegExp(SENT.source).test(text)
-
 /** A sent message's text with names in place of its refs (a one-line preview, text taken back to edit). */
 export function plainRefs(text: string, files: { name: string }[], chats: ChatRef[]): string {
   return text.replace(SENT, (all, kind: string, n: string) => {

@@ -51,7 +51,6 @@ import androidx.compose.foundation.text.contextmenu.modifier.filterTextContextMe
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -84,6 +83,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerId
@@ -106,7 +106,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.krewd.R
 import app.krewd.data.PendingFile
-import app.krewd.data.Refs
 import app.krewd.data.ReplyNote
 import app.krewd.data.UserItem
 import kotlin.math.abs
@@ -569,7 +568,7 @@ private fun NoteCard(
 
 /** A sent message's notes, as quote cards in its bubble, with the files placed in them; tap one to jump to the part it quotes. */
 @Composable
-fun SentNotes(item: UserItem, ink: Color, known: (String) -> Boolean, onOpenChat: (String) -> Unit, onJump: (ReplyNote) -> Unit) {
+fun SentNotes(item: UserItem, ink: Color, paper: Color, known: (String) -> Boolean, onOpenChat: (String) -> Unit, onJump: (ReplyNote) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         item.notes.forEachIndexed { i, note ->
             val tone = noteColor(i + 1)
@@ -593,12 +592,9 @@ fun SentNotes(item: UserItem, ink: Color, known: (String) -> Boolean, onOpenChat
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (Refs.hasSentRefs(note.note)) {
-                    ProvideTextStyle(MaterialTheme.typography.bodyMedium) {
-                        PlacedText(remember(note.note) { Refs.segments(note.note) }, item.attachments, item.chats, known, ink, onOpenChat)
-                    }
-                } else if (note.note.isNotBlank()) {
-                    Text(note.note, style = MaterialTheme.typography.bodyMedium, color = ink)
+                if (note.note.isNotBlank()) {
+                    // A tap anywhere on a note jumps, so its text cannot be selected.
+                    TypedMarkdown(note.note, item.attachments, item.chats, known, ink, Color(0x22000000).compositeOver(paper), onOpenChat, small = true, selectable = false)
                 }
             }
         }

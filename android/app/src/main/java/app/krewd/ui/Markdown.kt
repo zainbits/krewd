@@ -1,5 +1,5 @@
 /**
- * Markdown rendering for agent replies, built on commonmark-java (with GFM tables, strikethrough
+ * Markdown rendering for agent replies and the owner's messages (TypedText.kt), built on commonmark-java (with GFM tables, strikethrough
  * and autolinks) and drawn with Compose Material 3.
  *
  * Renders headings, paragraphs, bullet and ordered lists (nested, tight or loose), block quotes,
@@ -79,6 +79,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -125,6 +126,9 @@ private val parser: Parser = Parser.builder()
 
 /** Parses agent Markdown, after [listBreaks] so numbered lists under a label line stay lists. */
 private fun parse(text: String): Node = parser.parse(listBreaks(text))
+
+/** Parses the owner's own text, to be finished by [finishTyped]. */
+internal fun parseTyped(text: String): Node = parser.parse(typedMarkdown(text))
 
 private val ORDERED_START = Regex("^\\d{1,9}[.)] ")
 private val LIST_MARKER = Regex("^\\s*([-*+]|\\d{1,9}[.)])( |$)")
@@ -224,6 +228,10 @@ private fun faded(base: AnnotatedString, fade: (Int) -> Float, color: Color): An
         spans.forEach { (from, to, a) -> addStyle(SpanStyle(color = color.copy(alpha = color.alpha * a)), from, to) }
     }.toAnnotatedString()
 }
+
+/** An already parsed text, which takes no margin notes. */
+@Composable
+internal fun MarkdownTree(document: Node) = Markdown(document, Modifier, notes = false)
 
 @Composable
 private fun Markdown(document: Node, modifier: Modifier, notes: Boolean) {
@@ -463,6 +471,7 @@ private fun ListView(list: ListBlock, style: MdStyle, depth: Int, noteId: String
     val start = (list as? OrderedList)?.markerStartNumber ?: 1
     val bullet = when (depth % 3) { 0 -> "•"; 1 -> "◦"; else -> "▪" }
     val itemGap = if (list.isTight) 2.dp else 8.dp
+    val typed = LocalTyped.current != null
     Column(verticalArrangement = Arrangement.spacedBy(itemGap)) {
         list.children().forEachIndexed { index, item ->
             val itemId = noteId?.let { "$it.${noteFrom + index}" }
@@ -475,7 +484,7 @@ private fun ListView(list: ListBlock, style: MdStyle, depth: Int, noteId: String
                         textAlign = TextAlign.End,
                         modifier = Modifier.widthIn(min = 18.dp).padding(end = 8.dp),
                     )
-                    Box(Modifier.weight(1f)) {
+                    Box(Modifier.weight(1f, fill = !typed)) {
                         Blocks(item, style, depth + 1, gap = if (list.isTight) 4.dp else 8.dp, itemNoteId = itemId)
                     }
                 }
@@ -489,8 +498,7 @@ private fun ListView(list: ListBlock, style: MdStyle, depth: Int, noteId: String
 private fun Quote(quote: BlockQuote, style: MdStyle, depth: Int) {
     val bar = MaterialTheme.colorScheme.primary
     Box(
-        Modifier
-            .fillMaxWidth()
+        (if (LocalTyped.current == null) Modifier.fillMaxWidth() else Modifier)
             .clip(RoundedCornerShape(topEnd = 10.dp, bottomEnd = 10.dp))
             .background(MaterialTheme.colorScheme.surfaceContainerLow)
             .drawBehind { drawRect(bar, size = Size(3.dp.toPx(), size.height)) }
@@ -606,12 +614,15 @@ private fun Table(table: TableBlock, style: MdStyle, noteId: String? = null) {
     val headerText = text.copy(fontWeight = FontWeight.Bold)
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
+    val typed = LocalTyped.current
     val widths = remember(rows, text, density) {
         val capPx = with(density) { TABLE_MAX_COLUMN.roundToPx() }
         val px = IntArray(columns)
         for (line in rows) line.cells.forEachIndexed { i, (cell, content) ->
             val measured = measurer.measure(content, style = if (line.header || cell.isHeader) headerText else text, softWrap = false, maxLines = 1)
-            px[i] = maxOf(px[i], minOf(measured.size.width + 1, capPx))
+            // A picture or chip in the owner's text is wider than the character that stands for it.
+            val refs = typed?.let { look -> content.refIds().sumOf { id -> look.refs.inline[id]?.let { with(density) { it.placeholder.width.roundToPx() } } ?: 0 } } ?: 0
+            px[i] = maxOf(px[i], minOf(measured.size.width + refs + 1, capPx))
         }
         px.map { with(density) { it.toDp() } + 16.dp }
     }
@@ -626,7 +637,7 @@ private fun Table(table: TableBlock, style: MdStyle, noteId: String? = null) {
     }
     val rowMarks = rowIds.map { id -> if (id == null || hooks == null || item == null) emptyList() else hooks.marks["$item#$id"].orEmpty() }
     val gutter = rowMarks.any { it.isNotEmpty() }
-    Box(Modifier.fillMaxWidth().horizontalScroll(scroll)) {
+    Box((if (typed == null) Modifier.fillMaxWidth() else Modifier).horizontalScroll(scroll)) {
         Column(Modifier.clip(shape).border(1.dp, colors.outlineVariant, shape)) {
             rows.forEachIndexed { r, line ->
                 val header = line.header
@@ -684,10 +695,12 @@ private fun Table(table: TableBlock, style: MdStyle, noteId: String? = null) {
 private const val CODE_TAG = "code-span"
 private const val CODE_PAD = "\u2009"
 private val CODE_RADIUS = 4.dp
+private const val COMMAND_TAG = "command"
 
 /**
  * [Text] that draws a rounded background behind inline code spans (a span background is a sharp rectangle).
- * Each wrapped line of a span gets its own rounded piece.
+ * Each wrapped line of a span gets its own rounded piece. In the owner's text, commands get their pill, and the files
+ * and chats placed in it stand in the line (PlacedText.kt).
  */
 @Composable
 private fun MdText(
@@ -698,15 +711,37 @@ private fun MdText(
     modifier: Modifier = Modifier,
     textAlign: TextAlign = TextAlign.Unspecified,
 ) {
+    val typed = LocalTyped.current
+    val refs = remember(text, typed != null) { if (typed != null) text.refIds() else emptyList() }
+    if (typed != null && refs.isNotEmpty()) {
+        val roomy = remember(text, style.lineHeight) { text.withRoomForRefs(style.lineHeight) }
+        MarkedText(roomy, style.copy(lineHeight = TextUnit.Unspecified), color, codeBackground, modifier, textAlign, typed, refs)
+    } else {
+        MarkedText(text, style, color, codeBackground, modifier, textAlign, typed, refs)
+    }
+}
+
+@Composable
+private fun MarkedText(
+    text: AnnotatedString,
+    style: TextStyle,
+    color: Color,
+    codeBackground: Color,
+    modifier: Modifier,
+    textAlign: TextAlign,
+    typed: TypedLook?,
+    refs: List<String>,
+) {
     val spans = remember(text) { text.getStringAnnotations(CODE_TAG, 0, text.length) }
-    if (spans.isEmpty()) {
+    val commands = remember(text) { text.getStringAnnotations(COMMAND_TAG, 0, text.length).map { it.start until it.end } }
+    if (spans.isEmpty() && commands.isEmpty() && refs.isEmpty()) {
         Text(text, modifier = modifier, style = style, color = color, textAlign = textAlign)
         return
     }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
     Text(
         text,
-        modifier = modifier.drawBehind {
+        modifier = modifier.then(if (typed != null && refs.isNotEmpty()) Modifier.refTaps({ layout }, refs, typed.refs.taps) else Modifier).commandPills(layout, commands, typed?.pill ?: Color.Transparent).drawBehind {
             val l = layout ?: return@drawBehind
             val radius = CornerRadius(CODE_RADIUS.toPx())
             val em = (style.fontSize.takeIf { it.isSpecified }?.toPx() ?: 16.sp.toPx()) * 0.9f
@@ -734,6 +769,7 @@ private fun MdText(
         style = style,
         color = color,
         textAlign = textAlign,
+        inlineContent = typed?.refs?.inline.orEmpty(),
         onTextLayout = { layout = it },
     )
 }
@@ -767,6 +803,8 @@ private fun AnnotatedString.Builder.appendInline(node: Node, style: MdStyle) {
         is SoftLineBreak -> append(' ')
         is HardLineBreak -> append('\n')
         is HtmlInline -> append(node.literal.orEmpty())
+        is RefNode -> appendRef(node.id)
+        is CommandNode -> withAnnotation(COMMAND_TAG, "") { withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(node.literal) } }
         else -> appendInlines(node, style)
     }
 }

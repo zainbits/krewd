@@ -35,8 +35,6 @@ object Refs {
         return text.substring(0, to) + put + text.substring(to) to to + put.length
     }
 
-    fun hasSentRefs(text: String) = SENT.containsMatchIn(text)
-
     /** A sent message's text in parts: plain text and refs, in order. */
     fun segments(text: String): List<Seg> {
         val out = ArrayList<Seg>()

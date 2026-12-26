@@ -312,6 +312,10 @@ Files are saved as `~/.krewd/common/attachments/<first 8 characters of the sessi
 
 `GET /api/attachments/{name}` returns a sent file again by the file name of its `path` (the app shows sent pictures with it); any other name is 404.
 
+### Markdown in the owner's messages
+
+Both apps draw a sent message's `text`, and the text of its `notes`, as Markdown (GitHub flavour); the agent gets it as it was typed. What was typed stays as the owner saw it in the box: every line break is one, a line's indent is kept (outside code too), a line right under a list or a quote is its own, a rule (`---`) under a line does not make that line a heading, link definitions and HTML are plain text. The rules live twice, web `lib/typed.ts` and Android `ui/TypedText.kt`, with the same test cases: change both.
+
 ### Files and chats placed in the text
 
 A message's `text` may place its files and @ chats where the owner put them: `[[file:N]]` and `[[chat:N]]` are the N-th (from 0) of that message's own `attachments` and `chats`, in the order sent (`refs.py`). The server stores the text against the chats it kept (an unknown chat, the chat itself or a repeat is dropped and its ref with it; a side session's parent, put first, moves the rest one along) and takes out refs to files that were not sent. The `user` event carries the stored text, and the apps show each ref as a picture, file or chat chip in the line. The agent reads the file's path or `"<title>" (chat id <id>)` in that spot, as one sentence; only files and chats the text does not place are listed after it as before. A margin note's `note` places them the same way, from the same lists. Previews, titles and `krewd chat history` read them as names or paths. Clients write their own keys in an unsent draft (`[[file:<key>]]`, `[[chat:<id>]]`) and change them to positions when sending.
