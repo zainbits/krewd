@@ -11,19 +11,24 @@
  * say where each one is.
  *
  * With [edit] it edits a queued message instead: the same box over the edit's own draft, with Save in place of Send.
+ *
+ * It grows upwards with its text, 7 lines in a chat, and then only the text scrolls; from 4 lines on it has a header to
+ * make it as high as the chat or fold it into one bar ([size], MessageBox.tsx). As a [sheet] (a new task) it grows as far
+ * as there is room, and the text sits on a card of its own.
  */
-import { createContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { ArrowUp, Check, Paperclip, Stop, File as FileIcon, CaretDown, ArrowsInSimple, Image as ImageIcon, Plus, Camera, X } from '@phosphor-icons/react'
-import type { AgentCommand, ChatRef, EngineInfo, Session } from '../lib/models'
+import { createContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
+import { ArrowUp, Check, Paperclip, Stop, File as FileIcon, CaretDown, Image as ImageIcon, Plus, Camera, X } from '@phosphor-icons/react'
+import type { AgentCommand, ChatRef, Session } from '../lib/models'
 import { prunePictures, readPicture, savePicture } from '../lib/cache'
 import { clearDraft, placesFile, readDraft, writeDraft, type Draft } from '../lib/draft'
 import { store, useStore, type Upload } from '../lib/store'
 import { isTouch } from '../lib/device'
 import { bytes } from '../lib/format'
 import { CrewFace, lookFor } from './CrewFace'
-import { Button, Chip, IconButton, Menu, MenuItem, Pill, PopCard, Popover } from './kit'
+import { Chip, IconButton, Menu, MenuItem, Pill, Popover, cx } from './kit'
 import { CameraDialog } from './Camera'
 import { openLightbox } from './Lightbox'
+import { BoxHeader, HEADER_LINES, MiniBar, type BoxSize } from './MessageBox'
 import { RefInput, type RefInputHandle } from './RefInput'
 import { draftRefs, draftWords, outgoing } from '../lib/refs'
 
@@ -71,7 +76,11 @@ function suggestAt(before: string): Suggest | null {
   return null
 }
 
+/** What the screen round a message box needs from it. */
+export interface ComposerHandle { focus: () => void }
+
 export function Composer(props: {
+  handle?: Ref<ComposerHandle>
   draftId: string
   /** The text when nothing is saved for this draft yet (a proposal's message). */
   initialText?: string
@@ -80,9 +89,25 @@ export function Composer(props: {
   busy?: boolean
   steering?: boolean
   commands?: AgentCommand[]
-  context?: { used: number; size: number } | null
-  steps?: number | null
-  left?: ReactNode
+  /** The agent pill, in the row of buttons (none while a queued message is edited). */
+  pill?: ReactNode
+  /** In a chat: how much room the box takes, and [title] for its header. [linked]: in the header at full height. */
+  size?: BoxSize
+  onSize?: (size: BoxSize) => void
+  /** Out of the minimised bar, back to the size it had. */
+  onReopen?: () => void
+  title?: string
+  linked?: ReactNode
+  /** What waits besides the text, for the minimised bar: "2 notes". */
+  extras?: string[]
+  /** A new task's box: its text on a card, [below] between it and the buttons, [lead] in place of the + (a proposal takes no files). */
+  sheet?: boolean
+  below?: ReactNode
+  lead?: ReactNode
+  /** Right before Send. */
+  aside?: ReactNode
+  /** The caret went into one of its texts. */
+  onWriting?: () => void
   /** Shown inside the composer's glass above the text (the chat's waiting messages): one surface, no seam. */
   head?: ReactNode
   sendLabel?: string
@@ -91,9 +116,6 @@ export function Composer(props: {
   notes?: string[]
   onSend: (text: string, uploads: Upload[], chats: ChatRef[], delivery: string | null, notes: string[]) => boolean | void | Promise<boolean | void>
   onStop?: () => void
-  /** Compacts the chat's context (the ring's card offers it); [compactNative]: the agent's own /compact. */
-  onCompact?: () => void
-  compactNative?: boolean
   excludeChat?: string
   /** Text put back into the composer (a queued message taken back to edit), each time [n] changes. */
   inject?: { text: string; n: number; replace?: boolean } | null
@@ -105,12 +127,11 @@ export function Composer(props: {
   /** The draft's words (without its files and chats), each time they change: a saved prompt's Save offers them. */
   onWords?: (words: string) => void
 }) {
-  const { draftId, busy, notes = NO_NOTES } = props
+  const { draftId, busy, notes = NO_NOTES, size = 'auto' } = props
   const [draft, setDraft] = useState<Draft>(() => readDraft(draftId, props.initialText, notes))
   const [pending, setPending] = useState<Pending[]>([])
   const [delivery, setDelivery] = useState<string>(props.steering ? 'steer' : 'queue')
   const [deliveryOpen, setDeliveryOpen] = useState(false)
-  const [contextOpen, setContextOpen] = useState(false)
   const [addOpen, setAddOpen] = useState(false)
   const [camera, setCamera] = useState(false)
   const [suggest, setSuggest] = useState<Suggest | null>(null)
@@ -121,6 +142,7 @@ export function Composer(props: {
   /** The field the caret is or last was in: a note's, else (null, or that note is gone) the composer's text. */
   const field = useRef<(() => RefInputHandle | null) | null>(null)
   const caretBox = () => field.current?.() ?? area.current
+  const [lines, setLines] = useState(1)
   const fileInput = useRef<HTMLInputElement>(null)
   const photoInput = useRef<HTMLInputElement>(null)
   const sessions = useStore((s) => s.sessions)
@@ -141,6 +163,16 @@ export function Composer(props: {
   }, [props.inject?.n]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (!props.steering && delivery === 'steer') setDelivery('queue') }, [props.steering, delivery])
   useEffect(() => { if (props.autoFocus) area.current?.focus() }, [draftId, props.autoFocus])
+
+  useImperativeHandle(props.handle, () => ({ focus: () => area.current?.focus() }))
+  // Another size: the caret stays in sight, and a box opened again goes on where it was.
+  const sizeBefore = useRef(size)
+  useLayoutEffect(() => {
+    if (sizeBefore.current === size) return
+    if (sizeBefore.current === 'mini') area.current?.focus()
+    sizeBefore.current = size
+    area.current?.reveal()
+  }, [size])
 
   // Pictures not in this page yet, got once each for their places in the text: a queued message's own from the server,
   // unsent ones (after a reload) from this browser's copy.
@@ -221,6 +253,8 @@ export function Composer(props: {
   const hasDraft = !!draftWords(draft.text) || placedUploads.length > 0 || draft.chats.some((c) => placed.has(`chat:${c.id}`))
   const uploading = placedPending.some((p) => !p.error)
   const refused = placedPending.some((p) => p.error)
+  // Nothing written any more: an ordinary box again.
+  useEffect(() => { if (!hasDraft && size !== 'auto') props.onSize?.('auto') }, [hasDraft]) // eslint-disable-line react-hooks/exhaustive-deps
   const edit = props.edit
   const changed = !edit || edit.changed || draftSignature(outgoing(draft.text, draft.uploads, draft.chats, notes)) !== edit.was
   const stop = busy && !hasDraft && !props.canSendEmpty && !!props.onStop
@@ -254,6 +288,7 @@ export function Composer(props: {
       if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) { e.preventDefault(); choose(pick); return }
       if (e.key === 'Escape') { e.preventDefault(); setSuggest(null); return }
     }
+    if (e.key === 'Escape' && size === 'full') { e.preventDefault(); e.stopPropagation(); props.onSize?.('auto'); return }
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !isTouch()) {
       e.preventDefault()
       void send()
@@ -291,11 +326,15 @@ export function Composer(props: {
     renderRef, addFiles, focused: (box) => { field.current = box }, focusText: () => area.current?.focus(),
   }
 
-  const ring = props.context && props.context.size > 0 ? Math.min(1, props.context.used / props.context.size) : null
-
+  const full = size === 'full'
+  const header = !!props.onSize && size !== 'mini' && (full || lines >= HEADER_LINES)
+  const files = placedUploads.length + placedPending.length
   return (
     <div
-      className={`composer${dragging ? ' dragging' : ''}${edit ? ' editing' : ''}`}
+      className={cx('composer', dragging && 'dragging', edit && 'editing', props.sheet && 'sheet', header && 'grown', size)}
+      // Its buttons and menus leave the caret (and a phone's keyboard) where it is.
+      onMouseDown={(e) => { if (!(e.target as Element).closest('input, textarea, select, [contenteditable]')) e.preventDefault() }}
+      onFocus={(e) => { if ((e.target as HTMLElement).isContentEditable) props.onWriting?.() }}
       onKeyDown={edit && ((e) => {
         if (e.key === 'Escape' && !e.defaultPrevented && (e.target as HTMLElement).isContentEditable) { e.stopPropagation(); edit.onCancel(changed) }
       })}
@@ -308,7 +347,10 @@ export function Composer(props: {
         if (e.dataTransfer.files.length) addFiles(e.dataTransfer.files)
       }}
     >
-      <ComposerFiles.Provider value={forNotes}>{props.head}</ComposerFiles.Provider>
+      {size === 'mini' && <MiniBar words={draftWords(draft.text)} extras={[...(props.extras ?? []), ...(files ? [files === 1 ? '1 file' : `${files} files`] : [])]} onOpen={() => props.onReopen?.()} />}
+      {header && <BoxHeader title={props.title ?? ''} full={full} extra={full && props.linked} onSize={(to) => props.onSize!(to)} />}
+      {/* At full height only the message itself counts; the head stays with a queued message being edited. */}
+      <div className="composer-head" hidden={full && !edit}><ComposerFiles.Provider value={forNotes}>{props.head}</ComposerFiles.Provider></div>
       {suggest && matches.length > 0 && (
         <div className="suggest" role="listbox">
           {matches.map((m: any, i) => (
@@ -332,22 +374,23 @@ export function Composer(props: {
         onFocus={() => { field.current = null }}
         onFiles={(files) => addFiles(files, area.current)}
         renderRef={(kind, key) => renderRef(kind, key, () => removeRef(kind, key))}
+        onLines={setLines}
       />
+      {props.below}
       <div className="composer-row">
-        <Popover open={addOpen} onClose={() => setAddOpen(false)} placement="up-start"
+        {props.lead ?? <Popover open={addOpen} onClose={() => setAddOpen(false)} placement="up-start"
           trigger={<IconButton label="Add a photo or files" active={addOpen} className={addOpen ? 'turned' : ''} onClick={() => setAddOpen(!addOpen)}><Plus /></IconButton>}>
           <Menu>
             <MenuItem icon={<Camera />} onClick={() => { setAddOpen(false); if (isTouch()) photoInput.current?.click(); else setCamera(true) }}>Camera</MenuItem>
             <MenuItem icon={<Paperclip />} onClick={() => { setAddOpen(false); fileInput.current?.click() }}>Attach files</MenuItem>
           </Menu>
-        </Popover>
+        </Popover>}
         <input ref={fileInput} type="file" multiple hidden onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = '' }} />
         {/* A phone's own camera app takes the photo. */}
         <input ref={photoInput} type="file" accept="image/*" capture="environment" hidden onChange={(e) => { if (e.target.files) addFiles(e.target.files); e.target.value = '' }} />
         {camera && <CameraDialog onClose={() => { setCamera(false); caretBox()?.focus() }} onPhoto={(file) => { setCamera(false); addFiles([file]) }} />}
-        {props.left}
-        {props.steps ? <span className="steps-pill"><span className="shimmer">{props.steps === 1 ? '1 step' : `${props.steps} steps`}</span></span> : null}
-        <span className="grow" />
+        {props.pill}
+        {!props.pill && <span className="grow" />}
         {busy && (hasDraft || props.canSendEmpty) && (
           <Popover open={deliveryOpen} onClose={() => setDeliveryOpen(false)} placement="up-end"
             trigger={<Pill onClick={() => setDeliveryOpen(!deliveryOpen)}>{DELIVERY.find((d) => d.id === delivery)?.label} <CaretDown /></Pill>}>
@@ -358,26 +401,8 @@ export function Composer(props: {
             </Menu>
           </Popover>
         )}
-        {ring !== null && props.context && (
-          <Popover
-            placement="up-end"
-            open={contextOpen}
-            onClose={() => setContextOpen(false)}
-            trigger={
-              <button className="ring" title={`Context ${Math.round(ring * 100)}% used`} onClick={() => setContextOpen(!contextOpen)} aria-expanded={contextOpen}>
-                <svg viewBox="0 0 36 36" width={26} height={26}>
-                  <circle cx={18} cy={18} r={15} className="ring-track" />
-                  <circle cx={18} cy={18} r={15} className={`ring-fill ${tone(ring)}`} strokeDasharray={`${ring * 94.2} 94.2`} />
-                </svg>
-                <span>{Math.round(ring * 100)}</span>
-              </button>
-            }
-          >
-            <ContextCard used={props.context.used} size={props.context.size} native={!!props.compactNative}
-              onCompact={props.onCompact ? () => { setContextOpen(false); props.onCompact!() } : undefined} />
-          </Popover>
-        )}
         {edit && !edit.passed && !isTouch() && <span className="keys small muted nowrap"><kbd>Esc</kbd> cancel · <kbd>Enter</kbd> save</span>}
+        {props.aside}
         {edit ? (
           <button className={`send wide${canSend ? ' on' : ''}`} disabled={!canSend} onMouseDown={(e) => e.preventDefault()} onClick={() => void send()}
             title={refused ? 'Remove the file that could not be uploaded' : uploading ? 'Waiting for the upload' : !changed && !edit.passed ? 'Nothing changed yet' : undefined}>
@@ -390,26 +415,3 @@ export function Composer(props: {
     </div>
   )
 }
-
-const tone = (f: number) => (f > 0.85 ? 'hot' : f > 0.6 ? 'warm' : '')
-
-/** The context ring's card (the app's ContextCard): tokens used, left and the window, and Compact now. */
-function ContextCard({ used, size, native, onCompact }: { used: number; size: number; native: boolean; onCompact?: () => void }) {
-  const f = Math.min(1, Math.max(0, used / size))
-  return (
-    <PopCard label="Context" title="Context" aside={<b className={`tone ${tone(f)}`}>{Math.round(f * 100)}%</b>}>
-      <div className="bar"><span className={tone(f)} style={{ width: `${f * 100}%` }} /></div>
-      <div className="token-line"><span>Used</span><span className="mono">{used.toLocaleString()}</span></div>
-      <div className="token-line"><span>Left</span><span className="mono">{Math.max(0, size - used).toLocaleString()}</span></div>
-      <div className="token-line"><span>Window</span><span className="mono">{size.toLocaleString()}</span></div>
-      {onCompact && (
-        <>
-          <Button full icon={<ArrowsInSimple />} onClick={onCompact}>Compact now</Button>
-          <div className="small muted">{native ? "Runs the agent's /compact after this turn." : 'A fresh session takes over after this turn.'}</div>
-        </>
-      )}
-    </PopCard>
-  )
-}
-
-export type { EngineInfo }

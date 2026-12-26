@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
@@ -39,12 +38,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import app.krewd.R
 import app.krewd.data.ConfigChoice
 import app.krewd.data.ConfigOption
 import app.krewd.data.EngineInfo
@@ -53,9 +52,13 @@ import kotlin.math.roundToInt
 /** One agent in a picker: who it is, how it looks, what it is doing, and a short note ("2 running"). */
 data class CrewMember(val engine: EngineInfo, val look: KrewdLook, val state: FaceState, val note: String)
 
-/** Agents as tiles with their faces; the picked one is outlined. */
+/** Agents as tiles with their faces; the picked one is outlined. [compact]: one line each, for the bottom panel. */
 @Composable
-fun CrewPicker(members: List<CrewMember>, selected: String?, onPick: (String) -> Unit, modifier: Modifier = Modifier) {
+fun CrewPicker(members: List<CrewMember>, selected: String?, onPick: (String) -> Unit, modifier: Modifier = Modifier, compact: Boolean = false) {
+    if (compact) {
+        CompactCrew(members, selected, onPick, modifier)
+        return
+    }
     val scroll = members.size > 3
     Row(
         modifier.fillMaxWidth().then(if (scroll) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
@@ -99,6 +102,39 @@ fun CrewPicker(members: List<CrewMember>, selected: String?, onPick: (String) ->
     }
 }
 
+@Composable
+private fun CompactCrew(members: List<CrewMember>, selected: String?, onPick: (String) -> Unit, modifier: Modifier) {
+    val scroll = members.size > 2
+    Row(
+        modifier.fillMaxWidth().then(if (scroll) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        members.forEach { m ->
+            CompactTile(m.engine.id == selected, enabled = true, onClick = { onPick(m.engine.id) }, modifier = if (scroll) Modifier else Modifier.weight(1f)) {
+                CrewFace(m.look, m.state, 26.dp, description = m.state.label)
+                Text(m.engine.name, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+/** One choice in the bottom panel: a line tall, outlined when picked. */
+@Composable
+private fun CompactTile(picked: Boolean, enabled: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(16.dp),
+        color = if (picked) colors.secondaryContainer else colors.surfaceContainerHighest,
+        contentColor = if (picked) colors.onSecondaryContainer else colors.onSurface,
+        border = if (picked) BorderStroke(2.dp, colors.primary) else null,
+        modifier = modifier.height(44.dp).semantics { this.selected = picked },
+    ) {
+        Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { content() }
+    }
+}
+
 /** "Default" means the agent asks before acting; say that instead. */
 private fun modeLabel(name: String?): String = when {
     name == null -> "Ask first"
@@ -116,38 +152,15 @@ fun settingsSummary(options: List<ConfigOption>, selected: (ConfigOption) -> Str
     return out
 }
 
-/** The settings line: labelled values side by side, one tap opens the settings. */
+/** A section heading in a sheet; on glass it is the bottom panel's bold small caps in the glass's ink. */
 @Composable
-fun SettingsLine(values: List<Pair<String, String>>, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-        modifier = modifier.fillMaxWidth(),
-    ) {
-        Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 11.dp, bottom = 11.dp), verticalAlignment = Alignment.CenterVertically) {
-            values.forEachIndexed { i, (label, value) ->
-                if (i > 0) Box(Modifier.padding(horizontal = 12.dp).width(1.dp).height(30.dp).background(MaterialTheme.colorScheme.outlineVariant))
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-                    Text(value, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-            }
-            Icon(painterResource(R.drawable.ic_chevron_right_24), contentDescription = "Change settings", tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
-}
-
-/** A section heading in a sheet; on glass it is the quick panel's bold small caps in the glass's ink. */
-@Composable
-fun SheetLabel(text: String, modifier: Modifier = Modifier, trailing: String? = null) {
+fun SheetLabel(text: String, modifier: Modifier = Modifier, trailing: String? = null, compact: Boolean = false) {
     val onGlass = LocalOnGlass.current
     val ink = if (onGlass) LocalContentColor.current.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant
-    Row(modifier.fillMaxWidth().padding(top = 18.dp, bottom = 8.dp, start = 4.dp, end = 4.dp)) {
+    Row(modifier.fillMaxWidth().padding(top = if (compact) 12.dp else 18.dp, bottom = if (compact) 6.dp else 8.dp, start = 4.dp, end = 4.dp)) {
         Text(
             if (onGlass) text.uppercase() else text,
-            style = MaterialTheme.typography.labelLarge,
+            style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
             fontWeight = if (onGlass) FontWeight.Bold else null,
             letterSpacing = if (onGlass) androidx.compose.ui.unit.TextUnit(0.8f, androidx.compose.ui.unit.TextUnitType.Sp) else androidx.compose.ui.unit.TextUnit.Unspecified,
             color = ink,
@@ -158,7 +171,7 @@ fun SheetLabel(text: String, modifier: Modifier = Modifier, trailing: String? = 
 }
 
 /**
- * Models as cards that scroll sideways, the picked one outlined: the chat title's quick panel, the new-task
+ * Models as cards that scroll sideways, the picked one outlined: the bottom panel of a chat, the new-task
  * sheet, chat settings and the routine editor all pick models this way. Cards are solid so they read on glass.
  */
 @Composable
@@ -208,6 +221,53 @@ fun ModelCards(
     }
 }
 
+/** The models in the bottom panel: their names in a row that scrolls sideways, and what the agent says of the picked one. */
+@Composable
+private fun CompactModels(option: ConfigOption, selected: String?, enabled: Boolean, onPick: (String) -> Unit) {
+    val picked = option.choices.indexOfFirst { it.value == selected }
+    val list = androidx.compose.foundation.lazy.rememberLazyListState(initialFirstVisibleItemIndex = (picked - 1).coerceAtLeast(0))
+    androidx.compose.foundation.lazy.LazyRow(state = list, modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(option.choices.size, key = { option.choices[it].value }) { i ->
+            val choice = option.choices[i]
+            CompactTile(i == picked, enabled, onClick = { if (i != picked) onPick(choice.value) }) {
+                Text(choice.name, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+        }
+    }
+    option.choices.getOrNull(picked)?.let { c -> c.description?.takeIf { it.isNotBlank() && it != c.name } }?.let {
+        Text(
+            it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(start = 4.dp, top = 6.dp),
+        )
+    }
+}
+
+/** A short list as one bar of segments, the picked one filled (the bottom panel's effort and approvals, and its tabs). */
+@Composable
+fun PanelSegments(labels: List<String>, picked: Int, onPick: (Int) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, quiet: Boolean = false) {
+    val colors = MaterialTheme.colorScheme
+    Row(modifier.fillMaxWidth().background(if (quiet) colors.surfaceContainerHigh else colors.surfaceContainerHighest, RoundedCornerShape(16.dp)).padding(4.dp)) {
+        labels.forEachIndexed { i, label ->
+            val on = i == picked
+            Surface(
+                onClick = { if (!on) onPick(i) },
+                enabled = enabled,
+                shape = RoundedCornerShape(12.dp),
+                color = if (!on) androidx.compose.ui.graphics.Color.Transparent else if (quiet) colors.secondaryContainer else colors.primary,
+                contentColor = if (!on) colors.onSurface else if (quiet) colors.onSecondaryContainer else colors.onPrimary,
+                modifier = Modifier.weight(1f).height(38.dp).semantics { selected = on },
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(label, style = MaterialTheme.typography.labelLarge, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
+
+/** Whether these names fit side by side in [PanelSegments] on a phone. */
+private fun fitSegments(names: List<String>) = names.size in 2..6 && names.sumOf { it.length + 3 } <= 50
+
 /** A solid card around a control on glass (a slider, segmented buttons), so it does not melt into the glass. */
 @Composable
 private fun OnGlassCard(content: @Composable () -> Unit) {
@@ -232,6 +292,8 @@ fun ColumnScope.AgentOptions(
     onPick: (ConfigOption, String) -> Unit,
     autoApprove: Boolean,
     onAutoApprove: (Boolean) -> Unit,
+    /** The bottom panel's lower controls, so most of them fit in the keyboard's height. */
+    compact: Boolean = false,
 ) {
     ConfigOption.ordered(options).forEach { option ->
         val toggle = toggleOf(option)
@@ -246,9 +308,13 @@ fun ColumnScope.AgentOptions(
             "mode" -> "Approvals"
             else -> option.name
         }
-        SheetLabel(label)
+        SheetLabel(label, compact = compact)
         val value = selected(option)
+        val names = option.choices.map { if (option.isMode) modeLabel(it.name) else it.name }
         when {
+            compact && option.category == "model" && option.choices.size > 1 -> CompactModels(option, value, enabled) { onPick(option, it) }
+            compact && option.category != "model" && fitSegments(names) ->
+                PanelSegments(names, option.choices.indexOfFirst { it.value == value }, onPick = { onPick(option, option.choices[it].value) }, enabled = enabled)
             option.category == "model" && option.choices.size > 1 -> ModelCards(option, value, enabled, onPick = { onPick(option, it) })
             option.category == "thought_level" && option.choices.size in 2..7 -> OnGlassCard { StepChoice(option, value, enabled) { onPick(option, it) } }
             option.isMode && option.choices.size <= 4 && option.choices.all { it.name.length <= 14 } -> OnGlassCard { SegmentChoice(option, value, enabled) { onPick(option, it) } }

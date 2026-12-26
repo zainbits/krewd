@@ -1,0 +1,319 @@
+package app.krewd.ui
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import app.krewd.Connection
+import app.krewd.KrewdViewModel
+import app.krewd.LiveInfo
+import app.krewd.LocalKrewdColors
+import app.krewd.R
+import app.krewd.UiState
+import app.krewd.data.ConfigChoice
+import app.krewd.data.LinkState
+import app.krewd.data.LinkedChat
+import app.krewd.data.SessionInfo
+import java.time.Duration
+import java.time.Instant
+import java.time.LocalDate
+import java.time.OffsetDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+/** "Claude · Sonnet 5.5 · High · Ask first": the agent pill as a screen reader says it. */
+fun chatSubtitle(state: UiState, session: SessionInfo): String {
+    val engine = state.engine(session.engine)?.name ?: session.engine
+    val values = settingsSummary(session.config, { it.current }, session.autoApprove, session.modes.firstOrNull { it.id == session.mode }?.name)
+    return (listOf(engine) + values.map { (label, value) -> if (label == "Approvals" && value == "Auto") "Auto-approve" else value }).joinToString(" · ")
+}
+
+/**
+ * The bottom panel of a chat, in the keyboard's place under the message box ([BottomSlot]): everything the chat's
+ * title used to open into, in two tabs. The agent pill opens Agent, the title This chat. It closes with the pill, or
+ * by writing again; nothing in it closes it but what leaves the chat.
+ */
+@Composable
+fun ChatPanel(
+    tab: PanelTab, onTab: (PanelTab) -> Unit, state: UiState, viewModel: KrewdViewModel, session: SessionInfo, linked: List<LinkedChat>,
+    onRename: () -> Unit, onSideSession: () -> Unit, onLeave: () -> Unit,
+) {
+    Column(Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp, top = 12.dp)) {
+        PanelSegments(listOf("Agent", "This chat"), tab.ordinal, onPick = { onTab(PanelTab.entries[it]) }, quiet = true)
+        key(tab) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 16.dp)) {
+                if (tab == PanelTab.Agent) AgentTab(state, viewModel, session) else ChatTab(state, viewModel, session, linked, onRename, onSideSession, onLeave)
+            }
+        }
+    }
+}
+
+/** Who works in this chat and how. Changes apply from the agent's next step. */
+@Composable
+private fun ColumnScope.AgentTab(state: UiState, viewModel: KrewdViewModel, session: SessionInfo) {
+    var switchTo by remember { mutableStateOf<String?>(null) }
+    val online = state.connection is Connection.Online
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    if (state.engines.size > 1) {
+        SheetLabel("Who", compact = true)
+        CrewPicker(crewMembers(state), session.engine, onPick = { if (it != session.engine) switchTo = it }, compact = true)
+    }
+    AgentOptions(
+        options = session.config,
+        selected = { it.current },
+        enabled = online,
+        onPick = { option, value -> viewModel.setConfig(session.id, option.id, value) },
+        autoApprove = session.autoApprove,
+        onAutoApprove = { viewModel.setAutoApprove(session.id, it) },
+        compact = true,
+    )
+    // Agents that only offer the older ACP modes list.
+    if (session.config.none { it.isMode } && session.modes.isNotEmpty()) {
+        SheetLabel("Mode", compact = true)
+        ListChoice(session.modes.map { ConfigChoice(it.id, it.name, it.description) }, session.mode, online) { viewModel.setMode(session.id, it) }
+    }
+    val used = session.contextUsed
+    val size = session.contextSize
+    if (used != null && size != null && size > 0) {
+        val fraction = (used.toFloat() / size).coerceIn(0f, 1f)
+        PanelRow(Modifier.padding(top = 12.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text("Context ${(fraction * 100).toInt()}% used", style = MaterialTheme.typography.titleSmall, color = if (fraction >= 0.7f) contextTone(fraction) else Color.Unspecified)
+                Text("%,d of %,d tokens".format(used, size), style = MaterialTheme.typography.bodySmall, color = quiet)
+                Text(
+                    if (session.compact == "native") "Compact runs the agent's /compact after this turn." else "Compact starts a fresh session after this turn.",
+                    style = MaterialTheme.typography.bodySmall, color = quiet,
+                )
+            }
+            TextButton(onClick = { viewModel.compact(session.id) }, enabled = online) { Text("Compact now") }
+        }
+    }
+    val facts = listOfNotNull(session.agent?.let { "Harness: ${it.label}" }, session.modelUsed?.let { "Last step ran on $it" })
+    if (facts.isNotEmpty()) Text(facts.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = quiet, modifier = Modifier.padding(start = 4.dp, top = 12.dp))
+
+    switchTo?.let { target ->
+        val current = state.engine(session.engine)?.name ?: session.engine
+        val next = state.engine(target)?.name ?: target
+        AlertDialog(
+            onDismissRequest = { switchTo = null },
+            title = { Text("Switch to $next?") },
+            text = {
+                Text("$current writes a short handover, then $next continues in this chat. Each agent keeps its own session: switching back resumes it and briefs it on what it missed.")
+            },
+            confirmButton = { TextButton(onClick = { switchTo = null; viewModel.switchEngine(session.id, target) }) { Text("Switch") } },
+            dismissButton = { TextButton(onClick = { switchTo = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+/** The chat itself: its name, the chats linked to it, and what can be done with it. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ChatTab(
+    state: UiState, viewModel: KrewdViewModel, session: SessionInfo, linked: List<LinkedChat>,
+    onRename: () -> Unit, onSideSession: () -> Unit, onLeave: () -> Unit,
+) {
+    val online = state.connection is Connection.Online
+    val colors = MaterialTheme.colorScheme
+    PanelRow(Modifier.padding(top = 8.dp)) {
+        Column(Modifier.weight(1f)) {
+            Text(session.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            chatStarted(session.createdAt)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant) }
+        }
+        TextButton(onClick = onRename) { Text("Rename") }
+    }
+
+    SheetLabel("Linked chats", compact = true, trailing = if (session.waitingOn.isNotEmpty()) "Waiting on ${session.waitingOn.size}" else null)
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        session.parentId?.let { id ->
+            val parent = state.session(id)
+            LinkedRow(
+                state, parent, "↑ " + (parent?.title ?: session.parentTitle ?: "Parent chat"),
+                if (parent == null) "Parent · not in the list any more" else if (session.returns) "Parent · this chat’s replies go back there" else "Parent",
+                null, onOpen = { onLeave(); viewModel.openChatFrom(id) },
+            )
+            PanelRow(onClick = { viewModel.setReturns(session.id, !session.returns) }.takeIf { online }) {
+                Column(Modifier.weight(1f)) {
+                    Text("Send replies back", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        if (session.returns) "Each reply this chat finishes goes to its parent (a sub-agent)" else "Nothing goes back (a side session)",
+                        style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
+                    )
+                }
+                Switch(checked = session.returns, onCheckedChange = { viewModel.setReturns(session.id, it) }, enabled = online)
+            }
+        }
+        linked.forEach { l ->
+            val (word, ink) = linkWords(l, state.live[l.session.id])
+            LinkedRow(state, l.session, l.session.title, if (l.child) l.session.sideLabel ?: "Side" else "Asked by this chat", word to ink, onOpen = { onLeave(); viewModel.openChatFrom(l.session.id) })
+        }
+        Surface(
+            onClick = onSideSession, shape = PANEL_SHAPE, color = Color.Transparent, border = BorderStroke(1.dp, colors.outlineVariant), modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(Modifier.heightIn(min = 46.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+                Text("+ New side session", style = MaterialTheme.typography.labelLarge)
+            }
+        }
+    }
+
+    SheetLabel("Actions", compact = true)
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp), maxItemsInEachRow = 2) {
+        val tile: @Composable (Int, String, () -> Unit) -> Unit = { icon, label, onClick -> ActionTile(icon, label, Modifier.weight(1f), onClick) }
+        tile(if (session.pinned) R.drawable.ic_unpin_24 else R.drawable.ic_pin_24, if (session.pinned) "Unpin" else "Pin") { viewModel.setPinned(session.id, !session.pinned) }
+        tile(R.drawable.ic_web_24, "Watch the browser") { onLeave(); viewModel.openBrowserAt(session.browserTab?.id) }
+        // Back to Home with the dot on: leaving the chat first, or the open chat would count as seen again.
+        tile(R.drawable.ic_mark_unread_24, "Mark unread") { onLeave(); viewModel.closeSession(); viewModel.markUnread(session.id) }
+        tile(R.drawable.ic_close_24, "Archive") { onLeave(); viewModel.archive(session.id) }
+        session.routineId?.let { routineId ->
+            tile(R.drawable.ic_schedule_24, "Routine") {
+                onLeave()
+                viewModel.closeSession()
+                viewModel.openRoutine(routineId)
+            }
+        }
+    }
+}
+
+private val PANEL_SHAPE = RoundedCornerShape(16.dp)
+
+/** A solid line of the panel: words on the left, a control or nothing on the right. */
+@Composable
+private fun PanelRow(modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val body: @Composable () -> Unit = {
+        Row(Modifier.heightIn(min = 56.dp).padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp), content = content)
+    }
+    if (onClick == null) Surface(shape = PANEL_SHAPE, color = colors.surfaceContainerHighest, modifier = modifier.fillMaxWidth()) { body() }
+    else Surface(onClick = onClick, shape = PANEL_SHAPE, color = colors.surfaceContainerHighest, modifier = modifier.fillMaxWidth()) { body() }
+}
+
+@Composable
+private fun LinkedRow(state: UiState, chat: SessionInfo?, title: String, about: String, status: Pair<String, Color>?, onOpen: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    PanelRow(onClick = onOpen.takeIf { chat != null }) {
+        if (chat != null) CrewFace(lookFor(chat.engine, state.engines), faceOf(chat, state.live[chat.id]), 26.dp)
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Row {
+                Text(about + if (status != null) " · " else "", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                status?.let { (word, ink) -> Text(word, style = MaterialTheme.typography.bodySmall, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            }
+        }
+        if (chat != null) Icon(painterResource(R.drawable.ic_chevron_right_24), contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
+    }
+}
+
+@Composable
+private fun ActionTile(icon: Int, label: String, modifier: Modifier, onClick: () -> Unit) {
+    Surface(onClick = onClick, shape = PANEL_SHAPE, color = MaterialTheme.colorScheme.surfaceContainerHighest, modifier = modifier) {
+        Row(Modifier.heightIn(min = 46.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(18.dp))
+            Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun linkWords(l: LinkedChat, live: LiveInfo?): Pair<String, Color> = when (l.state) {
+    LinkState.NeedsYou -> "needs you" to LocalKrewdColors.current.needs
+    LinkState.Working -> ("working" + (live?.steps?.takeIf { it > 0 }?.let { if (it == 1) ", 1 step" else ", $it steps" } ?: "")) to MaterialTheme.colorScheme.primary
+    LinkState.Waiting -> "owes this chat a reply" to MaterialTheme.colorScheme.primary
+    LinkState.Replied -> "new reply" to MaterialTheme.colorScheme.primary
+    LinkState.Quiet -> (if (l.session.status == "error") "stopped with an error" else "active ${ago(l.session.updatedAt)}") to MaterialTheme.colorScheme.onSurfaceVariant
+}
+
+private fun parse(iso: String?): Instant? = iso?.let { runCatching { OffsetDateTime.parse(it).toInstant() }.getOrNull() }
+
+/** "just now", "4 min ago", "3 h ago", "2 days ago". */
+internal fun ago(iso: String?, now: Instant = Instant.now()): String {
+    val minutes = parse(iso)?.let { Duration.between(it, now).toMinutes() } ?: return "earlier"
+    return when {
+        minutes < 1 -> "just now"
+        minutes < 60 -> "$minutes min ago"
+        minutes < 60 * 24 -> "${minutes / 60} h ago"
+        minutes < 60 * 48 -> "1 day ago"
+        else -> "${minutes / (60 * 24)} days ago"
+    }
+}
+
+/** "Started today at 10:42", null when the server does not say. */
+internal fun chatStarted(iso: String?, zone: ZoneId = ZoneId.systemDefault(), today: LocalDate = LocalDate.now(zone)): String? {
+    val at = parse(iso)?.atZone(zone) ?: return null
+    val day = when (at.toLocalDate()) {
+        today -> "today"
+        today.minusDays(1) -> "yesterday"
+        else -> at.format(DateTimeFormatter.ofPattern(if (at.year == today.year) "d MMM" else "d MMM yyyy"))
+    }
+    return "Started $day at ${at.format(DateTimeFormatter.ofPattern("H:mm"))}"
+}
+
+/** The chat's title, typed by the owner. Once renamed, the agent no longer retitles the chat. */
+@Composable
+fun ChatRenameDialog(current: String, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+    var value by remember { mutableStateOf(TextFieldValue(current, TextRange(0, current.length))) }
+    val focus = remember { FocusRequester() }
+    val title = value.text.trim()
+    val ok = title.isNotEmpty() && title.length <= 200
+    val save = { if (ok) onSave(title) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Rename chat") },
+        text = {
+            OutlinedTextField(
+                value = value,
+                onValueChange = { value = it.copy(text = it.text.replace('\n', ' ')) },
+                singleLine = true,
+                label = { Text("Title") },
+                isError = title.length > 200,
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { save() }),
+                modifier = Modifier.fillMaxWidth().focusRequester(focus),
+            )
+        },
+        confirmButton = { TextButton(onClick = save, enabled = ok && title != current) { Text("Save") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+    LaunchedEffect(Unit) { focus.requestFocus() }
+}

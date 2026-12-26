@@ -518,7 +518,7 @@ private fun NoteCard(
                     failed = colors.errorContainer.toArgb(), onFailed = colors.onErrorContainer.toArgb(),
                 ),
                 commandRanges = emptyList(),
-                maxHeightDp = 150,
+                maxLines = 7,
                 textSizeSp = 14f,
                 lineHeightSp = 20f,
                 files = files,

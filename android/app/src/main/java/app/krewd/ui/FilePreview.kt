@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import android.util.Log
+import android.view.ViewGroup
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -360,6 +361,8 @@ private fun HtmlFile(file: File, scripts: Boolean, network: Boolean, onRunScript
             modifier = Modifier.weight(1f).fillMaxWidth(),
             factory = { ctx ->
                 WebView(ctx).apply {
+                    // Without these a WebView in Compose tells the page it has no height: vh, dvh and % heights were 0.
+                    layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                     settings.allowFileAccess = false
                     settings.allowContentAccess = false
                     settings.builtInZoomControls = true

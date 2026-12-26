@@ -92,6 +92,9 @@ fun GlassSheet(
     onDismiss: () -> Unit,
     state: GlassSheetState = rememberGlassSheetState(),
     modifier: Modifier = Modifier,
+    /** The sheet stands on this instead of the keyboard alone, with [panel] in it (the new task's agent settings). */
+    slot: BottomSlot? = null,
+    panel: @Composable (PanelTab) -> Unit = {},
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val shown = remember { Animatable(0f) }
@@ -100,13 +103,14 @@ fun GlassSheet(
     val density = LocalDensity.current
     LaunchedEffect(state.closing) {
         if (state.closing) {
+            slot?.clear()
             shown.animateTo(0f, tween(180))
             onDismiss()
         } else {
             shown.animateTo(1f, spring(dampingRatio = 0.86f, stiffness = 520f))
         }
     }
-    BackHandler { state.close() }
+    BackHandler(enabled = slot?.panel == null) { state.close() }
     Box(Modifier.fillMaxSize()) {
         Box(
             Modifier
@@ -119,8 +123,9 @@ fun GlassSheet(
             modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime).only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
+                .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
                 .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Top))
+                .then(if (slot != null) Modifier.aboveSlot(slot) else Modifier.windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime).only(WindowInsetsSides.Bottom)))
                 .padding(start = 8.dp, end = 8.dp, bottom = 8.dp, top = 24.dp)
                 .graphicsLayer {
                     translationY = (1f - shown.value) * (size.height + 48.dp.toPx()) + drag.value
@@ -152,6 +157,7 @@ fun GlassSheet(
             }
             KrewdPanel(backdrop = backdrop, shape = GlassShape.rounded(32.dp), modifier = Modifier.fillMaxWidth(), color = MaterialTheme.colorScheme.surfaceContainer) { body() }
         }
+        if (slot != null) SlotPanel(slot, panel)
     }
 }
 
@@ -180,7 +186,7 @@ fun GlassMenuLayer(host: GlassMenuHost) {
     val density = LocalDensity.current
     val margin = with(density) { 8.dp.roundToPx() }
     val top = WindowInsets.statusBars.getTop(density) + margin
-    val bottom = WindowInsets.navigationBars.getBottom(density) + margin
+    val bottom = WindowInsets.navigationBars.union(WindowInsets.ime).getBottom(density) + margin
     Box(Modifier.fillMaxSize()) {
         Box(
             Modifier.fillMaxSize().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { spec.onDismiss() },

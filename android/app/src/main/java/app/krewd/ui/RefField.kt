@@ -9,6 +9,7 @@ import android.graphics.RectF
 import android.graphics.ColorFilter
 import android.graphics.PixelFormat
 import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
 import android.text.Editable
 import android.text.InputType
 import android.text.SpannableStringBuilder
@@ -22,10 +23,13 @@ import android.text.style.ReplacementSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.VelocityTracker
 import android.view.ViewConfiguration
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
+import android.widget.OverScroller
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
@@ -40,6 +44,7 @@ import app.krewd.data.ImageRef
 import app.krewd.data.PendingFile
 import app.krewd.data.Refs
 import app.krewd.data.humanSize
+import kotlin.math.abs
 
 /** How one ref in the composer's text looks: a chat (its agent's face and title), a file, or a picture. */
 sealed class RefLook {
@@ -76,17 +81,33 @@ class RefEditText(context: Context) : EditText(context) {
     private val density = resources.displayMetrics.density
     /** False while EditText's own constructor runs: it calls [onSelectionChanged] before these fields are set. */
     private var ready = false
+    /** How many lines of plain text the text is as tall as (a picture counts for the lines it takes), when that changes. */
+    var onLines: (Int) -> Unit = {}
+    private var lines = -1
+    private var barColor: Int? = null
+    /** Lets a scroll of the text run on after the finger is gone, which an EditText does not do by itself. */
+    private val fling = OverScroller(context)
+    private var speed: VelocityTracker? = null
+    private var touchedAt = 0
     /** What [highlight] last applied (text, ranges, colours); null after the text was replaced. */
     private var highlighted: List<Any>? = null
 
     init {
         background = null
-        setPadding(0, 0, 0, 0)
+        setPadding(0, 0, (SCROLLBAR_ROOM_DP * density).toInt(), 0)
         gravity = Gravity.TOP or Gravity.START
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
         imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_FULLSCREEN
         setHorizontallyScrolling(false)
+        // More text than fits: a thin bar that stays, and the cut line fades out, so it is plain there is more.
         isVerticalScrollBarEnabled = true
+        isScrollbarFadingEnabled = false
+        scrollBarSize = (3 * density).toInt()
+        // At the view's own edge, in the room its padding keeps free of text.
+        scrollBarStyle = SCROLLBARS_OUTSIDE_OVERLAY
+        isVerticalFadingEdgeEnabled = true
+        setFadingEdgeLength((18 * density).toInt())
+        overScrollMode = OVER_SCROLL_NEVER
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
         lineHeight = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 24f, resources.displayMetrics).toInt()
         addTextChangedListener(object : TextWatcher {
@@ -106,6 +127,7 @@ class RefEditText(context: Context) : EditText(context) {
                     applying = false
                 }
                 report()
+                countLines()
             }
         })
         setOnFocusChangeListener { _, has -> if (has) onFocused() }
@@ -116,6 +138,79 @@ class RefEditText(context: Context) : EditText(context) {
     fun takeKeyboard() = post {
         requestFocus()
         context.getSystemService(android.view.inputmethod.InputMethodManager::class.java)?.showSoftInput(this, 0)
+    }
+
+    /** The scrollbar's thumb, in the text's own quiet colour. */
+    fun scrollbar(color: Int) {
+        // Asking the view for its thumb crashes until one is set, so the colour is kept here.
+        if (color == barColor) return
+        barColor = color
+        verticalScrollbarThumbDrawable = GradientDrawable().apply { setColor(color); cornerRadius = 2 * density }
+    }
+
+    /**
+     * Compose gives a view it lays out at a fixed height that height as its minimum too, and never takes it back: the
+     * box could not become small again after full height. The least height here is [setMinLines]' alone.
+     */
+    override fun getSuggestedMinimumHeight() = 0
+
+    private fun countLines() {
+        val tall = layout?.height ?: return
+        val now = ((tall + lineHeight / 2) / lineHeight.coerceAtLeast(1)).coerceAtLeast(1)
+        if (now != lines) { lines = now; onLines(now) }
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        countLines()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        if (!ready || oldh == 0 || h == oldh) return
+        post {
+            val end = scrollEnd()
+            // Taller: no empty lines under the text. Shorter (the keyboard came up): the caret stays in view.
+            if (scrollY > end) scrollTo(scrollX, end)
+            if (h < oldh && isFocused && selectionEnd >= 0) bringPointIntoView(selectionEnd)
+        }
+    }
+
+    private fun scrollEnd() = ((layout?.height ?: 0) - (height - totalPaddingTop - totalPaddingBottom)).coerceAtLeast(0)
+
+    override fun computeScroll() {
+        if (ready && fling.computeScrollOffset()) {
+            scrollTo(scrollX, fling.currY.coerceIn(0, scrollEnd()))
+            postInvalidateOnAnimation()
+        } else super.computeScroll()
+    }
+
+    /** The text runs on as the finger left it. Not after selecting text or a tap: those did not scroll it. */
+    private fun follow(event: MotionEvent) {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                fling.forceFinished(true)
+                touchedAt = scrollY
+                // A text that scrolls keeps the finger: nothing around it (a tray, a sheet, the chat) scrolls instead.
+                if (scrollEnd() > 0) parent?.requestDisallowInterceptTouchEvent(true)
+                speed?.recycle()
+                speed = VelocityTracker.obtain().apply { addMovement(event) }
+            }
+            MotionEvent.ACTION_MOVE -> speed?.addMovement(event)
+            MotionEvent.ACTION_UP -> {
+                speed?.let { v ->
+                    v.addMovement(event)
+                    val config = ViewConfiguration.get(context)
+                    v.computeCurrentVelocity(1000, config.scaledMaximumFlingVelocity.toFloat())
+                    if (scrollY != touchedAt && !hasSelection() && abs(v.yVelocity) > config.scaledMinimumFlingVelocity) {
+                        fling.fling(scrollX, scrollY, 0, -v.yVelocity.toInt(), scrollX, scrollX, 0, scrollEnd())
+                        postInvalidateOnAnimation()
+                    }
+                }
+                speed?.recycle(); speed = null
+            }
+            MotionEvent.ACTION_CANCEL -> { speed?.recycle(); speed = null }
+        }
     }
 
     /**
@@ -140,7 +235,9 @@ class RefEditText(context: Context) : EditText(context) {
                 }
             }
         }
-        return super.onTouchEvent(event)
+        val used = super.onTouchEvent(event)
+        follow(event)
+        return used
     }
 
     private fun pictureAt(x: Float, y: Float): RefChip? {
@@ -390,6 +487,7 @@ class RefEditText(context: Context) : EditText(context) {
         const val PICTURE_DP = 72f
         const val PICTURE_MAX_W_DP = 150f
         const val CHIP_DP = 28f
+        const val SCROLLBAR_ROOM_DP = 10f
     }
 }
 
@@ -418,6 +516,12 @@ fun rememberFileLooks(files: List<PendingFile>): FileLooks {
     )
 }
 
+/** Reaches a [RefField] from outside it: [takeKeyboard] puts the caret back where it was and opens the keyboard. */
+class RefFieldHandle {
+    internal var open: () -> Unit = {}
+    fun takeKeyboard() = open()
+}
+
 /**
  * [RefEditText] in Compose: [value] holds the draft's text with refs written out; [looks] draws each ref ([looksKey]
  * changes when one should draw again); [commandRanges] are the agent's commands in the text, shown in [ink].
@@ -434,7 +538,8 @@ fun RefField(
     ink: Color,
     colors: RefColors,
     commandRanges: List<IntRange>,
-    maxHeightDp: Int,
+    /** The box grows to this many lines, then its text scrolls; null: as tall as the layout lets it be. */
+    maxLines: Int?,
     modifier: Modifier = Modifier,
     textSizeSp: Float = 16f,
     lineHeightSp: Float = 24f,
@@ -449,8 +554,17 @@ fun RefField(
     onKeyboardTaken: () -> Unit = {},
     /** The caret came into this field: files added next go here. */
     onFocused: () -> Unit = {},
+    /** How many lines tall the whole text is, also while only part of it shows. */
+    onLines: (Int) -> Unit = {},
+    /** Focuses the field and opens the keyboard when called (the bottom panel closing back to it). */
+    handle: RefFieldHandle? = null,
 ) {
     val view = remember { arrayOfNulls<RefEditText>(1) }
+    if (handle != null) DisposableEffect(handle) {
+        val open: () -> Unit = { view[0]?.takeKeyboard() }
+        handle.open = open
+        onDispose { if (handle.open === open) handle.open = {} }
+    }
     LaunchedEffect(takeKeyboard) {
         if (takeKeyboard) {
             view[0]?.takeKeyboard()
@@ -480,6 +594,7 @@ fun RefField(
             e.onChange = { text, a, b -> onValueChange(TextFieldValue(text, TextRange(a, b))) }
             e.onOpenPicture = openPicture
             e.onFocused = onFocused
+            e.onLines = onLines
             e.colors = colors
             val looksChanged = e.tag != looksKey
             e.looks = looks
@@ -490,7 +605,8 @@ fun RefField(
             if (e.currentTextColor != textColor.toArgb()) e.setTextColor(textColor.toArgb())
             if (e.currentHintTextColor != hintColor.toArgb()) e.setHintTextColor(hintColor.toArgb())
             if (e.hint?.toString() != hint) e.hint = hint
-            val maxPx = (maxHeightDp * e.resources.displayMetrics.density).toInt()
+            e.scrollbar(hintColor.copy(alpha = hintColor.alpha * 0.45f).toArgb())
+            val maxPx = maxLines?.let { it * e.lineHeight } ?: Int.MAX_VALUE
             if (e.maxHeight != maxPx) e.maxHeight = maxPx
             if ((e.textCursorDrawable as? LineCursor)?.color != ink.toArgb()) e.textCursorDrawable = LineCursor(e, ink.toArgb())
             e.show(value.text, value.selection.start, value.selection.end)

@@ -62,3 +62,33 @@ export function bytes(n?: number): string {
 }
 
 export const capitalize = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) : s)
+
+/** "just now", "4 min ago", "3 h ago", "2 days ago". */
+export function ago(iso?: string | null, now = Date.now()): string {
+  const m = Math.floor((now - Date.parse(iso ?? '')) / 60_000)
+  if (Number.isNaN(m)) return 'earlier'
+  if (m < 1) return 'just now'
+  if (m < 60) return `${m} min ago`
+  if (m < 60 * 24) return `${Math.floor(m / 60)} h ago`
+  const days = Math.floor(m / (60 * 24))
+  return days === 1 ? '1 day ago' : `${days} days ago`
+}
+
+/** "Started today at 10:42", null when the server does not say. */
+export function chatStarted(iso?: string | null, now = new Date()): string | null {
+  const at = new Date(iso ?? '')
+  if (Number.isNaN(at.getTime())) return null
+  const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1)
+  const day = at.toDateString() === now.toDateString() ? 'today' : at.toDateString() === yesterday.toDateString() ? 'yesterday'
+    : at.toLocaleDateString(undefined, { day: 'numeric', month: 'short', ...(at.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }) })
+  return `Started ${day} at ${at.getHours()}:${String(at.getMinutes()).padStart(2, '0')}`
+}
+
+const MINI_WORDS = 9
+/** The minimised message: "Your message · 126 words · 2 files", and how the text ends. [text] without its files and chats. */
+export function miniWords(text: string, extras: string[]): [about: string, end: string] {
+  const words = text.split(/\s+/).filter(Boolean)
+  const count = words.length === 0 ? [] : [words.length === 1 ? '1 word' : `${words.length} words`]
+  const end = words.slice(-MINI_WORDS).join(' ')
+  return [['Your message', ...count, ...extras].join(' · '), words.length > MINI_WORDS ? `… ${end}` : end]
+}

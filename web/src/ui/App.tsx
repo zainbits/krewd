@@ -101,8 +101,10 @@ export function App() {
   const twoColumn = route.page === 'home' || route.page === 'routines'
   // On a phone: a page over the lists and the bar (Settings' own pages keep the bar, they have a back button).
   const over = route.page === 'home' ? !!route.chat || !!route.compose : route.page === 'routines' ? !!route.routine : route.page === 'browser' && !!route.tab
+  // The new task is a sheet there: the list stays in sight behind it.
+  const sheet = phone && route.page === 'home' && !!route.compose && !route.chat
   return (
-    <div className={`app${twoColumn ? '' : ' one-column'}${phone && over ? ' over' : ''}`}>
+    <div className={`app${twoColumn ? '' : ' one-column'}${phone && over ? ' over' : ''}${sheet ? ' sheet' : ''}`}>
       <Rail route={route} needs={count} />
       {route.page === 'home' && <aside className="list-pane"><Home openChat={route.chat} /></aside>}
       {route.page === 'routines' && <aside className="list-pane"><RoutineList open={route.routine} /></aside>}

@@ -121,11 +121,17 @@ fun rememberCamera(onTaken: (Uri) -> Unit): () -> Unit {
 fun AddCard(backdrop: GlassBackdrop?, onCamera: () -> Unit, onFiles: () -> Unit, modifier: Modifier = Modifier) {
     val body: @Composable () -> Unit = {
         Column(Modifier.padding(vertical = 6.dp)) {
-            AddOption(R.drawable.ic_ph_camera_24, "Camera", onCamera)
-            AddOption(R.drawable.ic_attach_24, "Attach files", onFiles)
+            AddOptions(onCamera, onFiles)
         }
     }
     KrewdPanel(backdrop = backdrop, shape = GlassShape.rounded(22.dp), modifier = modifier.width(208.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest) { body() }
+}
+
+/** What + adds, in its card (a chat) or menu (the new task). */
+@Composable
+fun AddOptions(onCamera: () -> Unit, onFiles: () -> Unit) {
+    AddOption(R.drawable.ic_ph_camera_24, "Camera", onCamera)
+    AddOption(R.drawable.ic_attach_24, "Attach files", onFiles)
 }
 
 @Composable

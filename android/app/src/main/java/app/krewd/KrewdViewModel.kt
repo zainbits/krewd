@@ -2157,6 +2157,10 @@ class KrewdViewModel(private val app: Application) {
 
     fun pipSize(wide: Boolean): Float = prefs.pipSize(wide)
 
+    fun keyboardHeight(wide: Boolean): Float? = prefs.keyboardHeight(wide)
+
+    fun setKeyboardHeight(wide: Boolean, dp: Float) = prefs.setKeyboardHeight(wide, dp)
+
     fun setPipSize(wide: Boolean, dp: Float) = prefs.setPipSize(wide, dp)
 
     /** Saves a prompt on the server (shared with the web app); the text stays in the sheet if that fails. */

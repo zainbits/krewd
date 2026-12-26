@@ -1,14 +1,6 @@
 package app.krewd.ui
 
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.ui.draw.rotate
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.Spring
 import androidx.activity.compose.BackHandler
 import androidx.compose.material3.LocalContentColor
 import io.github.zainbits.cohesion.GlassBackdrop
@@ -23,7 +15,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -34,8 +25,9 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -49,15 +41,12 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -82,8 +71,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
@@ -93,7 +86,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -107,6 +99,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.krewd.Connection
 import kotlinx.coroutines.launch
 import app.krewd.KrewdViewModel
+import app.krewd.LiveInfo
 import app.krewd.R
 import app.krewd.UiState
 import app.krewd.constants.ShellDimensions
@@ -138,7 +131,10 @@ import app.krewd.data.TextItem
 import app.krewd.data.ToolItem
 import app.krewd.data.WorkItem
 import app.krewd.data.ChangesItem
+import app.krewd.data.SessionInfo
 import app.krewd.data.groupWork
+import app.krewd.data.linkedChats
+import app.krewd.data.linkedSummary
 import app.krewd.data.showsDiff
 import app.krewd.data.UserItem
 import app.krewd.data.Attachment
@@ -203,10 +199,6 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
     val liveReply = remember(listState, liveKey) { LiveReply(liveKey) { !follow } }
 
     val bars = WindowInsets.statusBars.union(WindowInsets.displayCutout).asPaddingValues()
-    // The title opened into its quick panel (every chat setting); back, or a tap on the chat, folds it.
-    var titleOpen by rememberSaveable(state.openSessionId) { mutableStateOf(false) }
-    // The context ring's card above the composer.
-    var contextOpen by remember(state.openSessionId) { mutableStateOf(false) }
     // How a message sent during a turn goes. Steer where the agent supports it, otherwise queue.
     val steering = session?.let { state.engine(it.engine)?.steering } == true
     var delivery by rememberSaveable(steering) { mutableStateOf(if (steering) Delivery.Steer else Delivery.Queue) }
@@ -218,27 +210,14 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
     // A handed-back file whose full name shows in a card by its chip (long press).
     var peek by remember(state.openSessionId) { mutableStateOf<Pair<Attachment, androidx.compose.ui.geometry.Rect>?>(null) }
     val showPeek = remember { { f: Attachment, r: androidx.compose.ui.geometry.Rect -> peek = f to r } }
-    BackHandler(enabled = titleOpen) { titleOpen = false }
     // This chat's sign-in requests, at the bottom of the chat (also under Needs you on the Krewd tab).
     val signIns = state.secrets.filter { it.pending && it.sessionId == session?.id }
     var filling by remember(state.openSessionId) { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
-    // Height of everything pinned at the bottom (composer, chips, keyboard), measured, so the last message
-    // always scrolls clear of the composer however tall it grows.
-    var bottomStack by remember { mutableStateOf(ShellDimensions.COMPOSER_MIN_HEIGHT * 2) }
-    // The same stack at rest (keyboard closed, the composer one line tall: the smallest seen), and the screen's
-    // height: the quick panel ends as far above the go-to-latest button as that button is above the composer.
-    // With the keyboard closed it measures from the composer as it is, so a composer grown to its full height
-    // shrinks the panel (down to a minimum, then it scrolls) instead of covering its end. While the keyboard is
-    // open it keeps the resting height and the keyboard may cover its end; it scrolls.
-    var restingStack by remember { mutableStateOf<Dp?>(null) }
-    var screenHeight by remember { mutableStateOf(0.dp) }
-    val imeOpen = WindowInsets.ime.getBottom(density) > 0
-    // The strip of linked chats under the title (parent, side sessions, chats this one waits on), measured too.
-    var stripHeight by remember(state.openSessionId) { mutableStateOf(0.dp) }
     var reviewing by remember(state.openSessionId) { mutableStateOf<String?>(null) }
     var sideOpen by rememberSaveable(state.openSessionId) { mutableStateOf(false) }
+    var renaming by remember(state.openSessionId) { mutableStateOf(false) }
     val known: (String) -> Boolean = { id -> state.session(id) != null || state.archived.orEmpty().any { it.id == id } }
     // Chat ids in replies show as their titles (ChatLinks.kt): the titles the phone knows, then the ones the server
     // sent with the reply (a chat this phone has not listed, such as an archived one).
@@ -264,7 +243,10 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
             }
         }
     }
-    val hasStrip = session != null && (session.parentId != null || session.waitingOn.isNotEmpty() || state.sessions.any { it.parentId == session.id })
+    // The linked chats: all of them under This chat, those doing something as a pill over the message box.
+    val linked = remember(session, state.sessions) { session?.let { linkedChats(it, state.sessions) }.orEmpty() }
+    val linkedNow = remember(linked) { linkedSummary(linked) }
+    val parentTitle = session?.parentId?.let { state.session(it)?.title ?: session.parentTitle ?: "Parent chat" }
 
     // Margin notes (MarginNotes.kt): replies to parts of the agent's messages, waiting for the next message.
     // While a waiting message is edited here, the composer and the notes are that edit's own draft; the chat's stay.
@@ -272,6 +254,25 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
     val edited = editing?.let { e -> waiting.firstOrNull { it.messageId == e.messageId } }
     val draftKey = if (session != null && edited != null) editKey(session.id) else session?.id.orEmpty()
     val notes = state.notesOf(draftKey)
+    // How much of the screen the message box takes, and what it goes back to when it was minimised.
+    var boxSize by rememberSaveable(draftKey) { mutableStateOf(BoxSize.Auto) }
+    var boxBefore by rememberSaveable(draftKey) { mutableStateOf(BoxSize.Auto) }
+    // Minimised box opened again: the keyboard comes with it.
+    var boxReopened by remember(draftKey) { mutableStateOf(false) }
+    val full = boxSize == BoxSize.Full
+    BackHandler(enabled = full) { boxSize = BoxSize.Auto }
+    // The keyboard or the bottom panel, one at a time in the same room under the box (BottomSlot.kt).
+    val slot = rememberBottomSlot(viewModel)
+    val message = remember { RefFieldHandle() }
+    slot.openKeyboard = message::takeKeyboard
+    slot.dialogOpen = renaming
+    LaunchedEffect(state.openSessionId) { slot.close() }
+    val room = remember(listState) { BoxRoom(listState) { follow } }
+    BoxRoomEffects(room, listState, full, onEnd = { follow = true })
+    val chatTop = rememberChatTop(state.openSessionId, listState)
+    LaunchedEffect(chatTop, slot.inUse, full) { chatTop.write(slot.inUse || full) }
+    // Where the box's row of buttons starts: cards open over it while the box is at full height.
+    val rowTop = remember { mutableIntStateOf(0) }
     var flashPart by remember(state.openSessionId) { mutableStateOf<String?>(null) }
     var focusNote by remember(draftKey) { mutableStateOf<Int?>(null) }
     // Where the caret is, or last was: a margin note's field ([ReplyNote.key], and its place in that text) or, null,
@@ -280,7 +281,12 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
     var caretAt by rememberSaveable(draftKey) { mutableStateOf(0) }
     val context = LocalContext.current
     val addNote: (String, String) -> Unit = { ref, quote ->
-        session?.let { viewModel.addNote(draftKey, quote, ref)?.let { focusNote = it - 1 } }
+        session?.let {
+            viewModel.addNote(draftKey, quote, ref)?.let {
+                focusNote = it - 1
+                boxSize = BoxSize.Auto
+            }
+        }
     }
     val jump: (ReplyNote) -> Unit = jump@{ note ->
         val key = note.itemKey ?: return@jump
@@ -312,8 +318,8 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
         },
     )
     // Liquid glass (Vitreous), in three layers, so higher glass shows the glass under it: the chat
-    // ([backdrop]: what the title bar and go-to-latest show), the floating layer over it ([floatBackdrop]: the chat
-    // plus the title bar with its open panel, the linked chats and go-to-latest; what the composer shows), and the
+    // ([backdrop]: what the title and go-to-latest show), the floating layer over it ([floatBackdrop]: the chat plus
+    // the title and go-to-latest; what the composer shows), and the
     // composer's layer ([composerBackdrop]: all of that plus the composer; what the cards over it show). While the
     // browser picture-in-picture drops under the glass, it gets a layer of its own between the chat and the floating
     // layer ([pipBackdrop]), so the glass over it shows the page instead of the chat behind it.
@@ -323,11 +329,14 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
     val composerBackdrop = rememberGlassBackdrop()
     val glassOn = LocalKrewdGlass.current.on
     val pipTab = state.pipTab(session)
-    val pipOnTop = !titleOpen && !contextOpen && !deliveryOpen && !addOpen && peek == null
+    val pipOnTop = !deliveryOpen && !addOpen && peek == null && !sideOpen && reviewing == null
     val pipUnder = glassOn && session != null && pipTab != null && !pipOnTop
     // What the floating layer's glass shows: the chat, plus the picture-in-picture while it is under the glass.
     val chatBackdrop = if (pipUnder) pipBackdrop else backdrop
-    Box(Modifier.fillMaxSize().onSizeChanged { screenHeight = with(density) { it.height.toDp() } }.background(MaterialTheme.colorScheme.surface)) {
+    val topRoom = bars.calculateTopPadding() + ShellDimensions.TITLE_PILL_TOP_GAP + ShellDimensions.TITLE_PILL_HEIGHT +
+        (if (parentTitle != null) PARENT_CHIP_ROOM else 0.dp)
+    val topLimit = with(density) { (bars.calculateTopPadding() + ShellDimensions.TITLE_PILL_TOP_GAP).roundToPx() }
+    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
         // Rows that open and close keep their top edge in place (KeepInPlace.kt).
         val holdRow = remember(listState) { { key: Any -> listState.holdRow(key) } }
         // Everything the glass shows through: the chat.
@@ -338,14 +347,8 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
         ) {
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                start = ShellDimensions.CONTENT_HORIZONTAL_PADDING,
-                end = ShellDimensions.CONTENT_HORIZONTAL_PADDING,
-                top = bars.calculateTopPadding() + ShellDimensions.TITLE_PILL_TOP_GAP +
-                    ShellDimensions.TITLE_PILL_HEIGHT + ShellDimensions.CONTENT_CLEARANCE + (if (hasStrip) stripHeight else 0.dp),
-                bottom = bottomStack + ShellDimensions.CONTENT_CLEARANCE,
-            ),
+            modifier = Modifier.fillMaxSize().nestedScroll(chatTop.scroll),
+            contentPadding = remember(room, topRoom, density) { room.padding(topRoom + ShellDimensions.CONTENT_CLEARANCE, density) },
             reverseLayout = true,
             verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.Bottom),
         ) {
@@ -370,25 +373,24 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
         }
         }
         }
-        // The picture-in-picture sits above the title bar and composer, outside what the glass records (its live
-        // video would otherwise redraw the glass every frame), so nothing glass sits over it. While the title's
-        // panel, the context card, the Queue/Steer card or a file card is open it drops back under them, and then
+        // The picture-in-picture sits above the title and composer, outside what the glass records (its live
+        // video would otherwise redraw the glass every frame), so nothing glass sits over it. While the
+        // Queue/Steer card, the + card, a file card or a sheet is open it drops back under them, and then
         // it is recorded in its own layer over the chat ([pipBackdrop]), so that glass shows it through.
-        if (session != null && pipTab != null) {
+        if (session != null && pipTab != null && !full) {
             val view = session.browserView?.takeIf { it.tab == pipTab }
             val host = view?.host ?: (state.browser?.tabs?.firstOrNull { it.id == pipTab } ?: session.browserTab?.takeIf { it.id == pipTab })?.host
             Box(
                 Modifier.fillMaxSize().zIndex(if (pipOnTop) 1f else 0f)
                     .then(if (pipUnder) Modifier.glassSource(pipBackdrop, under = backdrop) else Modifier),
             ) {
-            BrowserPip(
+            PipOverChat(
+                room = room,
                 tabId = pipTab,
                 label = listOfNotNull(state.engine(session.engine)?.name, host?.ifBlank { null }).joinToString(" · "),
                 live = state.pipLive(session),
                 viewModel = viewModel,
-                top = bars.calculateTopPadding() + ShellDimensions.TITLE_PILL_TOP_GAP + ShellDimensions.TITLE_PILL_HEIGHT +
-                    (if (hasStrip) stripHeight else 0.dp),
-                bottom = bottomStack,
+                top = topRoom,
                 onClose = { viewModel.hidePip(session.id, pipTab) },
                 onOpen = { viewModel.openBrowserAt(pipTab) },
             )
@@ -396,15 +398,14 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
         }
 
         signIns.firstOrNull { it.id == filling }?.let { ask -> SecretSheet(ask = ask, viewModel = viewModel, onDismiss = { filling = null }) }
-        // The floating layer: recorded over the chat, so the composer's glass shows it (the title's open panel
-        // sliding under the composer stays visible through it). It catches no touches of its own.
+        // The floating layer: recorded over the chat, so the composer's glass shows it. It catches no touches of its own.
         Box(Modifier.fillMaxSize().then(if (glassOn) Modifier.glassSource(floatBackdrop, under = chatBackdrop) else Modifier)) {
             // Scrolled up from the bottom: one tap goes back down and follows the reply again.
             androidx.compose.animation.AnimatedVisibility(
-                visible = !follow && rowCount > 0,
+                visible = !follow && rowCount > 0 && !full,
                 enter = androidx.compose.animation.fadeIn() + androidx.compose.animation.scaleIn(initialScale = 0.8f),
                 exit = androidx.compose.animation.fadeOut() + androidx.compose.animation.scaleOut(targetScale = 0.8f),
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = bottomStack + 12.dp),
+                modifier = Modifier.align(Alignment.BottomCenter).offset { IntOffset(0, -room.stack - 12.dp.roundToPx()) },
             ) {
                 // A round glass button over the chat (plain while the glass is off).
                 CompositionLocalProvider(LocalKrewdBackdrop provides if (glassOn) chatBackdrop else null) {
@@ -417,152 +418,146 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
                 }
             }
 
-            if (titleOpen) {
-                // A tap anywhere on the chat folds the title's panel (and does nothing else).
-                Box(
-                    Modifier.fillMaxSize().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                        titleOpen = false
-                    },
+            CompositionLocalProvider(LocalKrewdBackdrop provides if (glassOn) chatBackdrop else null) {
+                ChatTopPills(
+                    visible = session == null || chatTop.shown,
+                    title = session?.title ?: "Task",
+                    parent = parentTitle,
+                    onBack = viewModel::backFromChat,
+                    onTitle = if (session != null) ({ slot.open(PanelTab.Chat) }) else null,
+                    onParent = { session?.parentId?.let(viewModel::openChatFrom) },
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                        .padding(horizontal = ShellDimensions.TITLE_PILL_START_MARGIN)
+                        .padding(top = ShellDimensions.TITLE_PILL_TOP_GAP),
                 )
-            }
-            Column(Modifier.align(Alignment.TopCenter).fillMaxWidth()) {
-                val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-                val resting = restingStack ?: (navBottom + ShellDimensions.COMPOSER_MARGIN * 2 + 96.dp)
-                val composerStack = if (imeOpen) resting else maxOf(resting, bottomStack)
-                // Go-to-latest sits 12 dp above the composer and is 44 dp tall; the panel stops 12 dp above it.
-                val panelMax = (screenHeight - bars.calculateTopPadding() - ShellDimensions.TITLE_PILL_TOP_GAP - composerStack - 12.dp - 44.dp - 12.dp)
-                    .coerceAtLeast(QUICK_PANEL_MIN_HEIGHT)
-                ChatTopBar(
-                    state, viewModel, chatBackdrop,
-                    expanded = titleOpen,
-                    maxHeight = panelMax,
-                    onToggle = { titleOpen = !titleOpen },
-                    onClose = { titleOpen = false },
-                    onSideSession = { titleOpen = false; sideOpen = true },
-                )
-                if (session != null) {
-                    LinkedChatsStrip(
-                        state, session, onOpen = viewModel::openChatFrom,
-                        modifier = Modifier
-                            .onSizeChanged { stripHeight = with(density) { it.height.toDp() } }
-                            .padding(horizontal = ShellDimensions.TITLE_PILL_START_MARGIN)
-                            .padding(top = 6.dp),
-                    )
-                }
             }
         }
 
         // The composer's layer: the floating layer plus the composer, what the cards over it show.
         Box(Modifier.fillMaxSize().then(if (glassOn) Modifier.glassSource(composerBackdrop, under = floatBackdrop) else Modifier)) {
-            Column(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .onSizeChanged {
-                        val h = with(density) { it.height.toDp() }
-                        bottomStack = h
-                        if (!imeOpen && session != null && h > ShellDimensions.COMPOSER_MIN_HEIGHT) restingStack = minOf(restingStack ?: h, h)
+            if (session != null) {
+                val files = state.draft(draftKey)
+                val tabs = if (edited != null) editing.tabs else state.draftTabs[session.id].orEmpty()
+                val chats = state.chatsOf(draftKey)
+                val noteTray: @Composable (Boolean) -> Unit = { inside ->
+                    NoteTray(
+                        notes = notes,
+                        files = files,
+                        focus = focusNote,
+                        onFocused = { focusNote = null },
+                        onJump = jump,
+                        onText = { i, text -> viewModel.setNoteText(draftKey, i, text) },
+                        onRemove = { viewModel.removeNote(draftKey, it) },
+                        onClear = { viewModel.clearNotes(draftKey) },
+                        onCaret = { note, at, came ->
+                            if (came) caretNote = note.key
+                            if (caretNote == note.key) caretAt = at
+                        },
+                        modifier = if (inside) Modifier else Modifier.padding(bottom = 6.dp),
+                        inside = inside,
+                    )
+                }
+                val pick = rememberFilePicker { viewModel.attach(draftKey, it, caretNote, caretAt) }
+                val camera = rememberCamera { viewModel.attach(draftKey, listOf(it), caretNote, caretAt) }
+                addActions.files = pick
+                addActions.camera = camera
+                val live = state.live[session.id]
+                val voice by Voice.state.collectAsStateWithLifecycle()
+                val listeningHere = voice.listening && voice.chatId == session.id
+                val micAsk = androidx.activity.compose.rememberLauncherForActivityResult(
+                    androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+                ) { granted ->
+                    if (granted) {
+                        Voice.start(context, session.id)
+                    } else {
+                        Toast.makeText(context, "Voice input needs the microphone", Toast.LENGTH_SHORT).show()
                     }
-                    .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
-                    .padding(ShellDimensions.COMPOSER_MARGIN),
-            ) {
-                if (session != null) {
-                    val files = state.draft(draftKey)
-                    val tabs = if (edited != null) editing.tabs else state.draftTabs[session.id].orEmpty()
-                    val chats = state.chatsOf(draftKey)
-                    if (tabs.isNotEmpty()) {
-                        Row(Modifier.padding(start = 4.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            tabs.forEach { tab ->
-                                InputChip(
-                                    selected = false,
-                                    onClick = { if (edited != null) viewModel.removeEditTab(session.id, tab.id) else viewModel.removeDraftTab(session.id, tab.id) },
-                                    label = { Text(tab.title.ifBlank { tab.host }, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 180.dp)) },
-                                    leadingIcon = { Icon(painterResource(R.drawable.ic_web_24), contentDescription = null, modifier = Modifier.size(16.dp)) },
-                                    trailingIcon = { Icon(painterResource(R.drawable.ic_close_24), contentDescription = "Remove", modifier = Modifier.size(16.dp)) },
-                                    colors = androidx.compose.material3.InputChipDefaults.inputChipColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                }
+                // The composer's mic: voice mode on, or (tapped again) off.
+                val onMic = {
+                    when {
+                        listeningHere -> Voice.leave(context)
+                        Voice.hasMic(context) -> Voice.start(context, session.id)
+                        else -> micAsk.launch(android.Manifest.permission.RECORD_AUDIO)
+                    }
+                }
+                val removed = state.queueUndo?.takeIf { it.sessionId == session.id }
+                val edit = edited?.let { m ->
+                    val same = files.map { it.uploadId } == m.attachments.map { it.path } && chats.map { it.id } == m.chats.map { it.id } &&
+                        tabs.map { it.id } == m.tabs.map { it.id } &&
+                        notes.map { it.key to Refs.outgoing(it.note, files, chats) } == m.notes.map { it.key to it.note.trim() }
+                    EditMode(
+                        // As the untouched edit would go out: what its text does not place sits at its end (Refs.incoming).
+                        was = remember(m) { editText(m) },
+                        changed = !same,
+                        passed = m.passed,
+                        head = {
+                            EditHead(waiting.indexOf(m) + 1, waiting.size, m.passed, busy, onCancel = { viewModel.cancelEdit(session.id, m.passed) })
+                            noteTray(true)
+                        },
+                    )
+                }
+                val openLinked: () -> Unit = {
+                    val one = linkedNow?.single
+                    if (one != null) { slot.close(); viewModel.openChatFrom(one.session.id) } else slot.open(PanelTab.Chat)
+                }
+                BoxStack(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Horizontal))
+                        // At its tallest the box ends under the status bar.
+                        .padding(top = bars.calculateTopPadding())
+                        .onSizeChanged { room.measured(it.height) }
+                        .aboveSlot(slot)
+                        .padding(ShellDimensions.COMPOSER_MARGIN),
+                    extras = {
+                        if (linkedNow != null && !full) CompositionLocalProvider(LocalKrewdBackdrop provides if (glassOn) floatBackdrop else null) {
+                            LinkedPill(linkedNow, state.engines, onClick = openLinked, modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
+                        }
+                        // At full height and minimised only the message itself (or the chat) counts; the box says what waits.
+                        if (boxSize == BoxSize.Auto) {
+                            if (tabs.isNotEmpty()) {
+                                Row(Modifier.padding(start = 4.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    tabs.forEach { tab ->
+                                        InputChip(
+                                            selected = false,
+                                            onClick = { if (edited != null) viewModel.removeEditTab(session.id, tab.id) else viewModel.removeDraftTab(session.id, tab.id) },
+                                            label = { Text(tab.title.ifBlank { tab.host }, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 180.dp)) },
+                                            leadingIcon = { Icon(painterResource(R.drawable.ic_web_24), contentDescription = null, modifier = Modifier.size(16.dp)) },
+                                            trailingIcon = { Icon(painterResource(R.drawable.ic_close_24), contentDescription = "Remove", modifier = Modifier.size(16.dp)) },
+                                            colors = androidx.compose.material3.InputChipDefaults.inputChipColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                                        )
+                                    }
+                                }
+                            }
+                            if (edited == null) noteTray(false)
+                            if (edited == null && (waiting.isNotEmpty() || removed != null)) {
+                                QueueStrip(
+                                    floatBackdrop, waiting, viewModel.savingEdits(session.id), busy, removed?.at,
+                                    onEdit = { viewModel.startEdit(session.id, it) },
+                                    onRemove = { m, at -> viewModel.removeQueued(session.id, m, at) },
+                                    onUndo = viewModel::undoRemoveQueued,
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
                                 )
                             }
                         }
-                    }
-                    val noteTray: @Composable (Boolean) -> Unit = { inside ->
-                        NoteTray(
-                            notes = notes,
-                            files = files,
-                            focus = focusNote,
-                            onFocused = { focusNote = null },
-                            onJump = jump,
-                            onText = { i, text -> viewModel.setNoteText(draftKey, i, text) },
-                            onRemove = { viewModel.removeNote(draftKey, it) },
-                            onClear = { viewModel.clearNotes(draftKey) },
-                            onCaret = { note, at, came ->
-                                if (came) caretNote = note.key
-                                if (caretNote == note.key) caretAt = at
-                            },
-                            modifier = if (inside) Modifier else Modifier.padding(bottom = 6.dp),
-                            inside = inside,
-                        )
-                    }
-                    if (edited == null) noteTray(false)
-                    val pick = rememberFilePicker { viewModel.attach(draftKey, it, caretNote, caretAt) }
-                    val camera = rememberCamera { viewModel.attach(draftKey, listOf(it), caretNote, caretAt) }
-                    addActions.files = pick
-                    addActions.camera = camera
-                    val live = state.live[session.id]
-                    val voice by Voice.state.collectAsStateWithLifecycle()
-                    val context = LocalContext.current
-                    val listeningHere = voice.listening && voice.chatId == session.id
-                    val micAsk = androidx.activity.compose.rememberLauncherForActivityResult(
-                        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
-                    ) { granted ->
-                        if (granted) {
-                            Voice.start(context, session.id)
-                        } else {
-                            Toast.makeText(context, "Voice input needs the microphone", Toast.LENGTH_SHORT).show()
+                    },
+                    voice = {
+                        if (!listeningHere && voice.chatId == session.id && voice.error != null) {
+                            Text(
+                                "Voice input: ${voice.error}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.padding(start = 12.dp, bottom = 4.dp),
+                            )
                         }
-                    }
-                    // The composer's mic: voice mode on, or (tapped again) off.
-                    val onMic = {
-                        when {
-                            listeningHere -> Voice.leave(context)
-                            Voice.hasMic(context) -> Voice.start(context, session.id)
-                            else -> micAsk.launch(android.Manifest.permission.RECORD_AUDIO)
+                        if (listeningHere) {
+                            ComposerShell(floatBackdrop, Modifier.fillMaxWidth().padding(bottom = 6.dp)) { VoiceBar(voice) }
                         }
-                    }
-                    if (!listeningHere && voice.chatId == session.id && voice.error != null) {
-                        Text(
-                            "Voice input: ${voice.error}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.padding(start = 12.dp, bottom = 4.dp),
-                        )
-                    }
-                    if (listeningHere) {
-                        ComposerShell(floatBackdrop, Modifier.fillMaxWidth().padding(bottom = 6.dp)) { VoiceBar(voice) }
-                    }
-                    val removed = state.queueUndo?.takeIf { it.sessionId == session.id }
-                    if (edited == null && (waiting.isNotEmpty() || removed != null)) {
-                        QueueStrip(
-                            floatBackdrop, waiting, viewModel.savingEdits(session.id), busy, removed?.at,
-                            onEdit = { viewModel.startEdit(session.id, it) },
-                            onRemove = { m, at -> viewModel.removeQueued(session.id, m, at) },
-                            onUndo = viewModel::undoRemoveQueued,
-                            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
-                        )
-                    }
-                    val edit = edited?.let { m ->
-                        val same = files.map { it.uploadId } == m.attachments.map { it.path } && chats.map { it.id } == m.chats.map { it.id } &&
-                            tabs.map { it.id } == m.tabs.map { it.id } &&
-                            notes.map { it.key to Refs.outgoing(it.note, files, chats) } == m.notes.map { it.key to it.note.trim() }
-                        EditMode(
-                            // As the untouched edit would go out: what its text does not place sits at its end (Refs.incoming).
-                            was = remember(m) { editText(m) },
-                            changed = !same,
-                            passed = m.passed,
-                            head = {
-                                EditHead(waiting.indexOf(m) + 1, waiting.size, m.passed, busy, onCancel = { viewModel.cancelEdit(session.id, m.passed) })
-                                noteTray(true)
-                            },
-                        )
-                    }
+                    },
+                    box = {
                     Composer(
                         backdrop = floatBackdrop,
                         sessionId = draftKey,
@@ -571,11 +566,31 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
                         initialText = remember(draftKey) { viewModel.messageDraft(draftKey) },
                         onDraft = { viewModel.setMessageDraft(draftKey, it) },
                         busy = busy,
-                        steps = if (busy) live?.steps else null,
-                        onSteps = { scope.launch { listState.animateScrollToItem(0) } },
-                        contextUsed = session.contextUsed,
-                        contextSize = session.contextSize,
-                        onContext = { contextOpen = !contextOpen },
+                        frame = BoxFrame(
+                            title = session.title,
+                            size = boxSize,
+                            pill = chatPill(state, session, live, busy),
+                            panelOpen = slot.panel != null,
+                            onPill = { slot.toggle(PanelTab.Agent) },
+                            onSize = { to ->
+                                when (to) {
+                                    BoxSize.Mini -> { boxBefore = boxSize; slot.clear() }
+                                    BoxSize.Full -> if (!slot.inUse) slot.openKeyboard()
+                                    BoxSize.Auto -> {}
+                                }
+                                boxSize = to
+                            },
+                            onOpen = { boxSize = boxBefore; boxReopened = true },
+                            reopened = boxReopened,
+                            onReopened = { boxReopened = false },
+                            handle = message,
+                            onRowTop = { rowTop.intValue = it },
+                            extras = listOfNotNull(
+                                counted(notes.size, "note"), counted(files.size, "file"), counted(tabs.size, "tab"),
+                                if (edited == null && waiting.isNotEmpty()) "${waiting.size} waiting" else null,
+                            ),
+                            linked = linkedNow?.let { now -> { LinkedPill(now, state.engines, onClick = openLinked, quiet = true) } },
+                        ),
                         steering = steering,
                         delivery = delivery,
                         onDeliveryMenu = { deliveryOpen = !deliveryOpen },
@@ -593,6 +608,8 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
                         engines = state.engines,
                         onMention = { viewModel.addDraftChat(draftKey, it) },
                         onSend = { text, how, voiced ->
+                            boxSize = BoxSize.Auto
+                            slot.close()
                             if (edited != null) viewModel.saveEdit(session.id, text, steer = edited.passed) else viewModel.send(text, how, voiced, session.id)
                         },
                         onStop = viewModel::stop,
@@ -607,29 +624,17 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
                         attachHeard = { viewModel.attachComposer(session.id, draftKey, it) },
                         detachHeard = { viewModel.detachComposer(draftKey) },
                     )
+                    },
+                )
+                SlotPanel(slot) { tab ->
+                    ChatPanel(
+                        tab, onTab = slot::open, state = state, viewModel = viewModel, session = session, linked = linked,
+                        onRename = { renaming = true },
+                        onSideSession = { slot.close(); sideOpen = true },
+                        onLeave = slot::close,
+                    )
                 }
             }
-        }
-        val used = session?.contextUsed
-        val window = session?.contextSize
-        if (contextOpen && session != null && used != null && window != null && window > 0) {
-            BackHandler { contextOpen = false }
-            Box(
-                Modifier.fillMaxSize().clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                    contextOpen = false
-                },
-            )
-            ContextCard(
-                backdrop = composerBackdrop,
-                used = used,
-                size = window,
-                onCompact = if (state.connection is Connection.Online) ({ viewModel.compact(session.id) }) else null,
-                compactNative = session.compact == "native",
-                onClose = { contextOpen = false },
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = ShellDimensions.COMPOSER_MARGIN + 8.dp, bottom = bottomStack + 8.dp),
-            )
         }
         if (addOpen && session != null) {
             BackHandler { addOpen = false }
@@ -642,9 +647,7 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
                 backdrop = if (LocalKrewdGlass.current.on) composerBackdrop else null,
                 onCamera = { addOpen = false; addActions.camera() },
                 onFiles = { addOpen = false; addActions.files() },
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(start = ShellDimensions.COMPOSER_MARGIN + 8.dp, bottom = bottomStack + 8.dp),
+                modifier = Modifier.overBox(room, rowTop::intValue, topLimit, atEnd = false),
             )
         }
         if (deliveryOpen && session?.isBusy == true) {
@@ -659,9 +662,7 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
                 selected = delivery,
                 steering = steering,
                 onPick = { delivery = it; deliveryOpen = false },
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = ShellDimensions.COMPOSER_MARGIN + 8.dp, bottom = bottomStack + 8.dp),
+                modifier = Modifier.overBox(room, rowTop::intValue, topLimit, atEnd = true),
             )
         }
         peek?.let { (file, chip) ->
@@ -670,118 +671,55 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
         // Sheets come last, over the composer and its cards: drawn before them, the composer covered the sheet's
         // bottom (its Send button) whenever the sheet was tall.
         if (sideOpen && session != null) {
-            NewTaskSheet(state, viewModel, session.engine, onDismiss = { sideOpen = false }, onOpenSettings = {}, parent = session,
-                inWindow = true, backdrop = if (glassOn) backdrop else null)
+            NewTaskSheet(state, viewModel, session.engine, onDismiss = { sideOpen = false }, onOpenSettings = {},
+                backdrop = if (glassOn) chatBackdrop else null, parent = session)
         }
         reviewing?.let { id ->
             val proposal = state.proposals.firstOrNull { it.id == id }
                 ?: (state.timeline.firstOrNull { it is ProposalItem && it.proposal.id == id } as? ProposalItem)?.proposal
             if (proposal != null) {
-                NewTaskSheet(state, viewModel, proposal.engine ?: session?.engine, onDismiss = { reviewing = null }, onOpenSettings = {}, proposal = proposal,
-                    inWindow = true, backdrop = if (glassOn) backdrop else null)
+                NewTaskSheet(state, viewModel, proposal.engine ?: session?.engine, onDismiss = { reviewing = null }, onOpenSettings = {},
+                    backdrop = if (glassOn) chatBackdrop else null, proposal = proposal)
             }
         }
+        if (renaming && session != null) ChatRenameDialog(session.title, onDismiss = { renaming = false }, onSave = { renaming = false; viewModel.rename(session.id, it) })
     }
 }
 
-/**
- * The least the open quick panel shrinks to over a tall composer: the title row and a few rows of settings,
- * enough to scroll through them comfortably. Below this the composer may cover its end.
- */
-private val QUICK_PANEL_MIN_HEIGHT = 220.dp
+private fun counted(n: Int, one: String): String? = if (n == 0) null else if (n == 1) "1 $one" else "$n ${one}s"
 
-/**
- * Back, and the title with the agent and its settings under it. Tapping the title opens it into the quick
- * panel (every chat setting, scrolling, at most [maxHeight] tall; [ChatQuickPanel]) and tapping it again folds it. Both
- * pieces draw in one pass, can be pulled like liquid and merge when pulled together, glass or flat.
- */
+/** The agent pill of a chat: its settings, or what the agent does now. */
+private fun chatPill(state: UiState, session: SessionInfo, live: LiveInfo?, busy: Boolean): PillLook {
+    val face = faceOf(session, live)
+    val used = session.contextUsed
+    val size = session.contextSize
+    val context = if (used != null && size != null && size > 0) (used.toFloat() / size).coerceIn(0f, 1f) else null
+    val steps = live?.steps ?: 0
+    val (main, rest) = when {
+        busy && face == FaceState.NeedsYou -> "Needs you" to ""
+        busy -> "Working" to if (steps > 0) (if (steps == 1) "1 step" else "$steps steps") else ""
+        else -> pillWords(state.engine(session.engine)?.name ?: session.engine, settingsSummary(session.config, { it.current }, session.autoApprove, session.modes.firstOrNull { it.id == session.mode }?.name))
+    }
+    return PillLook(
+        lookFor(session.engine, state.engines), face, main, rest, context,
+        description = listOfNotNull(chatSubtitle(state, session), if (busy) "$main $rest" else null, context?.let { "context ${(it * 100).toInt()}% used" }).joinToString(", "),
+        busy = busy && face != FaceState.NeedsYou,
+    )
+}
+
+/** The picture-in-picture between the title and the message box, away while they leave it no room. */
 @Composable
-private fun ChatTopBar(
-    state: UiState,
-    viewModel: KrewdViewModel,
-    backdrop: GlassBackdrop,
-    expanded: Boolean,
-    maxHeight: Dp,
-    onToggle: () -> Unit,
-    onClose: () -> Unit,
-    onSideSession: () -> Unit,
+private fun PipOverChat(
+    room: BoxRoom, tabId: String, label: String, live: Boolean, viewModel: KrewdViewModel, top: Dp, onClose: () -> Unit, onOpen: () -> Unit,
 ) {
-    val session = state.openSession
-    val barModifier = Modifier
-        .fillMaxWidth()
-        .windowInsetsPadding(
-            WindowInsets.statusBars.union(WindowInsets.displayCutout)
-                .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
-        )
-        .padding(horizontal = ShellDimensions.TITLE_PILL_START_MARGIN)
-        .padding(top = ShellDimensions.TITLE_PILL_TOP_GAP)
-    val titleBody: @Composable () -> Unit = {
-        // Opening may bounce a little; folding must not: a bouncy fold shrinks the pill past its own height
-        // and springs back, a visible jump at the end.
-        val fold = if (expanded) 0.86f else Spring.DampingRatioNoBouncy
-        Column(Modifier.animateContentSize(spring(dampingRatio = fold, stiffness = Spring.StiffnessMediumLow))) {
-            ChatTitle(state, expanded)
-            if (expanded && session != null) {
-                ChatQuickPanel(state, viewModel, session, onClose = onClose, onSideSession = onSideSession, modifier = Modifier.weight(1f, fill = false))
-            }
-        }
-    }
-    // One liquid bar: glass over the chat, or the same pieces flat while the glass is off.
-    CompositionLocalProvider(LocalKrewdBackdrop provides backdrop) {
-        LiquidRow(barModifier, verticalAlignment = Alignment.Top) {
-            KrewdIconPill(onClick = viewModel::backFromChat, icon = R.drawable.ic_chevron_left_24, contentDescription = "Back")
-            KrewdPanel(
-                backdrop = backdrop,
-                shape = GlassShape.rounded(26.dp),
-                modifier = Modifier.weight(1f).heightIn(max = maxHeight),
-                elastic = true,
-                onClick = onToggle,
-                enabled = session != null,
-            ) { titleBody() }
-        }
-    }
+    val density = LocalDensity.current
+    val bottom = with(density) { room.given.toDp() }
+    val screen = with(density) { LocalWindowInfo.current.containerSize.height.toDp() }
+    if (screen - top - bottom < PIP_LEAST_ROOM) return
+    BrowserPip(tabId = tabId, label = label, live = live, viewModel = viewModel, top = top, bottom = bottom, onClose = onClose, onOpen = onOpen)
 }
 
-/** The chat's title, with the agent and its settings under it, and the caret that turns down when open. */
-@Composable
-private fun ChatTitle(state: UiState, expanded: Boolean) {
-    val session = state.openSession
-    val ink = LocalContentColor.current
-    val turn by animateFloatAsState(if (expanded) 90f else 0f, animationSpec = tween(240), label = "caret")
-    Row(
-        Modifier.heightIn(min = ShellDimensions.TITLE_PILL_HEIGHT).padding(start = 16.dp, end = 10.dp, top = if (expanded) 6.dp else 0.dp, bottom = if (expanded) 6.dp else 0.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(
-                session?.title ?: "Task",
-                style = MaterialTheme.typography.titleMedium,
-                maxLines = if (expanded) 2 else 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (session != null) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Box(Modifier.size(8.dp).background(lookFor(session.engine, state.engines).color, CircleShape))
-                    Text(
-                        chatSubtitle(state, session),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = ink.copy(alpha = 0.7f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
-        if (session != null) {
-            Icon(
-                painterResource(R.drawable.ic_chevron_right_24),
-                contentDescription = if (expanded) "Close chat options" else "Chat options",
-                tint = ink.copy(alpha = 0.75f),
-                modifier = Modifier.padding(start = 6.dp).size(24.dp).rotate(turn),
-            )
-        }
-    }
-}
+private val PIP_LEAST_ROOM = 140.dp
 
 /** How a message goes while a turn runs: steer into it, queue after it, or stop it and send. */
 private enum class Delivery(val id: String, val label: String, val hint: String) {
@@ -790,11 +728,31 @@ private enum class Delivery(val id: String, val label: String, val hint: String)
     Interrupt("interrupt", "Interrupt", "Stop this turn, then send"),
 }
 
+/** The message box as a piece of the chat's screen: its size, header, agent pill and the panel under it. */
+private class BoxFrame(
+    val title: String,
+    val size: BoxSize,
+    val pill: PillLook,
+    val panelOpen: Boolean,
+    val onPill: () -> Unit,
+    val onSize: (BoxSize) -> Unit,
+    /** Out of the minimised bar, back to the size and the caret it had. */
+    val onOpen: () -> Unit,
+    /** Just opened again: the field takes the keyboard, then [onReopened]. */
+    val reopened: Boolean,
+    val onReopened: () -> Unit,
+    val handle: RefFieldHandle,
+    val onRowTop: (Int) -> Unit,
+    /** What waits besides the text, for the minimised bar: "2 notes". */
+    val extras: List<String>,
+    /** The linked chats' state, in the header at full height. */
+    val linked: (@Composable () -> Unit)?,
+)
+
 /**
- * Two rows, like the Claude app: the message on top (grows up to a few lines, then scrolls), and a row of
- * controls under it: attach and, while a turn runs, its step count on the left; how a message goes while a
- * turn runs, the context ring and send (or stop) on the right. The agent, model and settings live in the
- * title bar only.
+ * The message box: the text on top, which grows to [BOX_LINES] lines and then scrolls (or takes the whole screen, or
+ * folds into one bar, [BoxSize]), and one row under it: +, the agent pill, how a message goes while a turn runs, the
+ * mic, and send (or stop). From [HEADER_LINES] lines on it has a header to change its size with.
  */
 @Composable
 private fun Composer(
@@ -806,11 +764,7 @@ private fun Composer(
     initialText: String,
     onDraft: (String) -> Unit,
     busy: Boolean,
-    steps: Int?,
-    onSteps: () -> Unit,
-    contextUsed: Long?,
-    contextSize: Long?,
-    onContext: () -> Unit,
+    frame: BoxFrame,
     steering: Boolean,
     delivery: Delivery,
     onDeliveryMenu: () -> Unit,
@@ -898,11 +852,28 @@ private fun Composer(
     val refused = files.any { it.error != null }
     val hasDraft = text.isNotBlank() || files.isNotEmpty() || hasTabs || voiceWaiting
     val colors = MaterialTheme.colorScheme
+    val full = frame.size == BoxSize.Full
+    var lines by remember(sessionId) { mutableIntStateOf(1) }
+    // Nothing written any more: an ordinary box again.
+    LaunchedEffect(text.isBlank()) { if (text.isBlank() && frame.size != BoxSize.Auto) frame.onSize(BoxSize.Auto) }
     ComposerShell(backdrop, modifier.fillMaxWidth().then(if (edit != null) Modifier.border(1.5.dp, colors.primary, RoundedCornerShape(30.dp)) else Modifier)) {
         val textColor = colors.onSurface
         val hintColor = colors.onSurfaceVariant
         CompositionLocalProvider(LocalContentColor provides textColor) {
-        Column(Modifier.animateContentSize().padding(start = 6.dp, end = 6.dp, top = if (edit != null) 6.dp else 4.dp, bottom = 6.dp)) {
+        // It grows upwards: the row of buttons stays where it is.
+        Box(Modifier.animateContentSize(alignment = Alignment.BottomStart)) {
+        if (frame.size == BoxSize.Mini) MiniBar(text, frame.extras, frame.onOpen) else
+        Column(Modifier.then(if (full) Modifier.fillMaxHeight() else Modifier).padding(start = 6.dp, end = 6.dp, top = if (edit != null) 6.dp else 4.dp, bottom = 6.dp)) {
+            if (full || lines >= HEADER_LINES) {
+                BoxHeader(frame.title, onUp = if (full) null else ({ frame.onSize(BoxSize.Full) }), onDown = { frame.onSize(if (full) BoxSize.Auto else BoxSize.Mini) }) {
+                    if (full) frame.linked?.invoke()
+                    HeaderButton(
+                        if (full) R.drawable.ic_ph_arrows_in_24 else R.drawable.ic_ph_arrows_out_24, if (full) "Smaller" else "Full height",
+                        onClick = { frame.onSize(if (full) BoxSize.Auto else BoxSize.Full) },
+                    )
+                    HeaderButton(R.drawable.ic_ph_caret_down_24, "Minimise your message", onClick = { frame.onSize(BoxSize.Mini) })
+                }
+            }
             edit?.head?.invoke()
             if (mention != null) {
                 ChatSuggestions(mentions(mention.typed), engines, onPick = {
@@ -940,35 +911,29 @@ private fun Composer(
                     failed = colors.errorContainer.toArgb(), onFailed = colors.onErrorContainer.toArgb(),
                 ),
                 commandRanges = ranges,
-                maxHeightDp = 200,
+                maxLines = if (full) null else BOX_LINES,
                 files = files,
                 onFocused = onFocused,
-                modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 8.dp),
+                onLines = { lines = it },
+                takeKeyboard = frame.reopened,
+                onKeyboardTaken = frame.onReopened,
+                handle = frame.handle,
+                modifier = Modifier.weight(1f, fill = full).fillMaxWidth()
+                    .padding(start = 12.dp, end = 3.dp, top = if (full || lines >= HEADER_LINES) 4.dp else 12.dp, bottom = 8.dp),
             )
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            val hasMic = voiceMode || edit != null || !busy || !hasDraft
+            Row(
+                Modifier.onGloballyPositioned { frame.onRowTop(it.positionInRoot().y.toInt()) },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 StretchIconButton(onClick = onAdd, icon = R.drawable.ic_ph_plus_24, active = addOpen,
                     contentDescription = if (addOpen) "Close the add menu" else "Add a photo or files")
-                // Voice mode: on here, or (tapped again) off.
-                StretchIconButton(onClick = onMic, icon = R.drawable.ic_mic_24, active = voiceMode,
+                if (edit == null) {
+                    AgentPill(frame.pill, open = frame.panelOpen, onClick = frame.onPill, modifier = Modifier.weight(1f).padding(horizontal = 4.dp))
+                } else Spacer(Modifier.weight(1f))
+                // Voice mode: on here, or (tapped again) off. A draft sent into a running turn needs its room for how it goes.
+                if (hasMic) StretchIconButton(onClick = onMic, icon = R.drawable.ic_mic_24, active = voiceMode,
                     contentDescription = if (voiceMode) "Leave voice mode" else "Voice mode")
-                if (steps != null && edit == null) {
-                    Spacer(Modifier.width(2.dp))
-                    Surface(onClick = onSteps, shape = RoundedCornerShape(12.dp), color = colors.surfaceContainerHighest) {
-                        Row(
-                            Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Text(
-                                if (steps == 1) "1 step" else "$steps steps",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = colors.onSurfaceVariant,
-                                modifier = Modifier.shimmer(true),
-                            )
-                        }
-                    }
-                }
-                Spacer(Modifier.weight(1f))
                 if (busy && hasDraft && edit == null) {
                     // A glass capsule over the chat (inside the composer); its menu opens as a glass card.
                     CompositionLocalProvider(LocalKrewdBackdrop provides if (LocalKrewdGlass.current.on) backdrop else null) {
@@ -980,10 +945,6 @@ private fun Composer(
                             )
                         }
                     }
-                    Spacer(Modifier.width(6.dp))
-                }
-                if (edit == null && contextUsed != null && contextSize != null && contextSize > 0) {
-                    ContextRing(contextUsed, contextSize, onContext)
                     Spacer(Modifier.width(6.dp))
                 }
                 val stop = busy && !hasDraft && edit == null
@@ -1047,6 +1008,7 @@ private fun Composer(
             }
         }
         }
+        }
     }
 }
 
@@ -1065,7 +1027,6 @@ private fun ComposerShell(backdrop: GlassBackdrop, modifier: Modifier, content: 
     KrewdPanel(backdrop = backdrop, shape = GlassShape.rounded(30.dp), modifier = modifier, clipContent = false) { content() }
 }
 
-/** How full the agent's context window is: a small ring with the percentage; tap for the card with the tokens. */
 /** Picks how a message sent during a turn goes: a glass card over the chat (flat while the glass is off). */
 @Composable
 private fun DeliveryCard(
@@ -1099,102 +1060,6 @@ private fun DeliveryCard(
         }
     }
     KrewdPanel(backdrop = backdrop, shape = GlassShape.rounded(22.dp), modifier = modifier.width(248.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest) { body() }
-}
-
-@Composable
-private fun ContextRing(used: Long, size: Long, onClick: () -> Unit) {
-    val fraction = (used.toFloat() / size).coerceIn(0f, 1f)
-    val colors = MaterialTheme.colorScheme
-    Box(
-        Modifier.size(40.dp).clip(CircleShape).clickable(onClick = onClick),
-        contentAlignment = Alignment.Center,
-    ) {
-        CircularProgressIndicator(
-            progress = { fraction },
-            modifier = Modifier.size(28.dp),
-            color = contextTone(fraction),
-            trackColor = colors.surfaceContainerHighest,
-            strokeWidth = 2.5.dp,
-            gapSize = 0.dp,
-            strokeCap = StrokeCap.Round,
-        )
-        Text(
-            "${(fraction * 100).toInt()}",
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, lineHeight = 9.sp),
-            fontWeight = FontWeight.SemiBold,
-            color = colors.onSurface,
-        )
-    }
-}
-
-@Composable
-private fun contextTone(fraction: Float) = when {
-    fraction >= 0.9f -> MaterialTheme.colorScheme.error
-    fraction >= 0.7f -> app.krewd.LocalKrewdColors.current.needs
-    else -> MaterialTheme.colorScheme.primary
-}
-
-/**
- * The context ring's card: a small glass panel above the composer with the tokens, and a solid Compact
- * button. Drawn in the chat (not a popup window), so the glass shows the chat behind it.
- */
-@Composable
-private fun ContextCard(
-    backdrop: GlassBackdrop,
-    used: Long,
-    size: Long,
-    onCompact: (() -> Unit)?,
-    compactNative: Boolean,
-    onClose: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val fraction = (used.toFloat() / size).coerceIn(0f, 1f)
-    val tone = contextTone(fraction)
-    val body: @Composable () -> Unit = {
-        val ink = LocalContentColor.current
-        Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("CONTEXT", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                Text("${(fraction * 100).toInt()}%", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = tone)
-            }
-            LinearProgressIndicator(
-                progress = { fraction },
-                modifier = Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp)),
-                color = tone,
-                trackColor = ink.copy(alpha = 0.15f),
-                gapSize = 0.dp,
-                drawStopIndicator = {},
-            )
-            TokenLine("Used", used)
-            TokenLine("Left", (size - used).coerceAtLeast(0))
-            TokenLine("Window", size)
-            if (onCompact != null) {
-                FilledTonalButton(
-                    onClick = { onClose(); onCompact() },
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(36.dp),
-                ) {
-                    Icon(painterResource(R.drawable.ic_compress_24), contentDescription = null, modifier = Modifier.size(16.dp))
-                    Text("Compact now", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(start = 6.dp))
-                }
-                Text(
-                    if (compactNative) "Runs the agent's /compact after this turn." else "A fresh session takes over after this turn.",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = ink.copy(alpha = 0.66f),
-                )
-            }
-        }
-    }
-    KrewdPanel(backdrop = backdrop, shape = GlassShape.rounded(22.dp), modifier = modifier.width(212.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest) { body() }
-}
-
-@Composable
-private fun TokenLine(label: String, tokens: Long) {
-    val ink = LocalContentColor.current
-    Row(Modifier.fillMaxWidth()) {
-        Text(label, style = MaterialTheme.typography.bodySmall, color = ink.copy(alpha = 0.7f), modifier = Modifier.weight(1f))
-        Text("%,d".format(tokens), style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace))
-    }
 }
 
 @Composable

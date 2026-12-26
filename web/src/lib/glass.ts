@@ -1,5 +1,5 @@
 /**
- * How strongly glass surfaces (composer, top bar, queue, menus, cards) blur what is behind them: 0 (no blur) to
+ * How strongly glass surfaces (composer, title, queue, menus, cards) blur what is behind them: 0 (no blur) to
  * MAX_BLUR pixels. This browser's own choice (localStorage), as light or dark; it sets --glass-filter (kit.css).
  */
 export const DEFAULT_BLUR = 28

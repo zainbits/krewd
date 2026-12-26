@@ -22,7 +22,29 @@ export function parse(path: string): Route {
 const listeners = new Set<() => void>()
 let current = location.pathname
 let route = parse(current)
+/**
+ * Something open over the page (a phone's bottom panel) is a step of its own in the history, so Back takes it away
+ * before it leaves the page. Closed another way, its step stays (going back by itself could put the keyboard away) and
+ * is skipped by the next Back. [onBack] closes it; null: closed, or none.
+ */
+let onBack: (() => void) | null = null
+const onLayerStep = () => !!history.state?.layer
+export function openLayer(close: () => void) {
+  if (!onLayerStep()) history.pushState({ ...history.state, layer: true }, '', current)
+  onBack = close
+  wasLayerStep = true
+}
+export const closeLayer = () => { onBack = null }
+
+let wasLayerStep = onLayerStep()
 window.addEventListener('popstate', () => {
+  const close = onBack
+  const skip = wasLayerStep && !close && !onLayerStep() && location.pathname === current
+  onBack = null
+  wasLayerStep = onLayerStep()
+  if (skip) { history.back(); return }
+  close?.()
+  if (location.pathname === current) return
   current = location.pathname
   route = parse(current)
   listeners.forEach((f) => f())
@@ -30,9 +52,13 @@ window.addEventListener('popstate', () => {
 
 export function navigate(path: string, replace = false) {
   if (path === current) return
-  // Each step remembers the page it was opened from (goBack); a replaced one keeps its own.
-  if (replace) history.replaceState(history.state, '', path)
+  // Each step remembers the page it was opened from (goBack); a replaced one keeps its own. A layer's step becomes the
+  // new page's.
+  if (onLayerStep()) history.replaceState({ from: replace ? history.state.from : current }, '', path)
+  else if (replace) history.replaceState(history.state, '', path)
   else history.pushState({ from: current }, '', path)
+  onBack = null
+  wasLayerStep = false
   current = path
   route = parse(path)
   listeners.forEach((f) => f())
@@ -40,7 +66,8 @@ export function navigate(path: string, replace = false) {
 
 /** Back to where this page was opened from (a list, a routine, another chat), or [fallback] when it was opened directly. */
 export function goBack(fallback: string) {
-  if (history.state?.from) history.back()
+  onBack = null
+  if (history.state?.from) history.go(onLayerStep() ? -2 : -1)
   else navigate(fallback, true)
 }
 

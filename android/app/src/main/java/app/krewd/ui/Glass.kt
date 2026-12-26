@@ -5,7 +5,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.graphics.Color
 
 /**
- * Whether the liquid glass (Vitreous on the chat's title bar and composer, Meniscus on the nav bar) is drawn. Off,
+ * Whether the liquid glass (Vitreous on the chat's title and composer, Meniscus on the nav bar) is drawn. Off,
  * the same pieces draw flat in solid colours with no offscreen pass, and still stretch and merge. [on] is the
  * Settings switch unless [throttled]: battery saver or a hot phone turn the glass off, and Settings then shows the
  * switch off and greyed out. [clarity] and [dark] are what the

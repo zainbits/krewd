@@ -136,7 +136,6 @@ fun TasksScreen(
     val questions = state.asks.filter { it.pending }
     val proposals = state.proposals.filter { it.pending }
     var filling by remember { mutableStateOf<String?>(null) }
-    var reviewing by rememberSaveable { mutableStateOf<String?>(null) }
     val running = sessions.filter { it.status == "running" || it.status == "waiting" }
         .filter { s -> pending.none { it.sessionId == s.id } }
     // Unread chats (pinned ones too) have their own section on top, above Pinned; the rest are newest first.
@@ -281,7 +280,7 @@ fun TasksScreen(
                         proposal = proposal,
                         chatTitle = from?.title ?: proposal.sessionTitle,
                         look = lookFor(from?.engine, state.engines),
-                        onReview = { reviewing = proposal.id },
+                        onReview = { home.reviewing = proposal.id },
                         onDismiss = { viewModel.dismissProposal(proposal) },
                         onOpenResult = null,
                         shape = groupShape(i, proposals.size),
@@ -424,17 +423,6 @@ fun TasksScreen(
                 .pointerInput(Unit) { detectTapGestures { } },
         )
     }
-    }
-
-    // The new task itself (home.asking) is a glass sheet drawn by KrewdApp, outside this screen's glass source.
-    reviewing?.let { id ->
-        val proposal = state.proposals.firstOrNull { it.id == id }
-        if (proposal == null) {
-            LaunchedEffect(id) { reviewing = null }
-        } else {
-            NewTaskSheet(state, viewModel, proposal.engine ?: state.session(proposal.sessionId)?.engine, onDismiss = { reviewing = null },
-                onOpenSettings = onOpenSettings, proposal = proposal)
-        }
     }
 }
 
@@ -766,11 +754,16 @@ private fun dayOf(iso: String?): String? {
     }
 }
 
-/** Whether the new-task sheet is open on the Krewd tab, and for which agent; shared with its [HomeAskBar]. */
+/**
+ * Whether the new-task sheet is open on the Krewd tab, and for which agent or proposal; shared with its [HomeAskBar].
+ * [KrewdApp] draws the sheet, outside the tab's glass source.
+ */
 @Stable
-class HomeAsk(asking: Boolean = false, engine: String? = null) {
+class HomeAsk(asking: Boolean = false, engine: String? = null, reviewing: String? = null) {
     var asking by mutableStateOf(asking)
     var engine by mutableStateOf(engine)
+    /** The proposal being reviewed, by its id. */
+    var reviewing by mutableStateOf(reviewing)
 
     fun open(engine: String?) {
         this.engine = engine
@@ -780,7 +773,10 @@ class HomeAsk(asking: Boolean = false, engine: String? = null) {
 
 @Composable
 fun rememberHomeAsk(): HomeAsk = rememberSaveable(
-    saver = listSaver(save = { listOf(it.asking, it.engine.orEmpty()) }, restore = { HomeAsk(it[0] as Boolean, (it[1] as String).ifEmpty { null }) }),
+    saver = listSaver(
+        save = { listOf(it.asking, it.engine.orEmpty(), it.reviewing.orEmpty()) },
+        restore = { HomeAsk(it[0] as Boolean, (it[1] as String).ifEmpty { null }, (it[2] as String).ifEmpty { null }) },
+    ),
 ) { HomeAsk() }
 
 /** The Krewd tab's floating "Ask Krewd" bar, above the nav bar: glass over the tasks scrolling behind it. */

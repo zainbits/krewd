@@ -240,9 +240,20 @@ fun KrewdApp(viewModel: KrewdViewModel) {
                     state, viewModel, homeAsk.engine,
                     onDismiss = { homeAsk.asking = false },
                     onOpenSettings = { viewModel.navigate(NavTab.SETTINGS) },
-                    inWindow = true,
                     backdrop = if (glass.on) tabsBackdrop else null,
                 )
+                // An agent's proposal, reviewed in the same sheet.
+                if (tab == Tab.Tasks) homeAsk.reviewing?.let { id ->
+                    val proposal = state.proposals.firstOrNull { it.id == id }
+                    if (proposal == null) LaunchedEffect(id) { homeAsk.reviewing = null }
+                    else NewTaskSheet(
+                        state, viewModel, proposal.engine ?: state.session(proposal.sessionId)?.engine,
+                        onDismiss = { homeAsk.reviewing = null },
+                        onOpenSettings = { viewModel.navigate(NavTab.SETTINGS) },
+                        backdrop = if (glass.on) tabsBackdrop else null,
+                        proposal = proposal,
+                    )
+                }
             }
         }
     }

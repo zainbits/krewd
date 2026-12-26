@@ -243,12 +243,12 @@ export function Settings() {
   )
 }
 
-/** How much the glass (composer, top bar, menus) blurs what is behind it; this browser only, applied as it moves. */
+/** How much the glass (composer, chat title, menus) blurs what is behind it; this browser only, applied as it moves. */
 function GlassBlur() {
   const [blur, setBlur] = useState(readBlur)
   return (
     <>
-      <Slider title="Glass blur" hint="Composer, top bar and menus · this browser" value={blur} min={0} max={MAX_BLUR}
+      <Slider title="Glass blur" hint="Composer, chat title and menus · this browser" value={blur} min={0} max={MAX_BLUR}
         format={(v) => (v === 0 ? 'Off' : `${Math.round((v / MAX_BLUR) * 100)}%`)}
         onChange={(v) => { setBlur(v); saveBlur(v) }} />
       <GlassPreview />
@@ -256,7 +256,7 @@ function GlassBlur() {
   )
 }
 
-/** A bit of chat under a glass top bar and composer, so the blur can be judged while the slider moves. */
+/** A bit of chat under a glass title and composer, so the blur can be judged while the slider moves. */
 function GlassPreview() {
   return (
     <div className="glass-preview" aria-hidden>

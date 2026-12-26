@@ -2,7 +2,8 @@
  * The text box of the composer and of a margin note, with chats, files and pictures inside the text (the app's composer field): an editable
  * box (plain text only) whose value is the draft's text, each `[[file:KEY]]` / `[[chat:ID]]` in it shown as a chip
  * or picture in the line ([renderRef], drawn by React into a slot the editing cannot touch). Backspace takes a chip
- * out like a letter. Line breaks are plain `\n`; the box grows with its text up to a limit, then scrolls.
+ * out like a letter. Line breaks are plain `\n`; the box grows with its text up to the limit its styles set, then only
+ * the text scrolls, under a soft edge (`data-above`, `data-below`) and, on phones, with a thin bar that stays.
  */
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
@@ -17,6 +18,8 @@ export interface RefInputHandle {
   insertRef(kind: 'file' | 'chat', key: string, replace?: number): void
   /** Replaces the [replace] characters before the caret with [text]. */
   insertText(text: string, replace?: number): void
+  /** Scrolls the text so that the caret can be seen (the box changed its size). */
+  reveal(): void
 }
 
 const slotOf = (kind: string, key: string) => {
@@ -62,6 +65,8 @@ export const RefInput = forwardRef<RefInputHandle, {
   onFocus?: () => void
   className?: string
   label?: string
+  /** How many lines the text takes, each time that changes. */
+  onLines?: (lines: number) => void
 }>(function RefInput(props, handle) {
   const box = useRef<HTMLDivElement>(null)
   /** The text the box shows now: a new value from outside (a draft loaded, sent, a ref removed) rebuilds it. */
@@ -69,10 +74,41 @@ export const RefInput = forwardRef<RefInputHandle, {
   const lastRange = useRef<Range | null>(null)
   const [slots, setSlots] = useState<HTMLElement[]>([])
 
+  const frame = useRef<HTMLDivElement>(null)
+  const lines = useRef(0)
+  /** After typing, scrolling or a new size: how long the text is, and where in it the box is. */
+  const measure = () => {
+    const el = box.current
+    if (!el || !frame.current || !el.clientHeight) return // hidden
+    const { clientHeight: seen, scrollHeight: all, scrollTop: at } = el
+    const more = all - seen > 1
+    frame.current.toggleAttribute('data-above', more && at > 2)
+    frame.current.toggleAttribute('data-below', more && all - seen - at > 2)
+    frame.current.style.setProperty('--thumb', more ? `${Math.max(24, seen * seen / all)}px` : '0px')
+    frame.current.style.setProperty('--thumb-at', more ? String(at / (all - seen)) : '0')
+    if (!props.onLines) return
+    const css = getComputedStyle(el)
+    const now = Math.round((all - parseFloat(css.paddingTop) - parseFloat(css.paddingBottom)) / parseFloat(css.lineHeight))
+    if (now !== lines.current) { lines.current = now; props.onLines(now) }
+  }
+  const measured = useRef(measure)
+  const typed = useRef(false)
+  measured.current = measure
+  useLayoutEffect(() => {
+    if (typed.current) { typed.current = false; reveal() } // the browser does it for a key, not for every long insert
+    measured.current()
+  }, [props.value]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const watch = new ResizeObserver(() => measured.current())
+    watch.observe(box.current!)
+    return () => watch.disconnect()
+  }, [])
+
   const refresh = () => setSlots(Array.from(box.current?.querySelectorAll<HTMLElement>('[data-ref]') ?? []))
   const changed = () => {
     const text = serialize(box.current!)
     shown.current = text
+    typed.current = true
     refresh()
     props.onChange(text)
   }
@@ -119,6 +155,25 @@ export const RefInput = forwardRef<RefInputHandle, {
     const tmp = document.createElement('div')
     tmp.appendChild(r.cloneContents())
     return serialize(tmp)
+  }
+
+  const reveal = () => {
+    const el = box.current
+    if (!el || el.scrollHeight <= el.clientHeight) return
+    const r = caret().cloneRange()
+    r.collapse(false)
+    let at = r.getClientRects()[0]
+    if (!at) {
+      // A caret on an empty line has no box of its own; the letter after it has. At the text's end there is none.
+      const node = r.startContainer
+      if (node.nodeType === Node.TEXT_NODE && r.startOffset < (node.nodeValue ?? '').length) r.setEnd(node, r.startOffset + 1)
+      at = r.getClientRects()[0]
+    }
+    if (!at) { el.scrollTop = el.scrollHeight; return }
+    const seen = el.getBoundingClientRect()
+    const edge = parseFloat(getComputedStyle(el).lineHeight) / 2
+    if (at.bottom > seen.bottom - edge) el.scrollTop += at.bottom - seen.bottom + edge
+    else if (at.top < seen.top + edge) el.scrollTop -= seen.top + edge - at.top
   }
 
   /** Takes [n] characters before the caret out when they sit in its text node (the typed `@name` or `/cmd`). */
@@ -172,10 +227,11 @@ export const RefInput = forwardRef<RefInputHandle, {
       cut(r, replace)
       place(r, [document.createTextNode(text)])
     },
+    reveal,
   }))
 
   return (
-    <>
+    <div className="ref-box" ref={frame}>
       <div
         ref={box}
         className={`ref-input${props.value ? '' : ' empty'}${props.className ? ` ${props.className}` : ''}`}
@@ -186,6 +242,7 @@ export const RefInput = forwardRef<RefInputHandle, {
         data-placeholder={props.placeholder}
         suppressContentEditableWarning
         onInput={changed}
+        onScroll={measure}
         onFocus={props.onFocus}
         onKeyDown={props.onKeyDown}
         onKeyUp={(e) => props.onCaret?.(e.key)}
@@ -201,7 +258,7 @@ export const RefInput = forwardRef<RefInputHandle, {
         const [kind, key] = (s.dataset.ref ?? '').split(/:(.*)/s) as ['file' | 'chat', string]
         return createPortal(props.renderRef(kind, key), s, `${s.dataset.ref}-${i}`)
       })}
-    </>
+    </div>
   )
 })
 

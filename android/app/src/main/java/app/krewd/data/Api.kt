@@ -165,6 +165,15 @@ class Prefs(context: Context) {
         synced("last_engine", id)
     }
 
+    /** The phone keyboard's height as last seen (dp, from the screen's bottom edge), per orientation; null: never seen.
+     *  The bottom panel takes the same height (ui/BottomSlot.kt). This phone only. */
+    fun keyboardHeight(wide: Boolean): Float? =
+        prefs.getFloat(if (wide) "keyboard_height_wide" else "keyboard_height_tall", 0f).takeIf { it > 0f }
+
+    fun setKeyboardHeight(wide: Boolean, dp: Float) {
+        prefs.edit().putFloat(if (wide) "keyboard_height_wide" else "keyboard_height_tall", dp).apply()
+    }
+
     /** The picture-in-picture size the owner picked: width (dp) for horizontal tabs, height for vertical ones. */
     fun pipSize(wide: Boolean): Float = prefs.getFloat(if (wide) "pip_wide_width" else "pip_tall_height", if (wide) 180f else 240f)
 
@@ -216,7 +225,7 @@ class Prefs(context: Context) {
         synced("swipe_to_note", on)
     }
 
-    /** Liquid glass and its stretch on the title bar, composer and nav bar (off: plain panels). */
+    /** Liquid glass and its stretch on the chat title, composer and nav bar (off: plain panels). */
     fun glassEnabled(): Boolean = prefs.getBoolean("glass_enabled", true)
 
     fun setGlassEnabled(on: Boolean) {

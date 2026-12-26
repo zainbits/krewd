@@ -16,7 +16,7 @@
   --shadow-pop: 0 14px 40px rgba(0, 0, 0, 0.32);
 }
 
-/* A glass surface (the composer, the top bar, menus, cards that open over the page). Never nest one glass inside
+/* A glass surface (the composer, the title, menus, cards that open over the page). Never nest one glass inside
    another: the inner one would blur only its parent and look see-through (Popover draws in a top layer for this). */
 .glass { background: var(--glass); -webkit-backdrop-filter: var(--glass-filter); backdrop-filter: var(--glass-filter); border: 1px solid var(--glass-edge); }
 
@@ -84,8 +84,6 @@ button.chip:not(:disabled):hover { filter: brightness(1.08); }
 .bar > span { display: block; height: 100%; border-radius: 2px; background: var(--primary); }
 .bar > span.warm { background: var(--needs); }
 .bar > span.hot { background: var(--error); }
-.token-line { display: flex; justify-content: space-between; font-size: 13px; color: var(--on-surface-variant); }
-.token-line .mono { color: var(--on-surface); }
 
 /* choices (Segments, Switch, ToggleRow, select) */
 .segments { display: flex; gap: 2px; background: var(--surface-container-highest); border-radius: 999px; padding: 3px; flex-wrap: wrap; }

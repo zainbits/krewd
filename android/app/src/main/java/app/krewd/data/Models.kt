@@ -193,6 +193,8 @@ data class SessionInfo(
     val waitingOn: List<String> = emptyList(),
     /** A finished reply the owner has not seen yet (the dot on Home). */
     val unread: Boolean = false,
+    /** When the chat began (ISO time); null from an older server. */
+    val createdAt: String? = null,
 ) {
     val isSide: Boolean get() = parentId != null
 
@@ -245,6 +247,7 @@ data class SessionInfo(
                 returns = o.optBoolean("returns"),
                 waitingOn = o.optJSONArray("waiting_on").strings(),
                 unread = o.optBoolean("unread"),
+                createdAt = o.optStringOrNull("created_at"),
             )
         }
     }
