@@ -3,6 +3,8 @@
  * document. Every top-level part of a finished reply (a paragraph, a heading, one item of a list, a code block, a
  * table, a quote) carries its id (Markdown.tsx, `data-part`), and so does each item of a nested list and each body
  * row of a table, inside the part around it (whose head, the item's own lines or the table's head, notes all of it).
+ * The pictures and files it handed back are parts too, `f<i>`, under or inside the reply: they carry their own note
+ * button (Pictures.tsx, NoteHere) and what a note on them quotes (`data-quote`).
  * Hover a part and click the note button in its margin to note all of it, or select words in a reply and click Note
  * to quote just those. Each note gets a number, shows on its part, and waits in the tray inside the composer with a
  * field for what to say about it, which takes files at its caret like the composer's own text. They go with the next
@@ -17,7 +19,7 @@ import { IconButton } from './kit'
 import { ComposerFiles } from './Composer'
 import { RefInput, type RefInputHandle } from './RefInput'
 
-const REPLY = '.reply[data-item]'
+const REPLY = '[data-item]'
 const PART = '[data-part]'
 
 /** The part's ref (`<item key>#<part id>`), or null outside a finished reply. */
@@ -32,6 +34,7 @@ const cells = (tr: Element | null | undefined) => (tr ? [...tr.children].map((c)
 
 /** The text of a part as the agent wrote it, near enough: what is shown, without the code block's buttons. */
 function plainOf(part: HTMLElement): string {
+  if (part.dataset.quote) return part.dataset.quote
   // A table or one of its rows, as Markdown with the table's head line, so the quote says which column is which.
   const table = part.tagName === 'TR' ? part.closest('table') : part.querySelector('table')
   if (table) {
@@ -43,8 +46,11 @@ function plainOf(part: HTMLElement): string {
   return (code?.textContent ?? part.innerText).trim()
 }
 
-/** A quote as shown in the tray and on sent notes: a quoted table's rows as `cell · cell`, one row per line. */
+/** A quote as shown in the tray and on sent notes: a quoted table's rows as `cell · cell`, one row per line, and a
+ *  picture or file (lib/pictures, fileQuote) by its name. */
 export function shownQuote(quote: string): string {
+  const file = /^(Picture|File) (.+?): \/.+$/.exec(quote)
+  if (file) return `${file[1]} · ${file[2]}`
   const lines = quote.split('\n')
   if (!lines.every((l) => /^\|.*\|$/.test(l.trim()))) return quote
   return lines
@@ -56,7 +62,7 @@ export function shownQuote(quote: string): string {
 /** Scrolls to the part a sent note quotes and lights it for a moment. */
 export function jumpToPart(ref: string) {
   const [item, part] = ref.split('#')
-  const el = document.querySelector<HTMLElement>(`.reply[data-item="${CSS.escape(item)}"] [data-part="${CSS.escape(part ?? '')}"]`)
+  const el = document.querySelector<HTMLElement>(`[data-item="${CSS.escape(item)}"] [data-part="${CSS.escape(part ?? '')}"]`)
   if (!el) return store.toast('That part is no longer in this chat')
   el.scrollIntoView({ behavior: 'smooth', block: 'center' })
   el.classList.remove('note-flash')
@@ -101,7 +107,7 @@ export function NoteLayer({ noteKey: chatId, column, notes }: { noteKey: string;
     const show = (target: Element) => {
       const at = box.contains(target) ? refOf(target) : null
       current = at?.ref ?? null
-      if (!at) return setHover(null)
+      if (!at || at.part.dataset.quote) return setHover(null) // a picture or file has its own button
       const top = at.part.getBoundingClientRect().top - box.getBoundingClientRect().top
       setHover((h) => (h?.ref === at.ref && Math.abs(h.top - top) < 1 ? h : { ref: at.ref, top, part: at.part }))
     }
@@ -154,6 +160,17 @@ export function NoteLayer({ noteKey: chatId, column, notes }: { noteKey: string;
     const n = store.addNote(chatId, quote, ref)
     if (n) noteAdded(n - 1)
   }
+  const addRef = useRef(add)
+  addRef.current = add
+  useEffect(() => {
+    const box = column.current
+    const click = (e: MouseEvent) => {
+      const at = (e.target as Element).closest('.note-here') && refOf(e.target as Element)
+      if (at) addRef.current(plainOf(at.part), at.ref)
+    }
+    box?.addEventListener('click', click)
+    return () => box?.removeEventListener('click', click)
+  }, [column])
   const marks = useMemo(() => {
     const byRef = new Map<string, number[]>()
     notes.forEach((n, i) => { if (n.ref) byRef.set(n.ref, [...(byRef.get(n.ref) ?? []), i + 1]) })
@@ -161,11 +178,16 @@ export function NoteLayer({ noteKey: chatId, column, notes }: { noteKey: string;
   }, [notes])
   const css = useMemo(() => [...marks].map(([ref, nums]) => {
     const [item, part] = ref.split('#')
-    const reply = `.reply[data-item="${CSS.escape(item)}"]`
+    const reply = `[data-item="${CSS.escape(item)}"]`
     const at = `[data-part="${CSS.escape(part ?? '')}"]`
     const tint = 'color-mix(in srgb,var(--primary) 9%,transparent)'
     const badge = `content:"${nums.join(' ')}";min-width:20px;height:20px;padding:0 5px;border-radius:10px;` +
       'background:var(--primary);color:var(--on-primary);font:600 11.5px/20px var(--font, inherit);text-align:center;box-sizing:border-box'
+    // A picture or file: a ring around it and its number on the corner.
+    if (part?.startsWith('f')) {
+      return `${reply} ${at}{outline:2px solid var(--primary);outline-offset:2px}${reply} ${at} .note-here{display:none}` +
+        `${reply} ${at}::before{${badge};position:absolute;left:-8px;top:-8px;z-index:2}`
+    }
     // A table row cannot show a number outside the table (it scrolls sideways), so its number starts the row.
     return `${reply} ${at}:not(tr){background:${tint};border-radius:8px;box-shadow:-10px 0 0 ${tint}}` +
       `${reply} ${at}:not(tr)::before{${badge};position:absolute;left:-34px;margin-top:2px}` +

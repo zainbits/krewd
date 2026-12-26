@@ -5,6 +5,7 @@
  */
 import type { Approval, Ask, ChatRef, FileRef, KrewdEvent, Proposal, BrowserTabRef } from './models'
 import type { FileDiff } from './diff'
+import { assignPictures } from './pictures.ts'
 
 export interface Note { quote: string; note?: string; ref?: string | null }
 
@@ -34,7 +35,11 @@ export type ChatItem =
   | { type: 'files'; key: string; files: FileRef[] }
   | { type: 'notice'; key: string; text: string; error: boolean }
 
-export interface TextItem { type: 'text'; key: string; role: string; text: string }
+export interface TextItem {
+  type: 'text'; key: string; role: string; text: string
+  /** Handed-back pictures this reply shows where it names them (lib/pictures), known when its turn ends. */
+  pictures?: FileRef[]
+}
 export interface ToolItem {
   type: 'tool'; key: string; title: string; kind?: string; status?: string; input?: string | null; output?: string | null; images: string[]
   /** The files an edit changes, as the server's unified hunks (docs/api.md, Tool calls). */
@@ -81,6 +86,8 @@ export class Timeline {
   private messages = new Map<string, string>()
   /** The running turn's edits that carry a diff (row keys, in order), for its "Changed files" row. */
   private turnEdits = new Set<string>()
+  /** The running turn's replies (row keys, in order), for the pictures they name. */
+  private turnReplies = new Set<string>()
   clientIds = new Set<string>()
   lastSeq = 0
 
@@ -130,6 +137,7 @@ export class Timeline {
         const old = at !== undefined ? this.items[at] : undefined
         if (old?.type === 'text') this.items[at!] = { ...old, text: old.text + (p.text ?? '') }
         else this.add({ type: 'text', key, role: p.role ?? 'assistant', text: p.text ?? '' })
+        if ((p.role ?? 'assistant') === 'assistant') this.turnReplies.add(key)
         return true
       }
       case 'tool': {
@@ -179,7 +187,8 @@ export class Timeline {
         const changes = this.changes(e.seq)
         if (changes) this.add(changes)
         if (p.chats?.length) this.add({ type: 'chats', key: `chats-${e.seq}`, chats: p.chats })
-        if (p.files?.length) this.add({ type: 'files', key: `files-${e.seq}`, files: p.files })
+        const files = this.placePictures(p.files ?? [])
+        if (files.length) this.add({ type: 'files', key: `files-${e.seq}`, files })
         const reason = p.stop_reason
         if (reason === 'cancelled') this.add({ type: 'notice', key: `end-${e.seq}`, text: 'Stopped', error: false })
         else if (reason === 'max_tokens' || reason === 'max_turn_requests') this.add({ type: 'notice', key: `end-${e.seq}`, text: "Stopped at the agent's limit", error: true })
@@ -193,6 +202,18 @@ export class Timeline {
 
   snapshot(): ChatItem[] {
     return this.items.filter((it) => it.type !== 'user' || it.state !== 'withdrawn')
+  }
+
+  /** Gives the turn's replies the pictures they name; what stays is for the row under them. */
+  private placePictures(files: FileRef[]): FileRef[] {
+    const replies = [...this.turnReplies].map((k) => this.items[this.index.get(k) ?? -1]).filter((t): t is TextItem => t?.type === 'text')
+    this.turnReplies.clear()
+    const { placed, rest } = assignPictures(replies, files)
+    for (const [key, pictures] of placed) {
+      const at = this.index.get(key)!
+      this.items[at] = { ...(this.items[at] as TextItem), pictures }
+    }
+    return rest
   }
 
   /** The files the turn that just ended changed: only when it made more than one edit (one shows its own diff). */

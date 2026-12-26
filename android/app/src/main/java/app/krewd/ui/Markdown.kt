@@ -113,6 +113,8 @@ import org.commonmark.node.ThematicBreak
 import org.commonmark.parser.Parser
 import org.commonmark.node.ListItem
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.staticCompositionLocalOf
+import app.krewd.data.Attachment
 import androidx.compose.runtime.CompositionLocalProvider
 import org.commonmark.node.Image as MdImage
 import org.commonmark.node.Text as MdText
@@ -160,9 +162,26 @@ private const val COPIED_MS = 1_500L
 /** Theme-derived values the (non-composable) inline builder needs. */
 private data class MdStyle(val codeBackground: Color, val links: TextLinkStyles, val uriHandler: UriHandler)
 
-/** Renders [text] as Markdown. Wrap in a SelectionContainer to make it selectable. */
+/** The handed-back pictures of the reply being drawn; its [PictureBlock]s name them by index. */
+private val LocalReplyPictures = staticCompositionLocalOf<List<Attachment>> { emptyList() }
+
+/**
+ * Renders [text] as Markdown. Wrap in a SelectionContainer to make it selectable. [pictures]: files the reply handed
+ * back, shown where it names them (PlacedPictures.kt).
+ */
 @Composable
-fun Markdown(text: String, modifier: Modifier = Modifier, notes: Boolean = true, fade: ((Int) -> Float)? = null) {
+fun Markdown(
+    text: String,
+    modifier: Modifier = Modifier,
+    notes: Boolean = true,
+    fade: ((Int) -> Float)? = null,
+    pictures: List<Attachment> = emptyList(),
+) {
+    if (pictures.isNotEmpty()) {
+        val document = remember(text, pictures) { parse(text).also { placePictures(it, pictures.map(Attachment::path), ::blockPlain) } }
+        CompositionLocalProvider(LocalReplyPictures provides pictures) { Markdown(document, modifier, notes) }
+        return
+    }
     val document = remember(text) { parse(text) }
     if (fade != null) {
         // The paragraph or heading being written fades its newest characters in (StreamText.kt).
@@ -316,6 +335,8 @@ private fun plainText(node: Node): String = buildString {
             is HtmlInline -> append(n.literal.orEmpty())
             is SoftLineBreak -> append(' ')
             is HardLineBreak -> append('\n')
+            is PictureBlock -> append(n.plain.orEmpty())
+            is PicturedParagraph -> append(n.plain)
             is TableCell -> { n.children().forEach { walk(it) }; if (n.next != null) append(" | ") }
             is TableRow -> { n.children().forEach { walk(it) }; append('\n') }
             else -> {
@@ -364,8 +385,12 @@ private fun Node.children(): List<Node> = buildList {
 private fun Blocks(parent: Node, style: MdStyle, depth: Int, gap: Dp = 8.dp, targets: Boolean = false, itemNoteId: String? = null) {
     Column(verticalArrangement = Arrangement.spacedBy(gap)) {
         var nested = 0
-        parent.children().forEachIndexed { i, node ->
+        var i = -1
+        parent.children().forEach { node ->
+            // Pictures put in beside the blocks do not count: a part's id is the same with and without them.
+            if (node !is PictureBlock || node.plain != null) i++
             when {
+                node is PictureBlock -> Block(node, style, depth) // each picture is a part of its own
                 itemNoteId != null && node is ListBlock -> {
                     ListView(node, style, depth, noteId = itemNoteId, noteFrom = nested)
                     nested += node.children().size
@@ -410,6 +435,11 @@ private fun Block(node: Node, style: MdStyle, depth: Int) {
         is IndentedCodeBlock -> CodeBlock(code = node.literal.orEmpty().removeSuffix("\n"), language = null)
         is TableBlock -> Table(node, style)
         is HtmlBlock -> Text(node.literal.orEmpty().trimEnd(), style = body, color = onSurface)
+        is PictureBlock -> {
+            val pictures = LocalReplyPictures.current
+            val ids = node.shows.filter { it in pictures.indices }
+            DisableSelection { HandedImages(ids.map { pictures[it] }, Modifier.padding(vertical = 2.dp), ids) }
+        }
         is LinkReferenceDefinition -> Unit
         else -> if (node.firstChild != null) Blocks(node, style, depth)
     }
@@ -643,7 +673,7 @@ private fun Table(table: TableBlock, style: MdStyle, noteId: String? = null) {
                     }
                 }
                 val id = rowIds[r]
-                if (id != null) NoteTarget(id, plain = { tableRowQuote(table, line.row) }, inset = true) { tableRow() } else tableRow()
+                if (id != null) NoteTarget(id, plain = { tableRowQuote(table, line.row) }, look = NoteLook.Inset) { tableRow() } else tableRow()
             }
         }
     }

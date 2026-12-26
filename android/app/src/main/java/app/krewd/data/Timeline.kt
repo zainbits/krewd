@@ -70,7 +70,13 @@ data class AskItem(override val key: String, val ask: AgentAsk) : ChatItem
 /** The chat moved to another agent; [summary] is the handover the previous agent wrote. */
 data class SwitchItem(override val key: String, val fromName: String, val toName: String, val summary: String?) : ChatItem
 
-data class TextItem(override val key: String, val role: String, val text: String) : ChatItem {
+data class TextItem(
+    override val key: String,
+    val role: String,
+    val text: String,
+    /** Handed-back pictures this reply shows where it names them (Pictures.kt), known when its turn ends. */
+    val pictures: List<Attachment> = emptyList(),
+) : ChatItem {
     val isThought: Boolean get() = role == "thought"
 }
 
@@ -198,6 +204,8 @@ class Timeline {
     private val messages = HashMap<String, String>() // message id -> row key
     /** The running turn's edits that carry a diff (row keys, in order), for its "Changed files" row. */
     private val turnEdits = LinkedHashSet<String>()
+    /** The running turn's replies (row keys, in order), for the pictures they name. */
+    private val turnReplies = LinkedHashSet<String>()
     /** Client ids the server has stored, so local "sending" rows can be dropped. */
     val clientIds = HashSet<String>()
     var lastSeq: Long = 0
@@ -283,6 +291,7 @@ class Timeline {
                 } else {
                     add(TextItem(key, p.optString("role", "assistant"), p.optString("text")))
                 }
+                if (p.optString("role", "assistant") == "assistant") turnReplies += key
             }
             "tool" -> {
                 val key = "tool-" + p.optString("tool_call_id", event.seq.toString())
@@ -352,7 +361,7 @@ class Timeline {
                 items.forEachIndexed { i, it -> if (it is UserItem && it.state == "editing") items[i] = it.copy(passed = true) }
                 changes(event.seq)?.let(::add)
                 ChatRef.list(p.optJSONArray("chats")).takeIf { it.isNotEmpty() }?.let { add(NamedChatsItem("chats-${event.seq}", it)) }
-                Attachment.list(p.optJSONArray("files")).takeIf { it.isNotEmpty() }?.let { add(FilesItem("files-${event.seq}", it)) }
+                placePictures(Attachment.list(p.optJSONArray("files"))).takeIf { it.isNotEmpty() }?.let { add(FilesItem("files-${event.seq}", it)) }
                 when (p.optString("stop_reason")) {
                     "cancelled" -> add(NoticeItem("end-${event.seq}", "Stopped", isError = false))
                     "max_tokens", "max_turn_requests" -> add(NoticeItem("end-${event.seq}", "Stopped at the agent's limit", isError = true))
@@ -362,6 +371,15 @@ class Timeline {
             else -> return false
         }
         return true
+    }
+
+    /** Gives the turn's replies the pictures they name; what stays is for the row under them. */
+    private fun placePictures(files: List<Attachment>): List<Attachment> {
+        val replies = turnReplies.mapNotNull { key -> (index[key]?.let { items[it] } as? TextItem)?.let { key to it.text } }
+        turnReplies.clear()
+        val (placed, rest) = assignPictures(replies, files)
+        placed.forEach { (key, pictures) -> put(key, (items[index.getValue(key)] as TextItem).copy(pictures = pictures)) }
+        return rest
     }
 
     /** The files the turn that just ended changed: only when it made more than one edit (one shows its own diff). */

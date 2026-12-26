@@ -11,7 +11,8 @@ import { store, type OutboxMsg } from '../lib/store'
 import type { ChatItem, Note } from '../lib/timeline'
 import { attachmentUrl } from './Composer'
 import { Button, Chip, IconButton } from './kit'
-import { isPicture, useBlob } from './Rows'
+import { isPicture } from '../lib/pictures'
+import { useBlob } from './Pictures'
 
 export type UserItem = Extract<ChatItem, { type: 'user' }>
 /** A waiting message: the server's ([item]), or one still on its way there; [saving]: its edit is. */

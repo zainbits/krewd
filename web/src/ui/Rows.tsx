@@ -15,43 +15,18 @@ import { ApprovalCard, AskCard, ProposalCard, SharedPlace } from './Cards'
 import { CrewFace, lookFor } from './CrewFace'
 import { Markdown } from './Markdown'
 import { jumpToPart, shownQuote } from './Notes'
-import { openLightbox } from './Lightbox'
 import { navigate } from './nav'
 import { reviewProposal } from './NewTask'
+import { HandedImages, NoteHere, Thumb } from './Pictures'
 import { openPreview } from './Preview'
 import { Button, Chip, Chips } from './kit'
 import { hasRefs, segments } from '../lib/refs'
+import { fileQuote, isPicture, showsInline } from '../lib/pictures'
 
-const IMAGE = /\.(png|jpe?g|gif|webp|avif|bmp)$/i
-export const isPicture = (f: { name: string; mime?: string | null }) => IMAGE.test(f.name) || !!f.mime?.startsWith('image/')
 const baseName = (p: string) => p.split('/').pop() ?? p
 
-export function useBlob(path: string | null) {
-  const [url, setUrl] = useState<string | null>(null)
-  const [failed, setFailed] = useState(false)
-  useEffect(() => {
-    if (!path) return
-    let live = true
-    let made: string | null = null
-    store.blobUrl(path).then((u) => { made = u; if (live) setUrl(u); else URL.revokeObjectURL(u) }, () => live && setFailed(true))
-    return () => { live = false; if (made) URL.revokeObjectURL(made) }
-  }, [path])
-  return { url, failed }
-}
-
-function Thumb({ path, name, all, at, className }: { path: string; name: string; all: { path: string; name: string }[]; at: number; className?: string }) {
-  const { url, failed } = useBlob(path)
-  const open = async () => {
-    const list = await Promise.all(all.map(async (x) => ({ src: await store.blobUrl(x.path), name: x.name })))
-    openLightbox(list, at)
-  }
-  if (failed) return <Chip icon={<FileIcon />}>{name}</Chip>
-  // The picture whole, at its own aspect ratio, scaled down to fit the box the class sets (never cropped).
-  return <button className={`thumb${url ? '' : ' loading'}${className ? ` ${className}` : ''}`} onClick={open} title={name}>{url ? <img src={url} alt={name} /> : <span className="spinner" />}</button>
-}
-
 export function SentFiles({ files }: { files: FileRef[] }) {
-  const pics = files.filter((f) => IMAGE.test(f.name) || f.mime?.startsWith('image/'))
+  const pics = files.filter((f) => isPicture(f))
   const rest = files.filter((f) => !pics.includes(f))
   const all = pics.map((f) => ({ path: `/api/attachments/${encodeURIComponent(baseName(f.path))}`, name: f.name }))
   return (
@@ -84,7 +59,7 @@ function ChatChips({ chats }: { chats: ChatRef[] }) {
 /** A sent message's text with its files and chats where the owner placed them (lib/refs): pictures and chips in
  *  the line. */
 function PlacedText({ text, files, chats }: { text: string; files: FileRef[]; chats: ChatRef[] }) {
-  const pics = files.filter((f) => f.path && (IMAGE.test(f.name) || f.mime?.startsWith('image/')))
+  const pics = files.filter((f) => f.path && isPicture(f))
   const all = pics.map((f) => ({ path: `/api/attachments/${encodeURIComponent(baseName(f.path))}`, name: f.name }))
   return (
     <div className="bubble-text">
@@ -227,33 +202,20 @@ function ToolImages({ names }: { names: string[] }) {
   return <div className="thumbs">{all.map((p, i) => <Thumb key={p.path} path={p.path} name={p.name} all={all} at={i} />)}</div>
 }
 
-/** Handed-back files Krewd shows as pictures (the app's showsInline): images small enough to fetch by themselves. */
-const HANDED_IMAGE_MAX = 40 * 1024 * 1024
-const showsInline = (f: FileRef) => (IMAGE.test(f.name) || !!f.mime?.startsWith('image/')) && (f.size ?? 0) <= HANDED_IMAGE_MAX
-
-/** Pictures the agent handed back, shown as they are (the app's HandedImages): whole, at their own aspect ratio,
- *  as large as the column allows up to a height limit; a click opens them full size. */
-function HandedImages({ files }: { files: FileRef[] }) {
-  const all = files.map((f) => ({ path: `/api/files?path=${encodeURIComponent(f.path)}`, name: f.name }))
-  return (
-    <div className={`thumbs handed-pics${all.length > 1 ? ' several' : ''}`}>
-      {all.map((p, i) => <Thumb key={p.path} path={p.path} name={p.name} all={all} at={i} className="handed-pic" />)}
-    </div>
-  )
-}
-
-function Files({ files: given }: { files: FileRef[] }) {
+/** The turn's files that no reply shows itself (lib/pictures). Each takes a margin note, as part `f<i>` of the row. */
+function Files({ itemKey, files: given }: { itemKey: string; files: FileRef[] }) {
   const pictures = given.filter(showsInline)
-  const files = given.filter((f) => !pictures.includes(f))
   return (
-    <div className="handed-files">
-      {pictures.length > 0 && <HandedImages files={pictures} />}
-      {files.map((f) => {
+    <div className="handed-files" data-item={itemKey}>
+      {pictures.length > 0 && <HandedImages files={pictures} ids={pictures.map((f) => given.indexOf(f))} />}
+      {given.map((f, i) => {
+        if (pictures.includes(f)) return null
         const path = `/api/files?path=${encodeURIComponent(f.path)}`
         return (
-          <div key={f.path} className="handed">
+          <div key={f.path} className="handed artifact" data-part={`f${i}`} data-quote={fileQuote(f)}>
             <FileIcon size={22} />
-            <div className="grow col min0"><span className="ellipsis title-s">{f.name}</span><span className="small muted">{bytes(f.size)} · {f.path}</span></div>
+            <div className="grow col min0"><span className="ellipsis title-s">{f.name}</span><span className="small muted handed-path">{bytes(f.size)} · {f.path}</span></div>
+            <NoteHere what="file" />
             {openPreview.can(f) && <Button size="s" onClick={() => openPreview(f, path)}><Eye /> Open</Button>}
             <Button size="s" onClick={() => store.download(path, f.name)}><DownloadSimple /> Download</Button>
           </div>
@@ -295,7 +257,7 @@ export function ChatRow({ item, busy, engines, live, local, awaiting }: { item: 
       if (item.purpose === 'result' || item.purpose === 'prompt') return <FromChat item={item} />
       return <UserBubble item={item} busy={busy} local={local} />
     case 'text':
-      return item.role === 'thought' ? <Thought text={item.text} /> : <StreamedReply itemKey={item.key} text={item.text} live={live} />
+      return item.role === 'thought' ? <Thought text={item.text} /> : <StreamedReply itemKey={item.key} text={item.text} pictures={item.pictures} live={live} />
     case 'work':
       return <WorkCard item={item} busy={busy} live={live} images={toolImages} />
     case 'tool':
@@ -317,7 +279,7 @@ export function ChatRow({ item, busy, engines, live, local, awaiting }: { item: 
     case 'chats':
       return <ChatChips chats={item.chats} />
     case 'files':
-      return <Files files={item.files} />
+      return <Files itemKey={item.key} files={item.files} />
     case 'link': {
       const exists = sessions.some((s) => s.id === item.chatId)
       const what = item.kind === 'prompt' ? 'Sent a message to' : item.kind === 'subagent' || item.returns ? 'Started a sub-agent:' : 'Started a side session:'
@@ -397,9 +359,9 @@ function useSmoothText(text: string, live: boolean): string {
   return live ? text.slice(0, shown) : text
 }
 
-function StreamedReply({ itemKey, text, live }: { itemKey: string; text: string; live: boolean }) {
+function StreamedReply({ itemKey, text, pictures, live }: { itemKey: string; text: string; pictures?: FileRef[]; live: boolean }) {
   const shown = useSmoothText(text, live)
   const streaming = live || shown.length < text.length
   // A finished reply takes margin notes (Notes.tsx): its parts carry ids, the reply its timeline key.
-  return <div className="reply" data-item={streaming ? undefined : itemKey}><Markdown text={shown} live={streaming} notes={!streaming} /></div>
+  return <div className="reply" data-item={streaming ? undefined : itemKey}><Markdown text={shown} live={streaming} notes={!streaming} pictures={streaming ? undefined : pictures} /></div>
 }

@@ -47,6 +47,7 @@ import androidx.compose.ui.unit.dp
 import app.krewd.R
 import app.krewd.LocalKrewdColors
 import app.krewd.data.Attachment
+import app.krewd.data.noteQuote
 import app.krewd.data.FileLoad
 import app.krewd.data.ImageRef
 import app.krewd.data.PendingFile
@@ -276,18 +277,16 @@ fun SentFiles(files: List<Attachment>, color: Color) {
     }
 }
 
-/** Handed-back files Krewd shows in the chat as pictures: images it can decode, small enough to fetch by themselves. */
-fun Attachment.showsInline(): Boolean = isImage && size <= app.krewd.HANDED_IMAGE_MAX
-
 private val SINGLE_MAX_HEIGHT = 420.dp
 
 /**
  * Pictures the agent handed back, shown in the chat as soon as they arrive (fetched by themselves into the app's
  * cache): one picture at the column's width in its own shape (very tall or wide ones cropped a little), several as
  * a grid of square tiles two to a row. A tap opens them in the image viewer (swipe between them, zoom, Save, Share).
+ * Swiped right, each takes a margin note as part `f<id>` of the row around it ([ids], by default their places).
  */
 @Composable
-fun HandedImages(files: List<Attachment>, modifier: Modifier = Modifier) {
+fun HandedImages(files: List<Attachment>, modifier: Modifier = Modifier, ids: List<Int> = files.indices.toList()) {
     if (files.isEmpty()) return
     val viewer = LocalImageViewer.current
     val refs = files.map { ImageRef.Handed(it) }
@@ -295,22 +294,26 @@ fun HandedImages(files: List<Attachment>, modifier: Modifier = Modifier) {
     val shape = RoundedCornerShape(16.dp)
     val back = MaterialTheme.colorScheme.surfaceContainerHigh
     if (refs.size == 1) {
-        SingleHandedImage(refs[0], shape, modifier) { open(0) }
+        SingleHandedImage(refs[0], "f${ids[0]}", shape, modifier) { open(0) }
         return
     }
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         refs.chunked(2).forEachIndexed { row, pair ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 pair.forEachIndexed { col, ref ->
-                    Thumbnail(
-                        ref,
-                        Modifier
-                            .weight(1f)
-                            .aspectRatio(if (pair.size == 1) 2f else 1f)
-                            .clip(shape)
-                            .background(back)
-                            .clickable(onClickLabel = "Open ${ref.name}") { open(row * 2 + col) },
-                    )
+                    Box(Modifier.weight(1f)) {
+                        NoteTarget("f${ids[row * 2 + col]}", plain = { ref.file.noteQuote() }, look = NoteLook.Ring(16.dp)) {
+                            Thumbnail(
+                                ref,
+                                Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(if (pair.size == 1) 2f else 1f)
+                                    .clip(shape)
+                                    .background(back)
+                                    .clickable(onClickLabel = "Open ${ref.name}") { open(row * 2 + col) },
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -319,14 +322,15 @@ fun HandedImages(files: List<Attachment>, modifier: Modifier = Modifier) {
 
 /** One handed-back picture as large as the column allows, never taller than [SINGLE_MAX_HEIGHT]. */
 @Composable
-private fun SingleHandedImage(ref: ImageRef, shape: RoundedCornerShape, modifier: Modifier, onOpen: () -> Unit) {
+private fun SingleHandedImage(ref: ImageRef.Handed, part: String, shape: RoundedCornerShape, modifier: Modifier, onOpen: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     androidx.compose.foundation.layout.BoxWithConstraints(modifier.fillMaxWidth()) {
-        when (val load = rememberImage(ref, 1440)) {
+        val room = maxWidth
+        NoteTarget(part, plain = { ref.file.noteQuote() }, look = NoteLook.Ring(16.dp)) { when (val load = rememberImage(ref, 1440)) {
             is ImageLoad.Ready -> {
                 val bitmap = load.bitmap
                 val ratio = (bitmap.width.toFloat() / bitmap.height.coerceAtLeast(1)).coerceIn(0.45f, 2.6f)
-                val width = minOf(maxWidth, SINGLE_MAX_HEIGHT * ratio)
+                val width = minOf(room, SINGLE_MAX_HEIGHT * ratio)
                 Image(
                     bitmap,
                     contentDescription = ref.name,
@@ -359,7 +363,7 @@ private fun SingleHandedImage(ref: ImageRef, shape: RoundedCornerShape, modifier
                     Text(load.reason, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
             }
-        }
+        } }
     }
 }
 
@@ -371,19 +375,25 @@ val LocalFilePeek = compositionLocalOf<((Attachment, Rect) -> Unit)?> { null }
 
 /**
  * Files the agent handed back: tap one to save it to Downloads/Krewd and open it. While it downloads it can be
- * paused (resumed later from where it stopped) or cancelled; a long press shows the full name.
+ * paused (resumed later from where it stopped) or cancelled; a long press shows the full name, and a swipe right
+ * notes it, as part `f<id>` of the row ([ids]).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HandedFiles(
     files: List<Attachment>,
+    ids: List<Int>,
     loads: Map<String, FileLoad>,
     onOpen: (Attachment) -> Unit,
     onPause: (Attachment) -> Unit,
     onCancel: (Attachment) -> Unit,
 ) {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        files.forEach { f -> HandedFile(f, loads[f.downloadKey], onOpen = { onOpen(f) }, onPause = { onPause(f) }, onCancel = { onCancel(f) }) }
+        files.forEachIndexed { i, f ->
+            NoteTarget("f${ids[i]}", plain = { f.noteQuote() }, look = NoteLook.Ring(18.dp)) {
+                HandedFile(f, loads[f.downloadKey], onOpen = { onOpen(f) }, onPause = { onPause(f) }, onCancel = { onCancel(f) })
+            }
+        }
     }
 }
 

@@ -133,6 +133,7 @@ import app.krewd.data.WorkItem
 import app.krewd.data.ChangesItem
 import app.krewd.data.SessionInfo
 import app.krewd.data.groupWork
+import app.krewd.data.showsInline
 import app.krewd.data.linkedChats
 import app.krewd.data.linkedSummary
 import app.krewd.data.showsDiff
@@ -1123,10 +1124,12 @@ private fun ChatRow(
         is FilesItem -> {
             val loads by viewModel.files.collectAsStateWithLifecycle()
             // Pictures show as they are; other files (and pictures too big to fetch by themselves) stay chips.
-            val (pictures, others) = remember(item.files) { item.files.partition { it.showsInline() } }
+            val (pictures, others) = remember(item.files) { item.files.withIndex().partition { it.value.showsInline() } }
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                HandedImages(pictures)
-                if (others.isNotEmpty()) HandedFiles(others, loads, viewModel::openHandedFile, viewModel::pauseSharedFile, viewModel::cancelSharedFile)
+                CompositionLocalProvider(LocalNoteItem provides item.key) {
+                    HandedImages(pictures.map { it.value }, ids = pictures.map { it.index })
+                    if (others.isNotEmpty()) HandedFiles(others.map { it.value }, others.map { it.index }, loads, viewModel::openHandedFile, viewModel::pauseSharedFile, viewModel::cancelSharedFile)
+                }
             }
         }
         is SwitchItem -> SwitchRow(item)
@@ -1208,7 +1211,7 @@ private fun ReplyText(item: TextItem) {
     val body: @Composable () -> Unit = {
         // Chat ids the agent named read as their titles, linked to the chat (ChatLinks.kt).
         val shown = if (item.role == "assistant") linkChats(smooth.text, titles) else smooth.text
-        if (streaming || smooth.text.length < item.text.length) LiveMarkdown(shown, smooth.fade) else Markdown(shown)
+        if (streaming || smooth.text.length < item.text.length) LiveMarkdown(shown, smooth.fade) else Markdown(shown, pictures = item.pictures)
     }
     if (hooks == null || item.role != "assistant") {
         SelectionContainer { body() }

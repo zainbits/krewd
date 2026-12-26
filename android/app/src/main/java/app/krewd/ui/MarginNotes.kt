@@ -9,6 +9,9 @@
  * say about it, which holds files at its caret like the composer's text (RefField). They go together with the next message, where [SentNotes] shows them as quote cards: tap one to jump
  * back to its part.
  *
+ * The pictures and files a reply handed back are parts too, `f<i>` of the row they are in: noted, they get a ring and
+ * their number on the corner ([NoteLook.Ring]), and the note quotes their name and path.
+ *
  * A part that scrolls sideways (a code block, a table) registers its scroll state in [LocalNoteScrolls]: a swipe
  * right only notes it when it is already at its start, decided when the finger goes down. Otherwise the swipe
  * scrolls it, as before.
@@ -69,9 +72,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
@@ -96,6 +101,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.krewd.R
@@ -166,13 +172,22 @@ fun RegisterNoteScroll(scroll: ScrollState) {
     }
 }
 
-/**
- * One part of a reply that takes margin notes (see the file comment). Outside a reply it is just [content].
- * [inset]: a part drawn inside a clipped box (a table's row): it is lit within its own bounds, and the box shows its
- * note numbers itself.
- */
+/** How a noted part is lit. */
+sealed interface NoteLook {
+    /** Behind the text, out into the chat's side margin, with the numbers there. */
+    data object Text : NoteLook
+    /** Within its own bounds: a part drawn inside a clipped box (a table's row), which shows its numbers itself. */
+    data object Inset : NoteLook
+    /** A ring over something that fills its own shape (a picture, a file), as wide as it is, with the numbers on its corner. */
+    data class Ring(val corner: Dp) : NoteLook
+}
+
+/** One part of a reply that takes margin notes (see the file comment). Outside a reply it is just [content]. */
 @Composable
-fun NoteTarget(blockId: String, plain: () -> String, inset: Boolean = false, content: @Composable () -> Unit) {
+fun NoteTarget(blockId: String, plain: () -> String, look: NoteLook = NoteLook.Text, content: @Composable () -> Unit) {
+    val inset = look == NoteLook.Inset
+    val ring = look as? NoteLook.Ring
+    val width = if (ring == null) Modifier.fillMaxWidth() else Modifier
     val hooks = LocalNoteHooks.current
     val item = LocalNoteItem.current
     if (hooks == null || item == null) {
@@ -208,7 +223,7 @@ fun NoteTarget(blockId: String, plain: () -> String, inset: Boolean = false, con
         }
     }
 
-    Box(Modifier.fillMaxWidth()) {
+    Box(width) {
         if (slide.value > 1f) {
             val reached = (slide.value / notePx).coerceIn(0f, 1f)
             Box(
@@ -231,8 +246,7 @@ fun NoteTarget(blockId: String, plain: () -> String, inset: Boolean = false, con
             }
         }
         Box(
-            Modifier
-                .fillMaxWidth()
+            width
                 .bringIntoViewRequester(bring)
                 .offset { IntOffset(slide.value.roundToInt(), 0) }
                 .then(
@@ -289,7 +303,16 @@ fun NoteTarget(blockId: String, plain: () -> String, inset: Boolean = false, con
                         }
                     },
                 )
-                .drawBehind {
+                .then(if (ring == null) Modifier else Modifier.drawWithContent {
+                    drawContent()
+                    val lit = if (flash.value > 0f) accent.copy(alpha = flash.value) else mark ?: return@drawWithContent
+                    val line = 3.dp.toPx()
+                    drawRoundRect(
+                        lit, Offset(line / 2, line / 2), Size(size.width - line, size.height - line),
+                        CornerRadius(ring.corner.toPx() - line / 2), Stroke(line),
+                    )
+                })
+                .then(if (ring != null) Modifier else Modifier.drawBehind {
                     // Drawn into the chat's side margin, so the text does not move (inset: within the part itself).
                     val out = if (inset) 0f else 8.dp.toPx()
                     val lit = when {
@@ -307,11 +330,11 @@ fun NoteTarget(blockId: String, plain: () -> String, inset: Boolean = false, con
                         val edge = Path().apply { addRoundRect(RoundRect(Rect(topLeft, card), radius)) }
                         clipPath(edge) { drawRect(bar, topLeft, Size(3.dp.toPx(), card.height)) }
                     }
-                },
+                }),
         ) {
             CompositionLocalProvider(LocalNoteScrolls provides scrolls, LocalInnerTouch provides innerTouch) { content() }
             if (marks.isNotEmpty() && !inset) {
-                Column(Modifier.align(Alignment.TopStart).offset(x = (-16).dp, y = (-4).dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(Modifier.align(Alignment.TopStart).offset(x = if (ring != null) (-5).dp else (-16).dp, y = (-4).dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     marks.forEach { NoteBadge(it, small = true) }
                 }
             }
@@ -321,9 +344,11 @@ fun NoteTarget(blockId: String, plain: () -> String, inset: Boolean = false, con
 
 /**
  * A quote as the tray and sent notes show it: a quoted table row (Markdown with the table's head line) as
- * `cell · cell`, the head on the first line and the row on the next; anything else on one line.
+ * `cell · cell`, the head on the first line and the row on the next; a picture or file (`noteQuote`) by its name;
+ * anything else on one line.
  */
 fun shownQuote(quote: String): String {
+    FILE_QUOTE.matchEntire(quote)?.let { return "${it.groupValues[1]} · ${it.groupValues[2]}" }
     val lines = quote.trim().lines()
     if (lines.size < 2 || !lines.all { Regex("^\\|.*\\|$").matches(it.trim()) }) return quote.replace(Regex("\\s+"), " ").trim()
     return lines
@@ -344,6 +369,8 @@ fun NoteBadge(number: Int, small: Boolean = false) {
         )
     }
 }
+
+private val FILE_QUOTE = Regex("(Picture|File) (.+?): /.+")
 
 private object NoteMenuKey
 

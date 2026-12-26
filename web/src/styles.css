@@ -253,6 +253,17 @@ kbd { font-family: var(--mono); font-size: 12px; background: var(--surface-conta
 .note-btn.words { padding: 5px 12px; font-size: 13px; font-weight: 600; }
 .note-flash { animation: note-flash 1.6s ease-out; border-radius: 8px; }
 @keyframes note-flash { 0%, 30% { background: color-mix(in srgb, var(--primary) 24%, transparent); } 100% { background: transparent; } }
+/* A handed-back picture or file (Pictures.tsx): its note button is on it. */
+.artifact { position: relative; display: inline-flex; max-width: 100%; border-radius: 16px; }
+.handed.artifact { display: flex; }
+.handed > svg { flex: none; }
+.handed .handed-path { overflow-wrap: anywhere; }
+.note-here { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; padding: 0; border: 1px solid var(--outline-variant); border-radius: 999px; background: var(--surface-container-high); color: var(--on-surface); cursor: pointer; }
+.note-here:hover { background: var(--primary-container); color: var(--on-primary-container); }
+.handed-pics .note-here { position: absolute; top: 8px; right: 8px; z-index: 1; opacity: 0; box-shadow: 0 2px 8px rgba(0,0,0,0.2); transition: opacity 120ms; }
+.artifact:hover > .note-here, .note-here:focus-visible { opacity: 1; }
+.artifact.note-flash { animation-name: note-ring; border-radius: 16px; }
+@keyframes note-ring { 0%, 30% { box-shadow: 0 0 0 4px var(--primary); } 100% { box-shadow: 0 0 0 4px transparent; } }
 .note-tray { display: flex; flex-direction: column; gap: 4px; padding: 6px 4px 6px; margin: 0 6px 2px; border-bottom: 1px solid var(--glass-edge); max-height: 40vh; overflow: auto; }
 .note-row { display: flex; align-items: flex-start; gap: 8px; padding: 4px 4px 4px 6px; border-radius: 12px; }
 .note-num { flex: none; min-width: 22px; height: 22px; margin-top: 1px; border-radius: 11px; border: 0; background: var(--primary); color: var(--on-primary); font-size: 12px; font-weight: 600; cursor: pointer; }
@@ -406,7 +417,7 @@ kbd { font-family: var(--mono); font-size: 12px; background: var(--surface-conta
 .fields div { display: grid; grid-template-columns: 110px 1fr auto; gap: 10px; align-items: start; font-size: 13px; }
 .fields dt { color: var(--on-surface-variant); }
 .fields dd { margin: 0; font-family: var(--mono); font-size: 12.5px; white-space: pre-wrap; word-break: break-word; max-height: 300px; overflow: auto; }
-.handed-files { display: flex; flex-direction: column; gap: 6px; }
+.handed-files { display: flex; flex-direction: column; gap: 10px; }
 .handed { display: flex; align-items: center; gap: 12px; background: var(--surface-container); border-radius: 16px; padding: 10px 12px; }
 .thumbs { display: flex; flex-wrap: wrap; gap: 6px; }
 /* Pictures keep their own aspect ratio: scaled down to fit the box, never cropped or stretched. */
@@ -414,6 +425,8 @@ kbd { font-family: var(--mono); font-size: 12px; background: var(--surface-conta
 .thumb.loading { width: 140px; height: 104px; }
 .thumb img { display: block; width: auto; height: auto; max-width: 100%; max-height: 160px; object-fit: contain; }
 .handed-pics { gap: 8px; }
+.md .handed-pics { margin: 0.2em 0 0.9em; }
+.md li .handed-pics { margin: 0.4em 0; }
 .thumb.handed-pic { border-radius: 16px; cursor: zoom-in; }
 .thumb.handed-pic.loading { width: min(100%, 420px); height: 280px; }
 .thumb.handed-pic img { max-height: 420px; }
@@ -770,7 +783,8 @@ button.panel-row:hover:not(:disabled) { background: color-mix(in srgb, var(--sur
   input, textarea, select, .ref-input, .field input, .field textarea, .field .mono, .ref-input.note-field, .live-address input { font-size: 16px !important; }
   button, .task-row, .working-card, .need-card, .tab-card { -webkit-tap-highlight-color: transparent; }
   .task-row, .working-card, .work-head, .step-row, .btn, .icon-btn, .rail-item, .float-pill, .agent-pill, .linked-pill, .mini-bar, .saved-prompt, .panel-row { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
-  .ref-pic .icon-btn, .pip-close, .tab-close { opacity: 1; }
+  .ref-pic .icon-btn, .pip-close, .tab-close, .handed-pics .note-here { opacity: 1; }
+  .note-here { width: 36px; height: 36px; }
   .icon-btn.small { width: 36px; height: 36px; }
   .icon-btn.tiny { width: 26px; height: 26px; }
   .pip-close { width: 32px; height: 32px; }
@@ -839,6 +853,9 @@ button.panel-row:hover:not(:disabled) { background: color-mix(in srgb, var(--sur
 [data-phone] .fields div { grid-template-columns: 1fr auto; gap: 2px 8px; }
 [data-phone] .fields dt { grid-column: 1 / -1; }
 [data-phone] .copy-foot { flex-wrap: wrap; }
+/* A handed-back file: its name and path on their own line, the buttons under them. */
+[data-phone] .handed { flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+[data-phone] .handed > .grow { flex: 1 0 calc(100% - 40px); max-width: calc(100% - 34px); }
 [data-phone] .pop-card { max-width: calc(100vw - 16px); }
 [data-phone][data-keyboard] .pip, [data-phone] .in-use .pip { visibility: hidden !important; }
 /* No gutter on a phone: a noted part's number sits in its top right corner. */

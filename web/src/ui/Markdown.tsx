@@ -4,15 +4,18 @@
  * as links). Chat ids in a reply read as the chat's title. A reply still being written is split into blocks, so
  * only the last one is parsed again as words arrive.
  */
-import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { createContext, memo, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import ReactMarkdown, { type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { ThemedToken } from 'shiki/core'
 import { highlight, languageOf } from '../lib/highlight'
 import { renderMermaid } from '../lib/mermaid'
+import type { FileRef } from '../lib/models'
+import { rehypePictures } from '../lib/pictures'
 import { store, useStore } from '../lib/store'
 import { Copy, Check, TextAlignLeft, Code as CodeIcon, ArrowsOut } from '@phosphor-icons/react'
 import { openLightbox } from './Lightbox'
+import { HandedImages } from './Pictures'
 import { navigate } from './nav'
 import { Button, IconButton } from './kit'
 
@@ -142,7 +145,16 @@ function textOf(node: ReactNode): string {
   return ''
 }
 
+/** The handed-back pictures the reply shows where it names them; rehypePictures puts a figure in each place. */
+const Pictures = createContext<FileRef[]>([])
+function Placed(props: { children?: ReactNode }) {
+  const pictures = useContext(Pictures)
+  const ids = String((props as any)['data-pictures'] ?? '').split(',').map(Number).filter((n) => pictures[n])
+  return ids.length ? <HandedImages files={ids.map((n) => pictures[n])} ids={ids} /> : null
+}
+
 const components = (closed: boolean): Components => ({
+  figure: Placed,
   a: ({ href, children }) => <Link href={href}>{children}</Link>,
   img: ({ src, alt }) => (src ? <a href={String(src)} target="_blank" rel="noopener noreferrer">[image: {alt || src}]</a> : null),
   pre: ({ children, ...rest }) => {
@@ -209,9 +221,9 @@ function rehypeNoteParts() {
   }
 }
 
-const Block = memo(function Block({ text, closed, parts = false }: { text: string; closed: boolean; parts?: boolean }) {
+const Block = memo(function Block({ text, closed, parts = false, paths = '' }: { text: string; closed: boolean; parts?: boolean; paths?: string }) {
   return (
-    <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={parts ? [rehypeNoteParts] : []} urlTransform={urlTransform} components={components(closed)}>
+    <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[...(parts ? [rehypeNoteParts] : []), ...(paths ? [() => rehypePictures(paths.split('\n'))] : [])]} urlTransform={urlTransform} components={components(closed)}>
       {text}
     </ReactMarkdown>
   )
@@ -234,11 +246,14 @@ function blocks(text: string): string[] {
   return out
 }
 
-/** [notes]: a finished reply whose parts take margin notes (see rehypeNoteParts). */
-export function Markdown({ text, live = false, notes = false }: { text: string; live?: boolean; notes?: boolean }) {
+const NO_PICTURES: FileRef[] = []
+
+/** [notes]: a finished reply whose parts take margin notes (see rehypeNoteParts). [pictures]: files it handed back, shown
+ *  where it names them (lib/pictures). */
+export function Markdown({ text, live = false, notes = false, pictures = NO_PICTURES }: { text: string; live?: boolean; notes?: boolean; pictures?: FileRef[] }) {
   const titles = useChatTitles()
   const shown = useMemo(() => linkChats(text, titles), [text, titles])
-  if (!live) return <div className="md"><Block text={shown} closed parts={notes} /></div>
+  if (!live) return <Pictures value={pictures}><div className="md"><Block text={shown} closed parts={notes} paths={pictures.map((f) => f.path).join('\n')} /></div></Pictures>
   const parts = blocks(shown)
   return (
     <div className="md">
