@@ -23,6 +23,7 @@ import { prunePictures, readPicture, savePicture } from '../lib/cache'
 import { clearDraft, placesFile, readDraft, writeDraft, type Draft } from '../lib/draft'
 import { store, useStore, type Upload } from '../lib/store'
 import { isTouch } from '../lib/device'
+import { ENTER } from '../lib/shortcuts'
 import { bytes } from '../lib/format'
 import { CrewFace, lookFor } from './CrewFace'
 import { Chip, IconButton, Menu, MenuItem, Pill, Popover, cx } from './kit'
@@ -401,7 +402,7 @@ export function Composer(props: {
             </Menu>
           </Popover>
         )}
-        {edit && !edit.passed && !isTouch() && <span className="keys small muted nowrap"><kbd>Esc</kbd> cancel · <kbd>Enter</kbd> save</span>}
+        {edit && !edit.passed && !isTouch() && <span className="keys small muted nowrap"><kbd>Esc</kbd> cancel · <kbd>{ENTER}</kbd> save</span>}
         {props.aside}
         {edit ? (
           <button className={`send wide${canSend ? ' on' : ''}`} disabled={!canSend} onMouseDown={(e) => e.preventDefault()} onClick={() => void send()}

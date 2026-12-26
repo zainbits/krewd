@@ -12,6 +12,7 @@ import { makeSecurityKey, OWNER_TAP, signWithPasskey } from '../lib/webauthn'
 import { SEEDS, phoneScheme, readChoice, saveChoice, type ModeChoice, type ThemeChoice } from '../lib/theme'
 import { shortAge } from '../lib/format'
 import { isTouch } from '../lib/device'
+import { KEYS } from '../lib/shortcuts'
 import { SectionTitle } from './Home'
 import { ContextLimit, useAgents } from './ContextLimit'
 import { navigate } from './nav'
@@ -73,6 +74,9 @@ async function removeKey(key: OwnerKey): Promise<string[]> {
   const r = await store.api.call<{ phones_removed: string[] }>('POST', `/api/security/keys/${key.id}/remove`, { body: { nonce: n.nonce, passkey }, retry: false })
   return r.phones_removed ?? []
 }
+
+/** A shortcut's keys, each on its own cap. */
+const Keys = ({ of }: { of: string[] }) => of.map((k) => <kbd key={k}>{k}</kbd>).flatMap((k, i) => i ? [' ', k] : [k])
 
 export function Settings() {
   const choice = useThemeChoice()
@@ -225,9 +229,9 @@ export function Settings() {
         {!isTouch() && <>
         <SectionTitle text="Keyboard" />
         <div className="card keys">
-          <div><kbd>Ctrl</kbd> <kbd>K</kbd> Find a chat or a page</div>
-          <div><kbd>Ctrl</kbd> <kbd>Shift</kbd> <kbd>O</kbd> New task</div>
-          <div><kbd>Enter</kbd> Send · <kbd>Shift</kbd> <kbd>Enter</kbd> New line</div>
+          <div><Keys of={KEYS.find} /> Find a chat or a page</div>
+          <div><Keys of={KEYS.newTask} /> New task</div>
+          <div><Keys of={KEYS.send} /> Send · <Keys of={KEYS.newLine} /> New line</div>
           <div><kbd>Esc</kbd> Close a panel or picture</div>
         </div>
         </>}

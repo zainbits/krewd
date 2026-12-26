@@ -7,6 +7,7 @@ import { useEffect, useState } from 'react'
 import { store, useStore } from '../lib/store'
 import { applyTheme } from '../lib/theme'
 import { usePhone } from '../lib/device'
+import { isMod } from '../lib/shortcuts'
 import { BrowserPage } from './BrowserPage'
 import { Chat } from './Chat'
 import { Home } from './Home'
@@ -71,7 +72,7 @@ export function App() {
 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      const mod = e.ctrlKey || e.metaKey
+      const mod = isMod(e)
       if (mod && e.key.toLowerCase() === 'k') { e.preventDefault(); setPalette((p) => !p) }
       if (mod && e.shiftKey && e.key.toLowerCase() === 'o') { e.preventDefault(); askWith(null) }
     }

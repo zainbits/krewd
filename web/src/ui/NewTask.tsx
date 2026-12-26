@@ -20,6 +20,7 @@ import { CrewFace, faceOfEngine, lookFor } from './CrewFace'
 import { AgentPill, pillWords } from './MessageBox'
 import { goBack, navigate } from './nav'
 import { isPhone, isTouch, usePhone } from '../lib/device'
+import { ENTER } from '../lib/shortcuts'
 import { Button, IconButton, Segments, TextField, ToggleRow, useLongPress } from './kit'
 
 /** What is asked for: a task for [engine] (null: the last one used), a [proposal] to review, or a side session of [parent]. */
@@ -215,7 +216,7 @@ export function NewTask() {
         </div>
         {panel}
         <div className="task-box">{content}</div>
-        <p className="fine center">Runs on your server, with its terminal and browser. Enter sends, Shift+Enter adds a line.</p>
+        <p className="fine center">Runs on your server, with its terminal and browser. {ENTER} sends, Shift+{ENTER} adds a line.</p>
       </div>
     </div>
   )

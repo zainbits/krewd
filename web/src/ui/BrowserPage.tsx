@@ -15,6 +15,7 @@ import { canvasSize, parseTabFrame, type TabFrame } from '../lib/tabFrame'
 import { store, useStore } from '../lib/store'
 import { isTouch, usePhone } from '../lib/device'
 import { typed } from '../lib/typing'
+import { tabKey } from '../lib/shortcuts'
 import { navigate } from './nav'
 import { Button, IconButton, Pill } from './kit'
 
@@ -126,24 +127,6 @@ function TabGrid({ tabs, reason, reload }: { tabs: Tab[] | null; reason: string 
 }
 
 // ---- the live view
-
-const MAC = /Mac|iPhone|iPad/.test(navigator.platform)
-const NAMED = new Set(['Enter', 'Backspace', 'Delete', 'Tab', 'Escape', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'])
-
-/** A key press as the server's input: typed text, or a named key / shortcut with modifiers (Mac's ⌘ is Ctrl there). */
-function keyEvent(e: KeyboardEvent): Record<string, unknown> | null {
-  const ctrl = e.ctrlKey || (MAC && e.metaKey)
-  // On a Mac, ⌥ with an arrow or Backspace moves or deletes a word, which is Ctrl on the server's Linux.
-  const wordAlt = MAC && e.altKey && /^(Arrow|Backspace|Delete)/.test(e.key)
-  const mods = [ctrl || wordAlt ? 'ctrl' : null, e.altKey && !MAC ? 'alt' : null, e.shiftKey ? 'shift' : null].filter(Boolean)
-  if (NAMED.has(e.key)) return { type: 'key', key: e.key, modifiers: mods }
-  if (e.key.length === 1) {
-    if (ctrl && /^[a-z0-9]$/i.test(e.key)) return { type: 'key', key: e.key.toLowerCase(), modifiers: mods }
-    if (ctrl || (!MAC && e.altKey)) return null
-    return e.key === ' ' ? { type: 'key', key: 'Space', modifiers: [] } : { type: 'text', text: e.key }
-  }
-  return null
-}
 
 /** Reads the server's multipart JPEG stream (`--frame`, headers, Content-Length bytes) and hands on each picture. */
 async function readFrames(body: ReadableStream<Uint8Array>, onFrame: (jpeg: Uint8Array<ArrayBuffer>, viewport: string) => void) {
@@ -481,7 +464,7 @@ function LiveTab({ id, tabs, reason, reload }: { id: string; tabs: Tab[]; reason
     const key = (e: KeyboardEvent) => {
       if (e.isComposing) return
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'v') return  // the paste event brings the text
-      const ev = keyEvent(e)
+      const ev = tabKey(e)
       if (!ev) return
       e.preventDefault()
       send(ev)

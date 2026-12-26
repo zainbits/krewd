@@ -1,4 +1,4 @@
-/** Ctrl+K: find a chat by its title or latest message (lib/search.ts), or jump to a page. */
+/** Ctrl+K (⌘K on a Mac): find a chat by its title or latest message (lib/search.ts), or jump to a page. */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { MagnifyingGlass } from '@phosphor-icons/react'
 import { useStore } from '../lib/store'
