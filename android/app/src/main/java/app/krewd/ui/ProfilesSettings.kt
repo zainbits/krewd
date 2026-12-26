@@ -26,6 +26,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -40,6 +41,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -52,10 +56,13 @@ import app.krewd.Connection
 import app.krewd.KrewdViewModel
 import app.krewd.UiState
 import app.krewd.data.AgentLogin
+import app.krewd.data.ContextLimit
 import app.krewd.data.ProfileInfo
 import app.krewd.data.ProfilePreset
+import app.krewd.data.tokensShort
 import kotlinx.coroutines.delay
 import org.json.JSONObject
+import kotlin.math.roundToInt
 
 /**
  * Settings > Profiles: the gateways the agents can run on instead of their own sign-in. One per gateway; the
@@ -297,6 +304,7 @@ fun SignInsCard(state: UiState, viewModel: KrewdViewModel) {
                     }
                 }
             }
+            login.contextLimit?.let { ContextLimitSetting(login, it, online, viewModel) }
         }
     }
 
@@ -312,6 +320,57 @@ fun SignInsCard(state: UiState, viewModel: KrewdViewModel) {
             text = { Text(if (login.profile == null) "${login.name} runs on its sign-in account, so its chats cannot run until you sign in again or pick a profile." else "${login.name} runs on a profile, so nothing changes for its chats.") },
             confirmButton = { TextButton(onClick = { confirmSignOut = null; viewModel.logout(login.engine) }) { Text("Sign out") } },
             dismissButton = { TextButton(onClick = { confirmSignOut = null }) { Text("Cancel") } },
+        )
+    }
+}
+
+private const val LIMIT_STEP = 50_000
+
+/**
+ * How much context the agent's chats use before it compacts them; the chats' context ring shows the same number. The
+ * web has it in `web/src/ui/ContextLimit.tsx`. Saved when the slider is let go: each save starts the agent again.
+ */
+@Composable
+private fun ContextLimitSetting(login: AgentLogin, limit: ContextLimit, online: Boolean, viewModel: KrewdViewModel) {
+    var value by remember(limit.value) { mutableStateOf(limit.value) }
+    var saving by remember { mutableStateOf(false) }
+    val enabled = online && !limit.overridden && !saving
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    fun save(pick: Int?) {
+        saving = true
+        viewModel.setContextLimit(login.engine, pick) { problem ->
+            saving = false
+            if (problem != null) { value = limit.value; viewModel.toast(problem) }
+        }
+    }
+    if (limit.waiting) LaunchedEffect(login.engine) {
+        while (true) { delay(5_000); viewModel.refreshLogins() }
+    }
+    Column(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Context limit", style = MaterialTheme.typography.labelMedium, color = quiet, modifier = Modifier.weight(1f))
+            if (value != limit.default && !limit.overridden) TextButton(onClick = { value = limit.default; save(null) }, enabled = enabled) { Text("Default (${tokensShort(limit.default)})") }
+            Text(tokensShort(value), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+        }
+        Slider(
+            value = value.toFloat(),
+            onValueChange = { value = (it / LIMIT_STEP).roundToInt() * LIMIT_STEP },
+            onValueChangeFinished = { if (value != limit.value) save(value) },
+            valueRange = limit.min.toFloat()..limit.max.toFloat(),
+            enabled = enabled,
+            modifier = Modifier.semantics { contentDescription = "Context limit for ${login.name}"; stateDescription = "${tokensShort(value)} tokens" },
+        )
+        Text(
+            "${login.name} compacts a chat about 33k tokens before this. The context ring shows it too.",
+            style = MaterialTheme.typography.bodySmall, color = quiet,
+        )
+        Text(
+            when {
+                limit.overridden -> "Claude's own settings file sets ${limit.override?.let(::tokensShort) ?: "its own limit"} (CLAUDE_CODE_AUTO_COMPACT_WINDOW under env), and that wins. Remove it there to set the limit here."
+                limit.waiting -> "${login.name} is working. The new limit starts when no ${login.name} chat is working any more."
+                else -> "For all ${login.name} chats, old and new, from their next message. No Krewd restart needed. A model with a smaller window keeps its own."
+            },
+            style = MaterialTheme.typography.bodySmall, color = quiet, modifier = Modifier.padding(top = 4.dp),
         )
     }
 }

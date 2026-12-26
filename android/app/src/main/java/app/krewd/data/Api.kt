@@ -792,6 +792,11 @@ class KrewdApi(
         call("PUT", "/api/agents/$engine/profile", JSONObject().put("profile", profile ?: JSONObject.NULL))
     }
 
+    /** The context limit of an agent's chats (null: the default). */
+    fun setContextLimit(engine: String, limit: Int?) {
+        call("PUT", "/api/agents/$engine/context-limit", JSONObject().put("limit", limit ?: JSONObject.NULL))
+    }
+
     fun reminders(): List<Reminder> = arr("GET", "/api/reminders").objects().map(Reminder::from)
 
     /** Krewd's default instructions for a reminder's agent, to prefill the editor. */

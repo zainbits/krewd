@@ -621,6 +621,29 @@ data class LoginFlow(val state: String, val url: String?, val code: String?, val
     }
 }
 
+/**
+ * How much context an agent's chats use before it compacts them (null for agents without such a limit). [overridden]:
+ * Claude's own settings file sets it, which wins, to [override] (null: to nothing it can use). [waiting]: a turn still
+ * runs on the old limit.
+ */
+data class ContextLimit(val value: Int, val default: Int, val min: Int, val max: Int, val overridden: Boolean, val override: Int?, val waiting: Boolean) {
+    companion object {
+        fun from(o: JSONObject): ContextLimit {
+            val override = o.optJSONObject("override")
+            return ContextLimit(
+                o.optInt("value"), o.optInt("default"), o.optInt("min"), o.optInt("max"),
+                overridden = override != null, override = override?.optLongOrNull("value")?.toInt(), waiting = o.optBoolean("waiting"),
+            )
+        }
+    }
+}
+
+/** Tokens in short: 400000 is "400k", 1000000 is "1M". */
+fun tokensShort(n: Int): String = if (n >= 1_000_000) "${(n / 10_000 / 100.0).toString().removeSuffix(".0")}M" else "${(n + 500) / 1000}k"
+
+/** The context card's line: what is used, the window, and what is left of it. */
+fun contextLine(used: Long, size: Long): String = "%,d of %,d tokens · %,d left".format(java.util.Locale.US, used, size, (size - used).coerceAtLeast(0))
+
 /** An agent's sign-in account, and the profile it runs on (null: its sign-in account). */
 data class AgentLogin(
     val engine: String,
@@ -631,6 +654,7 @@ data class AgentLogin(
     val profile: String?,
     val profileChoices: List<String>,
     val flow: LoginFlow?,
+    val contextLimit: ContextLimit? = null,
 ) {
     companion object {
         fun from(o: JSONObject) = AgentLogin(
@@ -642,6 +666,7 @@ data class AgentLogin(
             profile = o.optStringOrNull("profile"),
             profileChoices = o.optJSONArray("profile_choices").strings(),
             flow = LoginFlow.from(o.optJSONObject("flow")),
+            contextLimit = o.optJSONObject("context_limit")?.let(ContextLimit::from),
         )
     }
 }

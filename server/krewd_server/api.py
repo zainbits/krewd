@@ -345,6 +345,10 @@ class AgentProfile(BaseModel):
     profile: str | None = Field(default=None, max_length=40)
 
 
+class ContextLimit(BaseModel):
+    limit: int | None = Field(default=None, ge=1)
+
+
 class EngineSwitch(BaseModel):
     engine: str = Field(min_length=1, max_length=100)
     config: dict[str, str] | None = None
@@ -1310,6 +1314,10 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
     @app.put("/api/agents/{engine_id}/profile", dependencies=auth)
     async def set_profile(engine_id: str, body: AgentProfile) -> dict[str, Any]:
         return await hub.set_profile(engine_id, body.profile)
+
+    @app.put("/api/agents/{engine_id}/context-limit", dependencies=auth)
+    async def set_context_limit(engine_id: str, body: ContextLimit) -> dict[str, Any]:
+        return await hub.set_context_limit(engine_id, body.limit)
 
     @app.post("/api/agents/{engine_id}/login", dependencies=auth)
     async def start_login(engine_id: str) -> dict[str, Any]:

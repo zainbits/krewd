@@ -52,6 +52,7 @@ import app.krewd.LiveInfo
 import app.krewd.LocalKrewdColors
 import app.krewd.R
 import app.krewd.UiState
+import app.krewd.data.contextLine
 import app.krewd.data.ConfigChoice
 import app.krewd.data.LinkState
 import app.krewd.data.LinkedChat
@@ -121,7 +122,7 @@ private fun ColumnScope.AgentTab(state: UiState, viewModel: KrewdViewModel, sess
         PanelRow(Modifier.padding(top = 12.dp)) {
             Column(Modifier.weight(1f)) {
                 Text("Context ${(fraction * 100).toInt()}% used", style = MaterialTheme.typography.titleSmall, color = if (fraction >= 0.7f) contextTone(fraction) else Color.Unspecified)
-                Text("%,d of %,d tokens".format(used, size), style = MaterialTheme.typography.bodySmall, color = quiet)
+                Text(contextLine(used, size), style = MaterialTheme.typography.bodySmall, color = quiet)
                 Text(
                     if (session.compact == "native") "Compact runs the agent's /compact after this turn." else "Compact starts a fresh session after this turn.",
                     style = MaterialTheme.typography.bodySmall, color = quiet,

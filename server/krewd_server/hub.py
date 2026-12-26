@@ -22,7 +22,7 @@ from typing import Any, Callable
 
 import asyncpg
 
-from . import db
+from . import context, db
 from . import diffs as file_diffs
 from . import files as shared_files
 from . import harness
@@ -418,7 +418,10 @@ class Hub(RemindersMixin):
         self.gateways = Gateways(settings.port)
         self.probe_failed: dict[str, float] = {}  # engine id -> when its last probe failed
         self.probe_tasks: set[asyncio.Task[None]] = set()  # probes in flight, stopped on close
-        self.restart_after_turn: set[str] = set()  # agents whose profile changed during a turn
+        # Agents whose profile or context limit changed during a turn; True: their options are listed again too.
+        self.restart_after_turn: dict[str, bool] = {}
+        self.context_limits: dict[str, int] = {}  # agent -> the owner's pick (context.py), kept in app_prefs
+        self.windows: dict[str, int | None] = {}  # agent -> the limit its chats run with now; None: as reported
         self.restarted: dict[str, float] = {}  # agent -> when its process was last stopped on purpose
         self.listed_on: dict[str, str] = {}  # agent -> the profile ("" its sign-in account) its options were listed on
         self.profiles_lock = asyncio.Lock()  # one profile change at a time
@@ -442,6 +445,12 @@ class Hub(RemindersMixin):
                 "steering": row["steering"],
                 "commands": None if any(isinstance(c, str) for c in row["commands"] or []) else row["commands"],
             }
+        picks = await self.pool.fetchval("select value from app_prefs where key = $1", context.PREF)
+        for engine_id, value in (picks if isinstance(picks, dict) else {}).items():
+            if limit := context.tokens(value):
+                self.context_limits[engine_id] = min(limit, context.MOST)
+        for engine in self.settings.engines.values():
+            self.windows[engine.id] = self._window(engine)
         await self._recover()
         # Messages stored before a restart still run, in order.
         for row in await self.pool.fetch("select distinct session_id from messages where state in ('queued', 'steering')"):
@@ -697,6 +706,7 @@ class Hub(RemindersMixin):
                 "profile": profile.id if profile else None,
                 "profile_choices": [p.id for p in self.settings.profiles.values() if p.url_for(engine.gateway)],
                 "flow": self.logins.flow(engine.id),
+                "context_limit": self._context_limit(engine),
             })
         return {"agents": agents}
 
@@ -772,6 +782,61 @@ class Hub(RemindersMixin):
         await self.sync_claude_cli()
         return next(a for a in self.agents()["agents"] if a["engine"] == engine_id)
 
+    # the context limit (context.py)
+
+    def _picked_limit(self, engine: Any) -> int:
+        return self.context_limits.get(engine.id) or context.default(engine)
+
+    def _window(self, engine: Any) -> int | None:
+        """The limit a process of this agent started now would follow."""
+        if not context.has_limit(engine):
+            return None
+        overridden, limit = context.from_settings(self.settings.claude_settings, self.settings.workdir)
+        return limit if overridden else self._picked_limit(engine)
+
+    def _context_limit(self, engine: Any) -> dict[str, Any] | None:
+        if not context.has_limit(engine):
+            return None
+        overridden, limit = context.from_settings(self.settings.claude_settings, self.settings.workdir)
+        return {
+            "value": self._picked_limit(engine), "default": context.default(engine),
+            "min": context.LEAST, "max": context.MOST,
+            # Claude's own settings file sets the variable: that wins (`value` null: to nothing it can use).
+            "override": {"value": limit} if overridden else None,
+            "waiting": engine.id in self.restart_after_turn,  # a turn still runs on the old limit
+        }
+
+    async def set_context_limit(self, engine_id: str, limit: int | None) -> dict[str, Any]:
+        """The owner's context limit for an agent (None: the default). Its chats follow from their next message: the
+        idle process starts again with it, and while a turn runs that waits for the turn's end."""
+        engine = self._agent(engine_id)
+        if not context.has_limit(engine):
+            raise Invalid(f"{engine.name} has no context limit to set")
+        if limit is not None and not context.LEAST <= limit <= context.MOST:
+            raise Invalid(f"The context limit is between {context.LEAST:,} and {context.MOST:,} tokens")
+        async with self.profiles_lock:
+            picks = {**self.context_limits}
+            if limit is None:
+                picks.pop(engine_id, None)
+            else:
+                picks[engine_id] = limit
+            await self.pool.execute(
+                """insert into app_prefs (key, value) values ($1, $2)
+                   on conflict (key) do update set value = $2, updated_at = now()""", context.PREF, picks)
+            self.context_limits = picks
+        await self._restart_agent(engine_id, relist=False)
+        return next(a for a in self.agents()["agents"] if a["engine"] == engine_id)
+
+    async def _take_window(self, engine_id: str) -> None:
+        """The agent's chats run with the current limit from now on: their context rings show it."""
+        before, now = self.windows.get(engine_id), self._window(self.settings.engines[engine_id])
+        self.windows[engine_id] = now
+        if before == now:
+            return
+        for row in await self.pool.fetch("select id, usage from sessions where engine = $1 and usage is not null", engine_id):
+            if context.shown(row["usage"], before) != context.shown(row["usage"], now):
+                await self.emit_session(row["id"])
+
     async def sync_claude_cli(self) -> None:
         """Keep the owner's own `claude` on what the Claude agent runs on: one provider for both. Writes only
         Krewd's part of ~/.claude/settings.json (a profile's gateway and key helper; none on the sign-in account);
@@ -796,15 +861,16 @@ class Hub(RemindersMixin):
         if engine and self._profile_of(engine) is None:
             await self._restart_agent(engine_id)
 
-    async def _restart_agent(self, engine_id: str) -> None:
-        """Stop the agent's idle process (it starts again on its current profile at the next turn) and relist its
+    async def _restart_agent(self, engine_id: str, relist: bool = True) -> None:
+        """Stop the agent's idle process (it starts again on its current settings at the next turn) and relist its
         options. A running turn finishes first on the old settings; the process restarts after it."""
-        # Probed again: the models differ between gateways and sign-ins. Until then the app shows no stale choices.
-        self.listed_on.pop(engine_id, None)
-        self.plan_usage.forget(engine_id)  # another account or profile: its limits are not the old ones
-        info = self.engine_info.get(engine_id)
-        if info is not None:
-            info["config_options"] = []
+        if relist:
+            # Probed again: the models differ between gateways and sign-ins. Until then the app shows no stale choices.
+            self.listed_on.pop(engine_id, None)
+            self.plan_usage.forget(engine_id)  # another account or profile: its limits are not the old ones
+            info = self.engine_info.get(engine_id)
+            if info is not None:
+                info["config_options"] = []
         # Under the engine's lock: a process still starting (a probe, a chat) is stopped too, once it is up.
         async with self.proc_locks.setdefault(engine_id, asyncio.Lock()):
             self.restarted[engine_id] = time.monotonic()
@@ -812,9 +878,10 @@ class Hub(RemindersMixin):
             proc = self.procs.get(engine_id)
             if proc and proc.alive:
                 if any(rt.engine == engine_id and rt.running for rt in self.runtimes.values()):
-                    self.restart_after_turn.add(engine_id)
+                    self.restart_after_turn[engine_id] = relist or self.restart_after_turn.get(engine_id, False)
                     return
                 await proc.stop()
+            await self._take_window(engine_id)
 
     # profiles (the app: Settings > Profiles)
 
@@ -1010,6 +1077,7 @@ class Hub(RemindersMixin):
     def _with_runtime(self, session: dict[str, Any]) -> dict[str, Any]:
         """Adds what only the running process knows: the browser view, and whether the running turn has browsed."""
         rt = self.runtimes.get(uuid.UUID(session["id"]))
+        session["usage"] = context.shown(session["usage"], self.windows.get(session["engine"]))
         session["browser_in_turn"] = bool(rt and rt.running and rt.turn_tabs)  # apps before 0.46
         session["browser_view"] = (
             {**rt.view, "live": bool(rt.running and rt.view_used and session["status"] == "running")}
@@ -2317,6 +2385,9 @@ class Hub(RemindersMixin):
                     env.update(await self.gateways.engine_env(engine, profile))
             except ProfileError as exc:
                 raise AcpError(f"Could not start {engine.name}: {exc}") from exc
+            if context.has_limit(engine):
+                env[context.VARIABLE] = str(self._picked_limit(engine))
+                await self._take_window(engine_id)  # Claude's own settings file may have changed since
             proc = AcpProcess(
                 engine_id=engine_id,
                 command=engine.command,
@@ -2630,8 +2701,8 @@ class Hub(RemindersMixin):
         finally:
             rt.running = False
         if rt.engine in self.restart_after_turn and not any(r.engine == rt.engine and r.running for r in self.runtimes.values()):
-            self.restart_after_turn.discard(rt.engine)
-            await self._restart_agent(rt.engine)  # its profile changed during the turn
+            # Its profile or context limit changed during the turn.
+            await self._restart_agent(rt.engine, relist=self.restart_after_turn.pop(rt.engine))
         await self._flush_text(rt)
         preview = _first_line(_plain(rt.assistant_text), PREVIEW_MAX) if rt.assistant_text else None
         await self.pool.execute(

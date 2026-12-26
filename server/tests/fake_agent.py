@@ -93,6 +93,14 @@ async def run_prompt(request_id: int, sid: str, text: str, params: dict) -> None
         update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "e1", "content": {"type": "text", "text": value}})
         send({"jsonrpc": "2.0", "id": request_id, "result": {"stopReason": "end_turn"}})
         return
+    if text.startswith("window "):  # as claude-agent-acp: the limit during the turn, the model's whole window at its end
+        model_window = int(text.split()[1])
+        limit = int(os.environ.get("CLAUDE_CODE_AUTO_COMPACT_WINDOW", model_window))
+        update(sid, {"sessionUpdate": "usage_update", "used": 90_000, "size": min(limit, model_window)})
+        await asyncio.sleep(0.8 if "pause" in text else 0.01)
+        update(sid, {"sessionUpdate": "usage_update", "used": 100_000, "size": model_window})
+        send({"jsonrpc": "2.0", "id": request_id, "result": {"stopReason": "end_turn"}})
+        return
     if text in ("/usage", "/status") and text[1:] in COMMANDS:  # plan usage (plan_usage.py), in two chunks
         for part in (f"## Usage from {text}\n\n", "**5-hour limit** — **4%**"):
             update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": "u1", "content": {"type": "text", "text": part}})

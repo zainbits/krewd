@@ -11,7 +11,7 @@ import type { ConfigOption, EngineInfo, Session } from '../lib/models'
 import { sideLabel } from '../lib/models'
 import type { LinkedChat } from '../lib/linked'
 import { keyboardNow, useKeyboard, usePhone } from '../lib/device'
-import { ago, chatStarted } from '../lib/format'
+import { ago, chatStarted, contextLine } from '../lib/format'
 import { store, useStore, type LiveInfo } from '../lib/store'
 import { AgentOptions, CrewPicker } from './AgentOptions'
 import { CrewFace, faceOf, faceOfEngine, lookFor } from './CrewFace'
@@ -207,7 +207,7 @@ function AgentTab({ session }: { session: Session }) {
         <div className="panel-row context-row">
           <span className="grow min0 col">
             <span className={cx('title-s', context >= 0.7 && `tone ${contextTone(context)}`)}>Context {Math.floor(context * 100)}% used</span>
-            <span className="small muted">{used!.toLocaleString()} of {size!.toLocaleString()} tokens</span>
+            <span className="small muted">{contextLine(used!, size!)}</span>
             <span className="small muted">{session.compact === 'native' ? "Compact runs the agent's /compact after this turn." : 'Compact starts a fresh session after this turn.'}</span>
           </span>
           <Button variant="text" disabled={!online} onClick={() => store.compact(session.id)}>Compact now</Button>

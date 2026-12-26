@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import type { Session } from './models'
 import { linkedChats, linkedSummary } from './linked.ts'
-import { ago, chatStarted, miniWords } from './format.ts'
+import { ago, chatStarted, miniWords, contextLine, tokensShort } from './format.ts'
 
 const chat = (id: string, status = 'idle', more: Partial<Session> = {}) =>
   ({ id, engine: 'claude', title: `Chat ${id}`, status, created_at: '', updated_at: '2026-12-26T08:00:00Z', ...more }) as Session
@@ -38,4 +38,10 @@ test('when a chat was active and started', () => {
   assert.equal(chatStarted(new Date(2026, 11, 26, 9, 5).toISOString(), noon), 'Started today at 9:05')
   assert.equal(chatStarted(new Date(2026, 11, 25, 21, 0).toISOString(), noon), 'Started yesterday at 21:00')
   assert.equal(chatStarted(undefined, noon), null)
+})
+
+test('the context card says what is used, the window and what is left', () => {
+  assert.equal(contextLine(100000, 400000), '100,000 of 400,000 tokens · 300,000 left')
+  assert.equal(contextLine(310000, 300000), '310,000 of 300,000 tokens · 0 left')
+  assert.deepEqual([400000, 1000000, 350000].map(tokensShort), ['400k', '1M', '350k'])
 })

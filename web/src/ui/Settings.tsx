@@ -13,6 +13,7 @@ import { SEEDS, phoneScheme, readChoice, saveChoice, type ModeChoice, type Theme
 import { shortAge } from '../lib/format'
 import { isTouch } from '../lib/device'
 import { SectionTitle } from './Home'
+import { ContextLimit, useAgents } from './ContextLimit'
 import { navigate } from './nav'
 import { CrewFace, lookFor } from './CrewFace'
 import { Button, Segments, Slider, ToggleRow } from './kit'
@@ -82,6 +83,7 @@ export function Settings() {
   const [devices, setDevices] = useState<Device[] | null>(null)
   const [keys, setKeys] = useState<OwnerKey[]>([])
   const [busy, setBusy] = useState<string | null>(null)
+  const agents = useAgents()
   const phone = !!phoneScheme(prefs.theme_scheme, false)
 
   const load = () => store.api.call<{ devices: Device[]; keys: OwnerKey[] }>('GET', '/api/security')
@@ -210,6 +212,7 @@ export function Settings() {
               </div>
             </div>
           ))}
+          {agents.agents.filter((a) => a.context_limit).map((a) => <ContextLimit key={a.engine} agent={a} onChanged={agents.changed} />)}
           <p className="small muted">Sign-ins and profiles are changed in the phone app for now.</p>
         </div>
 

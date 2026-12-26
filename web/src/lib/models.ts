@@ -259,3 +259,16 @@ export function hostOf(url?: string | null): string {
     return url
   }
 }
+
+/** GET /api/agents: an agent's sign-in, and its context limit where it has one (Settings > Agents). */
+export interface AgentStatus {
+  engine: string
+  name: string
+  context_limit?: {
+    value: number; default: number; min: number; max: number
+    /** Claude's own settings file sets the limit, which wins (null inside: to nothing it can use). */
+    override: { value: number | null } | null
+    /** A turn still runs on the old limit. */
+    waiting: boolean
+  } | null
+}

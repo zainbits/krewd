@@ -2742,6 +2742,11 @@ class KrewdViewModel(private val app: Application) {
         followRelist(engine)
     }
 
+    fun setContextLimit(engine: String, limit: Int?, done: (String?) -> Unit) = withResult(done) { client ->
+        client.setContextLimit(engine, limit)
+        _state.update { it.copy(logins = client.logins()) }
+    }
+
     /** Runs [block] off the main thread and reports null (it worked) or the error message to [done], on the main thread. */
     private fun withResult(done: (String?) -> Unit, block: (KrewdApi) -> Unit) {
         val client = api ?: return done("Not connected to Krewd")

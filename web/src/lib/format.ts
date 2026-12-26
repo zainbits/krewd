@@ -92,3 +92,9 @@ export function miniWords(text: string, extras: string[]): [about: string, end: 
   const end = words.slice(-MINI_WORDS).join(' ')
   return [['Your message', ...count, ...extras].join(' · '), words.length > MINI_WORDS ? `… ${end}` : end]
 }
+
+/** Tokens in short: 400000 is "400k", 1000000 is "1M". */
+export const tokensShort = (n: number) => (n >= 1e6 ? `${+(n / 1e6).toFixed(2)}M` : `${Math.round(n / 1000)}k`)
+
+/** The context card's line: what is used, the window, and what is left of it. */
+export const contextLine = (used: number, size: number) => `${used.toLocaleString('en')} of ${size.toLocaleString('en')} tokens · ${Math.max(0, size - used).toLocaleString('en')} left`
