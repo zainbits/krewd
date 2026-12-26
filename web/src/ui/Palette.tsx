@@ -1,8 +1,9 @@
-/** Ctrl+K: find a chat by its title (or the server's search across all chats), or jump to a page. */
+/** Ctrl+K: find a chat by its title or latest message (lib/search.ts), or jump to a page. */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { MagnifyingGlass } from '@phosphor-icons/react'
 import { useStore } from '../lib/store'
 import { shortAge } from '../lib/format'
+import { findChats } from '../lib/search'
 import { CrewFace, faceOf, lookFor } from './CrewFace'
 import { navigate } from './nav'
 import { askWith } from './NewTask'
@@ -23,8 +24,7 @@ export function Palette({ onClose }: { onClose: () => void }) {
       { key: 'browser', label: 'Browser', run: () => navigate('/browser') },
       { key: 'settings', label: 'Settings', run: () => navigate('/settings') },
     ].filter((p) => words.every((w) => p.label.toLowerCase().includes(w)))
-    const chats = sessions
-      .filter((s) => words.every((w) => `${s.title} ${s.last_text ?? ''}`.toLowerCase().includes(w)))
+    const chats = findChats(q, sessions)
       .slice(0, 30)
       .map((s) => ({ key: s.id, label: s.title, session: s, run: () => navigate(`/chat/${s.id}`) }))
     return [...chats, ...pages] as { key: string; label: string; session?: (typeof sessions)[number]; run: () => void }[]

@@ -1000,11 +1000,11 @@ export class Store {
 
   /** Deleted after a short Undo; the server deletes it for good. */
   deleteSession(id: string) {
-    const before = this.state.sessions
+    const { sessions, archived } = this.state
     let undone = false
-    this.set((st) => ({ sessions: st.sessions.filter((s) => s.id !== id) }))
+    this.set((st) => ({ sessions: st.sessions.filter((s) => s.id !== id), archived: st.archived?.filter((s) => s.id !== id) ?? null }))
     if (this.state.chat?.id === id) this.openChat(null)
-    this.toast('Chat deleted', { action: { label: 'Undo', run: () => { undone = true; this.set({ sessions: before }) } } })
+    this.toast('Chat deleted', { action: { label: 'Undo', run: () => { undone = true; this.set({ sessions, archived }) } } })
     setTimeout(() => {
       if (!undone) this.act('Deleting the chat', () => this.api.call('DELETE', `/api/sessions/${id}`))
     }, 5000)

@@ -2,6 +2,7 @@ package app.krewd.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -128,6 +129,8 @@ fun KrewdApp(viewModel: KrewdViewModel) {
     // The tab screens are what the nav bar's glass (Meniscus) shows through.
     val tabsBackdrop = rememberGlassBackdrop()
     val homeAsk = rememberHomeAsk()
+    val homeSearch = rememberHomeSearch()
+    LaunchedEffect(tabIndex) { if (tabIndex != NavTab.TASKS) homeSearch.close() }
     // A share sent to New chat: the Ask Krewd sheet opens with it attached.
     LaunchedEffect(state.askNewTask) {
         if (state.askNewTask > 0) {
@@ -186,7 +189,7 @@ fun KrewdApp(viewModel: KrewdViewModel) {
                 // only the plain background (the same look for the nav bar, at no cost).
                 Box(Modifier.fillMaxSize().then(if (glass.on) Modifier.glassSource(tabsBackdrop) else Modifier).background(MaterialTheme.colorScheme.surface)) {
                     when (tab) {
-                        Tab.Tasks -> TasksScreen(state, viewModel, padding, tasksList, homeAsk, onOpenSettings = { viewModel.navigate(NavTab.SETTINGS) })
+                        Tab.Tasks -> TasksScreen(state, viewModel, padding, tasksList, homeAsk, homeSearch, onOpenSettings = { viewModel.navigate(NavTab.SETTINGS) })
                         Tab.Routines -> RoutinesScreen(state, viewModel, padding, routinesList)
                         Tab.Browser -> {}
                         Tab.Settings -> SettingsScreen(state, viewModel, padding, settingsList)
@@ -195,16 +198,25 @@ fun KrewdApp(viewModel: KrewdViewModel) {
                 if (tab == Tab.Browser) BrowserScreen(state, viewModel, landscape)
                 // Outside the glass source, so it can be glass over the tasks.
                 if (tab == Tab.Tasks) HomeAskBar(state, viewModel, homeAsk)
-                if (tab != Tab.Browser && !settingsPage) TitlePill(
-                    title = if (tab == Tab.Tasks) "Krewd" else tab.title,
-                    wordmark = tab == Tab.Tasks,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .windowInsetsPadding(
-                            WindowInsets.statusBars.union(WindowInsets.displayCutout)
-                                .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
-                        )
-                        .padding(start = ShellDimensions.TITLE_PILL_START_MARGIN, top = ShellDimensions.TITLE_PILL_TOP_GAP),
+                val topBar = Modifier
+                    .windowInsetsPadding(
+                        WindowInsets.statusBars.union(WindowInsets.displayCutout)
+                            .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
+                    )
+                    .padding(top = ShellDimensions.TITLE_PILL_TOP_GAP)
+                // The open search takes the title's place.
+                if (tab != Tab.Browser && !settingsPage) AnimatedVisibility(
+                    visible = !(tab == Tab.Tasks && homeSearch.open),
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier.align(Alignment.TopStart).then(topBar).padding(start = ShellDimensions.TITLE_PILL_START_MARGIN),
+                ) {
+                    TitlePill(title = if (tab == Tab.Tasks) "Krewd" else tab.title, wordmark = tab == Tab.Tasks)
+                }
+                if (tab == Tab.Tasks) HomeSearchBar(
+                    homeSearch,
+                    backEnabled = depth == 0,
+                    modifier = Modifier.align(Alignment.TopCenter).then(topBar).padding(horizontal = ShellDimensions.CONTENT_HORIZONTAL_PADDING),
                 )
                 if (!(tab == Tab.Browser && landscape) && !settingsPage) MeniscusNavBar(
                     items = navItems,

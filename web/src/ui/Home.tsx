@@ -2,12 +2,13 @@
  * The Krewd tab's list (the app's TasksScreen.kt), as the desktop's second column: what needs you first, then what is
  * running with what each agent is doing, what runs next, and the rest of the chats.
  */
-import { useEffect, useMemo, useState } from 'react'
-import { Archive, EnvelopeSimple, MagnifyingGlass, PushPin, PushPinSlash, Trash, Stop, CalendarBlank, NotePencil, CaretDown, CaretRight } from '@phosphor-icons/react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Archive, EnvelopeSimple, MagnifyingGlass, PushPin, PushPinSlash, Trash, Stop, X, CalendarBlank, NotePencil, CaretDown, CaretRight } from '@phosphor-icons/react'
 import type { Session } from '../lib/models'
 import { isBusy, needSnoozed, sideLabel, sortNeeds } from '../lib/models'
 import { store, useStore, type LiveInfo } from '../lib/store'
 import { dayOf, elapsed, isToday, plainPreview, shortAge, shortTime, capitalize } from '../lib/format'
+import { findChats } from '../lib/search'
 import { ApprovalCard, AskCard, NeedCard, ProposalCard, SecretCard } from './Cards'
 import { CrewFace, FACE_LABEL, faceOf, faceOfEngine, lookFor } from './CrewFace'
 import { navigate } from './nav'
@@ -25,7 +26,27 @@ export function useNow(ms: number) {
   return now
 }
 
-export function Home({ openChat, onFind }: { openChat: string | null; onFind: () => void }) {
+export function Home({ openChat }: { openChat: string | null }) {
+  const phone = usePhone()
+  // The search: null while it is only the icon in the header.
+  const [find, setFind] = useState<string | null>(null)
+  return (
+    <div className="home">
+      {find !== null ? <header className="home-head finding"><FindField q={find} onChange={setFind} onClose={() => setFind(null)} /></header> : (
+        <header className="home-head">
+          <span className="wordmark small">Krewd</span>
+          <span className="grow" />
+          <ConnectionPill />
+          <IconButton label="Search chats" size={phone ? 'm' : 's'} onClick={() => setFind('')}><MagnifyingGlass /></IconButton>
+          {!phone && <Button size="s" title="New task (Ctrl+Shift+O)" onClick={() => askWith(null)}><NotePencil /> New</Button>}
+        </header>
+      )}
+      {find?.trim() ? <Found q={find} openChat={openChat} /> : <Overview openChat={openChat} />}
+    </div>
+  )
+}
+
+function Overview({ openChat }: { openChat: string | null }) {
   const phone = usePhone()
   const sessions = useStore((s) => s.sessions)
   const approvals = useStore((s) => s.approvals)
@@ -72,14 +93,7 @@ export function Home({ openChat, onFind }: { openChat: string | null; onFind: ()
   ].filter(Boolean).join(' · ')
 
   return (
-    <div className="home">
-      <header className="home-head">
-        <span className="wordmark small">Krewd</span>
-        <span className="grow" />
-        <ConnectionPill />
-        {phone ? <IconButton label="Find a chat" onClick={onFind}><MagnifyingGlass /></IconButton>
-          : <Button size="s" title="New task (Ctrl+Shift+O)" onClick={() => askWith(null)}><NotePencil /> New</Button>}
-      </header>
+    <>
       <div className="hero">
         <h1>
           {needCount > 0 ? <><span className="needs-ink">{needCount}</span> need you</> : v.running.length > 0 ? <><span className="primary-ink">{v.running.length}</span> working</> : 'All clear'}
@@ -155,7 +169,45 @@ export function Home({ openChat, onFind }: { openChat: string | null; onFind: ()
       ))}
       {archivedCount > 0 && <Button variant="text" className="center" onClick={() => navigate('/settings/chats')}>Archived ({archivedCount})</Button>}
       {phone && <button className="new-fab" onClick={() => askWith(null)}><NotePencil weight="bold" /> New task</button>}
+    </>
+  )
+}
+
+/** The header's search icon, opened into a field over the whole header. Leaving it empty closes it. */
+function FindField({ q, onChange, onClose }: { q: string; onChange: (q: string) => void; onClose: () => void }) {
+  const input = useRef<HTMLInputElement>(null)
+  useEffect(() => input.current?.focus(), [])
+  return (
+    <div className="home-find" role="search">
+      <MagnifyingGlass />
+      <input
+        ref={input} value={q} placeholder="Search chats" aria-label="Search chats" enterKeyHint="search" autoComplete="off" spellCheck={false}
+        onChange={(e) => onChange(e.target.value)}
+        onBlur={() => { if (!q.trim()) onClose() }}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') { e.preventDefault(); onClose() }
+          if (e.key === 'Enter' && !e.nativeEvent.isComposing) e.currentTarget.blur()
+        }}
+      />
+      <IconButton label="Close search" onMouseDown={(e) => e.preventDefault()} onClick={onClose}><X /></IconButton>
     </div>
+  )
+}
+
+/** What the search finds: the chats, then the archived ones. */
+function Found({ q, openChat }: { q: string; openChat: string | null }) {
+  const sessions = useStore((s) => s.sessions)
+  const archived = useStore((s) => s.archived)
+  const live = useStore((s) => s.live)
+  const chats = useMemo(() => findChats(q, sessions.filter((s) => !s.archived)), [q, sessions])
+  const old = useMemo(() => findChats(q, archived ?? []), [q, archived])
+  return (
+    <>
+      {chats.length > 0 && <><SectionTitle text="Chats" count={chats.length} /><div className="rows">{chats.map((s) => isBusy(s)
+        ? <WorkingCard key={s.id} session={s} live={live[s.id]} open={s.id === openChat} /> : <TaskRow key={s.id} s={s} open={s.id === openChat} />)}</div></>}
+      {old.length > 0 && <><SectionTitle text="Archived" count={old.length} /><div className="rows">{old.map((s) => <TaskRow key={s.id} s={s} open={s.id === openChat} />)}</div></>}
+      {chats.length + old.length === 0 && <p className="muted empty">No chat has “{q.trim()}” in its title or latest message.</p>}
+    </>
   )
 }
 
@@ -242,7 +294,7 @@ function ChatSheet({ s, onClose, onDelete, working }: { s: Session; onClose: () 
       <MenuItem icon={s.pinned ? <PushPinSlash /> : <PushPin />} onClick={() => store.setPinned(s.id, !s.pinned)}>{s.pinned ? 'Unpin' : 'Pin'}</MenuItem>
       {working && <MenuItem icon={<Stop />} onClick={() => store.stop(s.id)}>Stop</MenuItem>}
       {!working && !s.unread && <MenuItem icon={<EnvelopeSimple />} onClick={() => store.markUnread(s.id)}>Mark unread</MenuItem>}
-      {!working && <MenuItem icon={<Archive />} onClick={() => store.patchSession(s.id, { archived: true })}>Archive</MenuItem>}
+      {!working && <MenuItem icon={<Archive />} onClick={() => store.patchSession(s.id, { archived: !s.archived })}>{s.archived ? 'Unarchive' : 'Archive'}</MenuItem>}
       {onDelete && <MenuItem icon={<Trash />} danger onClick={onDelete}>Delete</MenuItem>}
     </ActionSheet>
   )

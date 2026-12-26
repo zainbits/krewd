@@ -104,7 +104,7 @@ export function App() {
   return (
     <div className={`app${twoColumn ? '' : ' one-column'}${phone && over ? ' over' : ''}`}>
       <Rail route={route} needs={count} />
-      {route.page === 'home' && <aside className="list-pane"><Home openChat={route.chat} onFind={() => setPalette(true)} /></aside>}
+      {route.page === 'home' && <aside className="list-pane"><Home openChat={route.chat} /></aside>}
       {route.page === 'routines' && <aside className="list-pane"><RoutineList open={route.routine} /></aside>}
       {(!phone || over || !twoColumn) && <main className="main-pane">
         {route.page === 'home' && (route.chat ? <Chat id={route.chat} /> : <NewTask />)}

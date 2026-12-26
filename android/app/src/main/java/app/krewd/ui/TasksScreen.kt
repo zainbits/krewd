@@ -122,6 +122,7 @@ fun TasksScreen(
     padding: PaddingValues,
     listState: androidx.compose.foundation.lazy.LazyListState,
     home: HomeAsk,
+    search: HomeSearch,
     onOpenSettings: () -> Unit,
 ) {
     val ask: (String?) -> Unit = home::open
@@ -183,6 +184,8 @@ fun TasksScreen(
     val context = androidx.compose.ui.platform.LocalContext.current
     val ringing by app.krewd.push.AlertCenter.alarm.collectAsStateWithLifecycle()
     LaunchedEffect(Unit) { app.krewd.push.AlertCenter.restore(context) }
+    // An alarm or a card to show is on the page itself, not among search results.
+    LaunchedEffect(state.focusAlarm, state.focusNeed) { if (state.focusAlarm || state.focusNeed != null) search.close() }
     // Opened from the alarm (its notification or full-screen screen): the card is at the top; scroll there.
     LaunchedEffect(state.focusAlarm) {
         if (!state.focusAlarm) return@LaunchedEffect
@@ -215,14 +218,14 @@ fun TasksScreen(
 
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
     Box(Modifier.fillMaxSize()) {
-        LazyColumn(
+        if (search.query.isNotBlank()) HomeSearchResults(search, state, viewModel, padding) else LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = padding,
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
             // The name floats at the top left (the title pill); the connection is part of the page, at its top right.
-            item(key = "header") { HomeHeader(state.connection, onOpenSettings) }
+            item(key = "header") { HomeHeader(state.connection, search, onOpenSettings) }
             ringing?.let { active ->
                 val alarm = active.alert
                 item(key = "ringing") {
@@ -448,15 +451,22 @@ private fun groupShape(i: Int, n: Int): RoundedCornerShape {
     return RoundedCornerShape(top, top, bottom, bottom)
 }
 
-/** The top of the page, level with the floating title: the connection at the right (tap for Settings). */
+/** The top of the page, level with the floating title: the connection (tap for Settings) and the search icon at the right. */
 @Composable
-private fun HomeHeader(connection: Connection, onOpenSettings: () -> Unit) {
+private fun HomeHeader(connection: Connection, search: HomeSearch, onOpenSettings: () -> Unit) {
     Row(Modifier.fillMaxWidth().height(ShellDimensions.TITLE_PILL_HEIGHT), verticalAlignment = Alignment.CenterVertically) {
         Spacer(Modifier.weight(1f))
+        // The open search ([HomeSearchBar]) covers this row.
+        if (search.open) return@Row
         // A flat pill that stretches like the rest (it is part of the page, so not glass).
         KrewdPill(onClick = onOpenSettings, glass = false, height = 36.dp, color = MaterialTheme.colorScheme.surfaceContainer) {
             Box(Modifier.padding(horizontal = 12.dp)) { ConnectionDot(connection) }
         }
+        Spacer(Modifier.width(8.dp))
+        KrewdIconPill(
+            onClick = search::start, icon = R.drawable.ic_ph_magnifying_glass_24, contentDescription = "Search chats",
+            glass = false, size = SEARCH_ICON_SIZE, iconSize = 18.dp, color = MaterialTheme.colorScheme.surfaceContainer,
+        )
     }
     if (connection is Connection.Offline || connection is Connection.NoNetwork) {
         Text(
@@ -817,11 +827,11 @@ fun BoxScope.HomeAskBar(state: UiState, viewModel: KrewdViewModel, home: HomeAsk
 
 /** A finished or idle task, with swipe left for Pin and Delete and swipe right for Mark read (or unread). */
 @Composable
-private fun TaskRowItem(session: SessionInfo, state: UiState, viewModel: KrewdViewModel) {
+internal fun TaskRowItem(session: SessionInfo, state: UiState, viewModel: KrewdViewModel, onOpen: (String) -> Unit = viewModel::openSession) {
     Box(Modifier.padding(vertical = 2.dp)) {
         SwipeToPinOrDelete(session, viewModel) {
             TaskRow(
-                session, lookFor(session.engine, state.engines), onClick = { viewModel.openSession(session.id) },
+                session, lookFor(session.engine, state.engines), onClick = { onOpen(session.id) },
                 parentTitle = session.parentId?.let { state.session(it)?.title ?: session.parentTitle },
             )
         }

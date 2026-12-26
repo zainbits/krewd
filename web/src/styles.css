@@ -85,7 +85,7 @@ kbd { font-family: var(--mono); font-size: 12px; background: var(--surface-conta
 
 /* connection */
 .conn { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border-radius: 999px; background: var(--surface-container); font-size: 12.5px; color: var(--on-surface-variant); }
-.conn .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--outline); }
+.conn .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--outline); }
 .conn-online .dot { background: var(--ok); }
 .conn-connecting .dot, .conn-reconnecting .dot { background: var(--needs); animation: pulse 1.2s infinite; }
 .conn-nonetwork .dot { background: var(--outline); }
@@ -95,7 +95,17 @@ kbd { font-family: var(--mono); font-size: 12px; background: var(--surface-conta
 
 /* home list */
 .home { padding: 18px 14px 40px; display: flex; flex-direction: column; gap: 3px; }
-.home-head { display: flex; align-items: center; gap: 8px; padding: 0 4px 4px; }
+.home-head { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 4px 4px; }
+.home-head > * { flex: none; }
+.home-head > .grow { flex: 1 1 0; margin-right: -8px; }
+.home-head > .conn { flex: 0 1 auto; min-width: 26px; overflow: hidden; white-space: nowrap; }
+.home-head > .home-find { flex: 1; }
+.home-head.finding { position: sticky; top: 0; z-index: 4; padding: 0 0 4px; background: var(--surface); }
+/* The search icon opened: it grows to the left over the header, from about where the icon is. */
+.home-find { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; height: 40px; padding-left: 14px; border-radius: 999px; background: var(--surface-container-high); color: var(--on-surface-variant); font-size: 18px; animation: find-open 0.24s cubic-bezier(0.2, 0, 0, 1); }
+.home-find input { flex: 1; min-width: 0; border: 0; outline: none; background: none; font-size: 16px; color: var(--on-surface); }
+@keyframes find-open { from { clip-path: inset(0 0 0 calc(100% - 40px) round 999px); opacity: 0.4; } to { clip-path: inset(0 round 999px); } }
+@media (prefers-reduced-motion: reduce) { .home-find { animation: none; } }
 .hero { padding: 18px 6px 2px; }
 .hero h1 { font-family: var(--display); font-variation-settings: 'wght' 860, 'wdth' 132, 'opsz' 144; font-weight: 860; font-size: 48px; line-height: 1.05; margin: 0; letter-spacing: -0.5px; }
 .hero p { margin: 8px 0 0; font-size: 15px; }
