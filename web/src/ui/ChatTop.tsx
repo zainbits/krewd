@@ -1,10 +1,11 @@
 /**
- * What floats over a chat's beginning: Back, its title (which opens This chat) and, for a chat started from another
- * one, the way to that. There is no top bar: they come in while the owner scrolls up, and stay away while they read on
- * or, on a phone, write. The app has the same in `ui/ChatFrame.kt`.
+ * What floats over a chat's beginning: Back (on a phone; on a larger screen the rail's Krewd icon leaves the chat), its
+ * title (which opens This chat) and, for a chat started from another one, the way to that. There is no top bar: they
+ * come in while the owner scrolls up, and stay away while they read on or, on a phone, write. The app has the same in
+ * `ui/ChatFrame.kt`.
  */
 import { useCallback, useRef, useState } from 'react'
-import { ArrowLeft, X } from '@phosphor-icons/react'
+import { ArrowLeft } from '@phosphor-icons/react'
 import { cx } from './kit'
 
 const SLOP = 10
@@ -46,8 +47,6 @@ export function ChatTop({ shown, title, parent, phone, panelOpen, onBack, onTitl
         {phone && <button type="button" className="float-pill round glass" aria-label="Back" title="Back" onClick={onBack}><ArrowLeft /></button>}
         {/* An open panel closes on a press outside (Popover), which the title is not. */}
         <button type="button" className="float-pill chat-title glass" title="Chat options" disabled={!onTitle} onPointerDown={(e) => panelOpen && e.stopPropagation()} onClick={onTitle}><span className="ellipsis">{title}</span></button>
-        <span className="grow" />
-        {!phone && <button type="button" className="float-pill round glass" aria-label="Close (back to the new task)" title="Close (back to the new task)" onClick={onBack}><X /></button>}
       </div>
       {parent && <button type="button" className="float-pill parent-pill glass" title="The chat this one was started from" onClick={onParent}><span className="ellipsis">↑ {parent}</span></button>}
     </div>

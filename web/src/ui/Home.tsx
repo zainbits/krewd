@@ -3,7 +3,7 @@
  * running with what each agent is doing, what runs next, and the rest of the chats.
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Archive, EnvelopeSimple, MagnifyingGlass, PushPin, PushPinSlash, Trash, Stop, X, CalendarBlank, NotePencil, CaretDown, CaretRight } from '@phosphor-icons/react'
+import { Archive, EnvelopeSimple, MagnifyingGlass, PushPin, PushPinSlash, Trash, Stop, X, CalendarBlank, CaretDown, CaretRight } from '@phosphor-icons/react'
 import type { Session } from '../lib/models'
 import { isBusy, needSnoozed, sideLabel, sortNeeds } from '../lib/models'
 import { store, useStore, type LiveInfo } from '../lib/store'
@@ -38,7 +38,6 @@ export function Home({ openChat }: { openChat: string | null }) {
           <span className="grow" />
           <ConnectionPill />
           <IconButton label="Search chats" size={phone ? 'm' : 's'} onClick={() => setFind('')}><MagnifyingGlass /></IconButton>
-          {!phone && <Button size="s" title="New task (Ctrl+Shift+O)" onClick={() => askWith(null)}><NotePencil /> New</Button>}
         </header>
       )}
       {find?.trim() ? <Found q={find} openChat={openChat} /> : <Overview openChat={openChat} />}
@@ -158,7 +157,7 @@ function Overview({ openChat }: { openChat: string | null }) {
         </>
       )}
 
-      {sessions.length === 0 && <p className="muted empty">No tasks yet. {phone ? 'Tap New task' : 'Write one in the middle'}: it runs on your server with its terminal and browser.</p>}
+      {sessions.length === 0 && <p className="muted empty">No tasks yet. {phone ? 'Tap an agent to give it one' : 'Write one in the middle'}: it runs on your server with its terminal and browser.</p>}
       {v.unread.length > 0 && <><SectionTitle text="Unread" count={v.unread.length} /><div className="rows">{v.unread.map((s) => <TaskRow key={s.id} s={s} open={s.id === openChat} />)}</div></>}
       {v.pinned.length > 0 && <><SectionTitle text="Pinned" /><div className="rows">{v.pinned.map((s) => <TaskRow key={s.id} s={s} open={s.id === openChat} />)}</div></>}
       {v.today.length > 0 && <><SectionTitle text="Today" /><div className="rows">{v.today.map((s) => <TaskRow key={s.id} s={s} open={s.id === openChat} />)}</div></>}
@@ -168,7 +167,6 @@ function Overview({ openChat }: { openChat: string | null }) {
         <Button variant="text" className="center" onClick={() => setShowEarlier(true)}>{v.earlier.length === 1 ? '1 earlier task' : `${v.earlier.length} earlier tasks`}</Button>
       ))}
       {archivedCount > 0 && <Button variant="text" className="center" onClick={() => navigate('/settings/chats')}>Archived ({archivedCount})</Button>}
-      {phone && <button className="new-fab" onClick={() => askWith(null)}><NotePencil weight="bold" /> New task</button>}
     </>
   )
 }

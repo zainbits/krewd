@@ -67,7 +67,7 @@ kbd { font-family: var(--mono); font-size: 12px; background: var(--surface-conta
 /* layout */
 .app { display: grid; grid-template-columns: 88px minmax(340px, 420px) 1fr; height: 100%; }
 .app.one-column { grid-template-columns: 88px 1fr; }
-.list-pane { overflow-y: auto; border-right: 1px solid var(--outline-variant); background: var(--surface); }
+.list-pane { overflow-y: auto; background: var(--surface); }
 .main-pane { position: relative; overflow: hidden; display: flex; flex-direction: column; background: var(--surface-container-lowest); }
 .app.one-column .main-pane { overflow-y: auto; display: block; }
 @media (max-width: 1100px) { .app { grid-template-columns: 76px 340px 1fr; } }
@@ -823,7 +823,7 @@ button.panel-row:hover:not(:disabled) { background: color-mix(in srgb, var(--sur
 [data-phone] #root { position: fixed; inset: 0; height: auto; }
 [data-phone][data-keyboard] #root, [data-phone][data-keyboard] .modal-scrim { top: var(--vvt); bottom: auto; height: var(--vvh); }
 [data-phone] .app { display: block; position: relative; }
-[data-phone] .list-pane, [data-phone] .main-pane { position: absolute; inset: env(safe-area-inset-top) 0 var(--bar); padding-left: var(--side-l); padding-right: var(--side-r); border: 0; overscroll-behavior: contain; }
+[data-phone] .list-pane, [data-phone] .main-pane { position: absolute; inset: env(safe-area-inset-top) 0 var(--bar); padding-left: var(--side-l); padding-right: var(--side-r); overscroll-behavior: contain; }
 [data-phone] .main-pane { background: var(--surface); }
 [data-phone] .app.over .main-pane { inset: 0; padding-top: env(safe-area-inset-top); background: var(--surface-container-lowest); }
 [data-phone] .app.over .list-pane, [data-phone] .app.over .rail { visibility: hidden; }
@@ -837,9 +837,6 @@ button.panel-row:hover:not(:disabled) { background: color-mix(in srgb, var(--sur
 [data-phone] .home { padding: 12px 12px 96px; }
 [data-phone] .hero { padding-top: 12px; }
 [data-phone] .hero h1 { font-size: 42px; }
-[data-phone] .new-fab { position: fixed; right: calc(16px + var(--side-r)); bottom: calc(var(--bar) + 16px); z-index: 5; display: inline-flex; align-items: center; gap: 8px; height: 54px; padding: 0 22px 0 18px; border-radius: 999px; background: var(--primary); color: var(--on-primary); font-weight: 600; font-size: 16px; box-shadow: var(--shadow-float); }
-[data-phone] .new-fab svg { font-size: 20px; }
-[data-phone] .app.over .new-fab { visibility: hidden; }
 
 [data-phone] .chat-top { top: 6px; left: 8px; right: 8px; }
 [data-phone] .timeline { padding-left: 12px; padding-right: 12px; padding-top: 64px; overscroll-behavior: contain; }
