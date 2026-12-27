@@ -352,6 +352,72 @@ async def test_the_manager_is_asked_when_a_card_ends_and_its_answer_counts(hub, 
     assert asked == []
 
 
+async def managing(hub, kind, *actions, card=None, text="pause"):  # noqa: F811
+    """A turn of the manager that does `actions`; the board's alerts it gave: (kind, title, body, card)."""
+    await hub.pool.execute("delete from alerts")
+    chat = await manager(hub)
+    before = await hub.pool.fetchval("select coalesce(max(seq), 0) from events")
+    assert await hub._ask_manager(kind, text, uuid.UUID(card["id"]) if card else None)
+    await until(lambda: hub.pool.fetchval(
+        "select 1 from events where session_id = $1 and kind = 'turn_start' and seq > $2", chat, before))
+    for action, fields in actions:
+        await hub.board_agent(chat, action, fields)
+    async def over():
+        return await hub.pool.fetchval("select 1 from messages where session_id = $1 and meta->>'over' is null", chat) is None
+    await until(over)
+    await asyncio.sleep(0.2)
+    return [(a["kind"], a["title"], a["body"], a["ref_id"]) for a in await hub.pool.fetch(
+        "select * from alerts where session_id is null or session_id = $1 order by created_at", chat)]
+
+
+def sketch(card, prompt="Do it well.", why="Needs your OK"):
+    return "plan", {"card": card["id"][:8], "ram": 1, "gpu": 0, "minutes": 5, "prompt": prompt, "why": why}
+
+
+async def test_after_a_sweep_the_owner_hears_once_what_waits_for_them(hub, machine):  # noqa: F811
+    assert await managing(hub, "sweep", ("say", {"text": "All in order"})) == [("board_done", "Sweep done", "All in order", None)]
+    a = await hub.board_add("copy button", assign=True)
+    assert await managing(hub, "sweep", sketch(a)) == [("board", "Prompt to check: Copy button", "Needs your OK", a["id"])]
+    b = await hub.board_add("new icon", assign=True)
+    ask = ("plan", {"card": b["id"][:8], "ask": "Which colour?"})
+    # The first still waits for the owner's OK: a sweep they asked for says so again.
+    [(kind, title, body, ref)] = await managing(hub, "sweep", ask)
+    assert (kind, title, ref) == ("board", "The board needs you", None)
+    assert body == "1 question for you: “New icon”; 1 prompt to check: “Copy button”"
+
+
+async def test_a_reply_on_a_card_is_answered_with_an_alert(hub, machine):  # noqa: F811
+    a = await hub.board_add("copy button", assign=True)
+    answer = ("answer", {"card": a["id"][:8], "text": "It is next."})
+    assert await managing(hub, "reply", answer, card=a) == [("board", "The manager answered: Copy button", "It is next.", a["id"])]
+    assert await managing(hub, "reply", card=a) == [("board_done", "The manager read your reply", "Copy button", a["id"])]
+    # A new prompt matters more than the answer that came with it: one alert, for the prompt.
+    assert await managing(hub, "reply", sketch(a), answer, card=a) == [("board", "Prompt to check: Copy button", "Needs your OK", a["id"])]
+    # The prompt still waits, but what is new is the answer.
+    assert await managing(hub, "reply", answer, card=a) == [("board", "The manager answered: Copy button", "It is next.", a["id"])]
+
+
+async def test_a_manager_that_woke_by_itself_tells_only_what_needs_the_owner(hub, machine):  # noqa: F811
+    a = await hub.board_add("copy button", assign=True)
+    assert await managing(hub, "finished", sketch(a)) == [("board", "Prompt to check: Copy button", "Needs your OK", a["id"])]
+    assert await managing(hub, "finished", sketch(a, why="Later now")) == []  # the same prompt again is no news
+    assert await managing(hub, "failed", ("answer", {"card": a["id"][:8], "text": "It crashed."}), card=a) == []
+    assert await managing(hub, "stop", card=a) == []  # the owner is looking at that list
+
+
+async def test_the_owner_hears_that_the_manager_failed_or_could_not_run(hub, machine):  # noqa: F811
+    [(kind, title, body, _)] = await managing(hub, "sweep", text="pause crash")
+    assert (kind, title) == ("board", "The manager stopped") and body
+    a = await hub.board_add("copy button", assign=True)
+    await hub.pool.execute("delete from alerts")
+    hub._problem = lambda _engine: "signed out"
+    for _ in range(2):  # said once, not at every card that ends
+        assert not await hub._ask_manager("finished", "x", uuid.UUID(a["id"]))
+    with pytest.raises(Conflict, match="signed out"):
+        await hub.board_sweep()
+    assert [r["title"] for r in await hub.pool.fetch("select title from alerts")] == ["The manager cannot run"]
+
+
 async def test_only_the_manager_plans_and_only_a_cards_chat_reports(hub, machine):  # noqa: F811
     session = await hub.create_session("hello")
     sid = uuid.UUID(session["id"])

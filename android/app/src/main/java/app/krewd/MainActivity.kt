@@ -81,6 +81,10 @@ class MainActivity : ComponentActivity() {
             viewModel.focusNeed(it)
             return
         }
+        intent?.getStringExtra(app.krewd.push.AlertCenter.EXTRA_BOARD)?.let {
+            viewModel.openBoard(it.ifEmpty { null })
+            return
+        }
         intent?.getStringExtra(EXTRA_SESSION_ID)?.let(viewModel::openSession)
     }
 

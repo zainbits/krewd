@@ -1339,6 +1339,9 @@ class KrewdViewModel(private val app: Application) {
     /** The owner has this chat open on screen right now (a card is enough then, no notification). */
     fun isLookingAt(sessionId: String?) = sessionId != null && inForeground && _state.value.openSessionId == sessionId
 
+    /** The board or one of its cards is on screen. */
+    fun isOnBoard() = inForeground && _state.value.let { it.navTab == NavTab.BOARD && it.openSessionId == null && it.openRoutineId == null }
+
     private fun upsert(list: List<SessionInfo>, session: SessionInfo): List<SessionInfo> {
         val rest = list.filterNot { it.id == session.id }
         if (session.id == _state.value.pendingDelete?.id) return rest
@@ -1496,7 +1499,10 @@ class KrewdViewModel(private val app: Application) {
         }
     }
 
-    fun navigate(tab: Int) = _state.update { it.copy(navTab = tab, openCardId = null, settingsPage = it.settingsPage.takeIf { _ -> tab == NavTab.SETTINGS }) }
+    fun navigate(tab: Int) {
+        if (tab == NavTab.BOARD) AlertCenter.clearBoard(app, null)
+        _state.update { it.copy(navTab = tab, openCardId = null, settingsPage = it.settingsPage.takeIf { _ -> tab == NavTab.SETTINGS }) }
+    }
 
     /** Opens Settings > Chats & storage (also from the Krewd tab's Archived link). */
     fun openChatsStorage() = _state.update { it.copy(navTab = NavTab.SETTINGS, settingsPage = SETTINGS_CHATS) }
@@ -1561,7 +1567,17 @@ class KrewdViewModel(private val app: Application) {
         _state.update { s -> s.copy(cards = s.cards.filterNot { it.id == id }, openCardId = s.openCardId.takeUnless { it == id }) }
     }
 
-    fun openCard(id: String) = _state.update { it.copy(openCardId = id) }
+    fun openCard(id: String) {
+        AlertCenter.clearBoard(app, id)
+        _state.update { it.copy(openCardId = id) }
+    }
+    /** From a notification about the board: the board, on that card when this phone knows it. */
+    fun openBoard(cardId: String?) {
+        closeSession()
+        closeRoutine()
+        navigate(NavTab.BOARD)
+        _state.value.card(cardId)?.let { openCard(it.id) }
+    }
     /** A card's page from its chat: Back goes on to where the chat was opened from. */
     fun openCardPage(id: String) {
         if (_state.value.openSessionId != null) closeSession()

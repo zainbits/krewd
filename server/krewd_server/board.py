@@ -47,6 +47,7 @@ log = logging.getLogger("krewd.board")
 
 STAGES = ("backlog", "assigned", "progress", "paused", "review", "done")
 FINISHED = ("review", "done")
+NEWS = ("ask", "check", "answer")  # what the manager can have for the owner on a card, the most pressing first
 GB = 1024**3
 MB = 1024**2
 RAM_MARGIN = 1 * GB  # left free next to what a card needs: the machine itself, and a wrong estimate
@@ -243,6 +244,7 @@ class BoardMixin:
         self.board_stopping = 0  # tasks the owner is stopping to make room: nothing else takes it meanwhile
         self.board_hold = False  # the manager said nothing should start now
         self.board_problem: str | None = None  # why the manager could not run last time
+        self.board_news: dict[uuid.UUID, tuple[str, str]] = {}  # what the manager's turn has for the owner, by card
         self.board_limit_due = False  # a new context limit waits for the manager's turn to end
         self.board_quiet: dict[uuid.UUID, float] = {}
         self._board_filled = 0.0
@@ -1133,6 +1135,7 @@ class BoardMixin:
 
     async def _board_turn_started(self, rt: Runtime, purpose: str | None) -> None:
         if rt.manager:
+            self.board_news = {}
             await self.board_changed()
         if rt.card is None or purpose == "compact":
             return
@@ -1252,8 +1255,11 @@ class BoardMixin:
         """Give the manager something to do. False: it cannot run now (signed out, say), and the board says so."""
         problem = self._problem(self.settings.engines[self.board["engine"]])
         if problem:
-            self.board_problem = one_line(f"The manager cannot run: {problem}")
+            before, self.board_problem = self.board_problem, one_line(f"The manager cannot run: {problem}")
             await self.board_changed()
+            # A sweep or a stop list says so on the screen it was asked from.
+            if kind not in ("sweep", "stop") and self.board_problem != before:
+                await self._tell_owner("board", "The manager cannot run", problem, card_id)
             return False
         chat = await self._manager_chat()
         await self.send(chat, text, delivery="queue", purpose="manager",
@@ -1289,6 +1295,56 @@ class BoardMixin:
             await self._limit_changed()
         self.board_poke.set()  # not _look: "none" from the manager holds until something else changes
         await self.board_changed()
+        news, self.board_news = self.board_news, {}
+        if stop_reason != "cancelled":
+            await self._manager_news(kinds, news, rt.last_error or "an error" if failed else None)
+
+    def _news(self, card_id: uuid.UUID, what: str, text: str) -> None:
+        """One thing per card for the owner: a question before a prompt to check, that before an answer."""
+        had = self.board_news.get(card_id)
+        if had is None or NEWS.index(what) <= NEWS.index(had[0]):
+            self.board_news[card_id] = (what, text)
+
+    async def _manager_news(self, kinds: dict[str, str | None], news: dict[uuid.UUID, tuple[str, str]],
+                            error: str | None) -> None:
+        """One alert for a whole turn of the manager. After a sweep: everything that waits for the owner. When it woke
+        by itself: only what is new and needs them. Nothing for a stop list: the owner is looking at it."""
+        asked = kinds.keys() & {"sweep", "reply"}  # the owner started it, so they hear when it is over
+        if not kinds.keys() - {"stop"}:
+            return
+        cards = {c["id"]: c for c in await self._rows("assigned", "paused", "progress", "review", "done")}
+        waits = {i: "ask" if c["asks"] else "check" for i, c in cards.items()
+                 if c["asks"] or (c["stage"] == "assigned" and c["prompt_state"] == "check")}
+        items = {i: (waits[i], text) for i, (what, text) in news.items() if what != "answer" and i in waits}
+        if "sweep" in kinds:
+            items |= {i: (what, cards[i]["line"]) for i, what in waits.items() if i not in items}
+        if asked:
+            items |= {i: n for i, n in news.items() if n[0] == "answer" and i in cards and i not in items}
+        one = next(iter(items)) if len(items) == 1 else None
+        counts = "; ".join(
+            f"{len(names)} {word if len(names) == 1 else words}: {', '.join(names)}"
+            for what, word, words in (("ask", "question for you", "questions for you"), ("check", "prompt to check", "prompts to check"),
+                                      ("answer", "answer", "answers"))
+            if (names := [f"“{cards[i]['title']}”" for i, n in items.items() if n[0] == what]))
+        if error:
+            await self._tell_owner("board", "The manager stopped", f"{one_line(error)}\n{counts}".strip(), one)
+        elif one:
+            title = {"ask": "The manager asks", "check": "Prompt to check", "answer": "The manager answered"}[items[one][0]]
+            await self._tell_owner("board", f"{title}: {cards[one]['title']}", items[one][1], one)
+        elif items:
+            await self._tell_owner("board", "The board needs you", counts)
+        elif "sweep" in kinds:
+            await self._tell_owner("board_done", "Sweep done", self.board["summary"] or "Nothing needs you.")
+        elif "reply" in kinds:
+            card = cards.get(uuid.UUID(kinds["reply"])) if kinds["reply"] else None
+            await self._tell_owner("board_done", "The manager read your reply", card["title"] if card else "", card and card["id"])
+
+    async def _tell_owner(self, kind: str, title: str, body: str, card_id: uuid.UUID | None = None) -> None:
+        """An alert about the board itself; a tap opens the card, or the board. `board_done` makes no sound."""
+        try:
+            await self.alerts.notify(kind, "action", title, body, ref_id=str(card_id) if card_id else None)
+        except Exception:
+            log.exception("alert about the board failed")
 
     async def board_compact(self) -> None:
         from .hub import Conflict
@@ -1460,6 +1516,7 @@ class BoardMixin:
         if a.get("ask"):
             await self._thread(c, "manager", a["ask"].strip()[:4000])
             sets |= {"asks": True, "line": one_line(a["ask"])}
+            self._news(c["id"], "ask", a["ask"].strip())
         numbers = {"need_ram": a.get("ram"), "need_vram": a.get("gpu")}
         sets |= {k: round(v * GB) for k, v in numbers.items() if v is not None}
         if a.get("minutes"):
@@ -1485,6 +1542,8 @@ class BoardMixin:
                 raise Invalid("say --full (the idea is a full prompt) or give your prompt with --prompt-file")
             sets["planned_at"] = datetime.now(UTC)
         await self._card_set(c["id"], **sets)
+        if sets.get("prompt") and sets["prompt"] != c["prompt"]:  # the same prompt again is no news
+            self._news(c["id"], "check", c["line"] if "line" not in sets else sets["line"])
         kept = ""
         if name := one_line(a.get("project")):
             meant = None if c["project_locked"] else await self._project_meant(name)
@@ -1544,6 +1603,7 @@ class BoardMixin:
         if not (a.get("text") or "").strip():
             raise Invalid("write the answer")
         await self._thread(c, "manager", a["text"].strip()[:4000])
+        self._news(c["id"], "answer", a["text"].strip())
         await self.card_changed(c["id"])
         return {"text": "The owner sees it on the card."}
 

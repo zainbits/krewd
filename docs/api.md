@@ -402,13 +402,15 @@ Krewd tells the owner's phone about what needs them with alerts, each with a lev
 | Level | On the phone | Raised for |
 | --- | --- | --- |
 | `info` | a card only, no notification | an agent's Needs you item that suggests it |
-| `action` | a normal notification | an approval, a sign-in request, a proposal, a task that finished or stopped with an error, a routine run that finished or waits, a Needs you item (the default) |
+| `action` | a normal notification | an approval, a sign-in request, a proposal, a task that finished or stopped with an error, the board's manager (see below), a routine run that finished or waits, a Needs you item (the default) |
 | `urgent` | a heads-up notification whose sound repeats until it is opened | a failed routine run; a Needs you item that suggests it |
 | `critical` | a full-screen alarm that rings until "Got it" on the app's Krewd tab (swiping the notification away does not stop it) | a failed run of a routine with `alarm_on_fail` (the owner's own switch, "Alarm if a run fails"); the owner's test |
 
 An agent can only suggest a level, and gets at most `urgent`. Critical alarms follow the phone's Do Not Disturb: while it is on they wait silently. `alarm_on_fail` can only be changed from a paired phone (`PATCH /api/routines/{id}` with `alarm_on_fail`; 403 from the local token).
 
-An alert object: `{id, kind, level, title, body, session_id, needs_id, ref_id, created_at, acked_at}`; `GET /api/alerts/{id}` adds `open` (false once acknowledged, its approval decided or its item closed) and `needs`. `kind` is one of `approval`, `secret`, `proposal`, `error`, `finished`, `run_done`, `needs`, `test`.
+An alert object: `{id, kind, level, title, body, session_id, needs_id, ref_id, created_at, acked_at}`; `GET /api/alerts/{id}` adds `open` (false once acknowledged, its approval decided or its item closed) and `needs`. `kind` is one of `approval`, `secret`, `proposal`, `error`, `finished`, `run_done`, `needs`, `board`, `board_done`, `test`.
+
+The board's manager gives at most one alert a turn, without a `session_id`; `ref_id` is the card it is about, or null for the whole board. `board`: something for the owner (after a sweep, every prompt that waits for their OK and every question; after their reply on a card, also the manager's answer; when it woke by itself, only new prompts and questions), or it failed or could not run. `board_done`: a sweep or a reply the owner started is over and asks nothing (the app shows it without sound). Opening the list of what could stop gives none: the owner is looking at it. While the board is on screen the app shows a line there instead.
 
 - `GET /api/alerts?limit=` the newest alerts (kept 14 days).
 - `GET /api/alerts/{id}`, `POST /api/alerts/{id}/ack` (the owner opened it, or tapped Got it on an alarm).

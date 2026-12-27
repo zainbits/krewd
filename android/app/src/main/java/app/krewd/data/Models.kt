@@ -893,7 +893,14 @@ data class AlertInfo(
     val sessionId: String?,
     val needsId: String?,
     val open: Boolean,
+    /** What else it is about: for an alert about the board, the card it opens (null: the board). */
+    val refId: String? = null,
 ) {
+    /** About the task board itself (its manager), not about one chat. */
+    val onBoard: Boolean get() = kind == "board" || quiet
+    /** Only says that something the owner started is over: no sound. */
+    val quiet: Boolean get() = kind == "board_done"
+
     companion object {
         fun from(o: JSONObject) = AlertInfo(
             id = o.optString("id"),
@@ -904,6 +911,7 @@ data class AlertInfo(
             sessionId = o.optStringOrNull("session_id"),
             needsId = o.optStringOrNull("needs_id"),
             open = if (o.has("open")) o.optBoolean("open") else o.isNull("acked_at"),
+            refId = o.optStringOrNull("ref_id"),
         )
     }
 }

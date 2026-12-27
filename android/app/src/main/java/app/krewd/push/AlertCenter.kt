@@ -43,12 +43,14 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 object AlertCenter {
     const val CH_ACTION = "alert_action_relay" // a channel's sound is fixed once made: a new sound needs a new id
+    const val CH_QUIET = "board_done" // the board's manager is done and nothing is asked of the owner
     const val CH_URGENT = "alert_urgent"
     const val CH_CRITICAL = "alert_critical" // the alarm's own notification; the service plays the sound
     const val CH_CRITICAL_QUIET = "alert_critical_quiet" // a critical alarm during Do Not Disturb
     const val ALARM_ID = 0x4b52_0001
     const val EXTRA_ALERT_ID = "alert_id"
     const val EXTRA_NEEDS_ID = "needs_id"
+    const val EXTRA_BOARD = "board" // opens the board, on this card unless it is empty
     private const val FETCH_MS = 8_000L
     private const val TAG = "Krewd"
 
@@ -85,6 +87,9 @@ object AlertCenter {
                             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                             .build(),
                     )
+                },
+                NotificationChannel(CH_QUIET, "Board updates", NotificationManager.IMPORTANCE_LOW).apply {
+                    description = "A sweep you started is done and needs nothing from you: no sound"
                 },
                 NotificationChannel(CH_URGENT, "Urgent", NotificationManager.IMPORTANCE_HIGH).apply {
                     description = "Shows on top and repeats its sound until you open it"
@@ -165,10 +170,12 @@ object AlertCenter {
         val vm = vm(context)
         // The owner is looking at that chat right now: a card is enough (alarms always ring).
         if (alert.level != AlertLevel.CRITICAL && vm.isLookingAt(alert.sessionId)) return
+        // On the board, which already shows it: a line at the bottom is enough.
+        if (alert.onBoard && vm.isOnBoard()) return vm.toast(alert.title)
         when (alert.level) {
             AlertLevel.CRITICAL -> ring(context, alert)
             AlertLevel.URGENT -> post(context, alert, CH_URGENT, insistent = true)
-            else -> post(context, alert, CH_ACTION, insistent = false)
+            else -> post(context, alert, if (alert.quiet) CH_QUIET else CH_ACTION, insistent = false)
         }
     }
 
@@ -283,7 +290,14 @@ object AlertCenter {
     fun clearNeeds(context: Context, needsId: String) =
         context.getSystemService(NotificationManager::class.java).cancel("needs:$needsId".hashCode())
 
+    /** The owner opened the board ([cardId] null) or a card: what its notification said is on screen. */
+    fun clearBoard(context: Context, cardId: String?) =
+        context.getSystemService(NotificationManager::class.java).cancel(boardTag(cardId).hashCode())
+
+    private fun boardTag(cardId: String?) = if (cardId == null) "board" else "board:$cardId"
+
     private fun notificationId(alert: AlertInfo): Int = when {
+        alert.onBoard -> boardTag(alert.refId).hashCode()
         alert.needsId != null -> "needs:${alert.needsId}".hashCode()
         alert.sessionId != null -> "chat:${alert.sessionId}".hashCode()
         else -> "alert:${alert.id}".hashCode()
@@ -295,6 +309,7 @@ object AlertCenter {
         Intent(context, MainActivity::class.java)
             .putExtra(EXTRA_ALERT_ID, alert.id)
             .apply {
+                if (alert.onBoard) putExtra(EXTRA_BOARD, alert.refId.orEmpty())
                 alert.needsId?.let { putExtra(EXTRA_NEEDS_ID, it) }
                 if (alert.needsId == null) alert.sessionId?.let { putExtra(MainActivity.EXTRA_SESSION_ID, it) }
             }
