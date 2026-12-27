@@ -6,9 +6,12 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
+import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.net.Uri
 import android.util.Log
 import app.krewd.KrewdApplication
 import app.krewd.KrewdViewModel
@@ -27,7 +30,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * Krewd's notifications, by level (server alerts.py decides the level):
  *
  * - info: no notification (a card in the app only).
- * - action: a normal notification.
+ * - action: a normal notification, with Krewd's own sound (Relay, `res/raw`).
  * - urgent: a heads-up notification whose sound repeats until it is opened (FLAG_INSISTENT).
  * - critical: a full-screen alarm ([AlarmService], [AlarmActivity]) that only Got it on the Krewd tab stops
  *   ([alarm]): swiping its notification away puts it straight back, and neither the notification nor the full-screen
@@ -39,7 +42,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * asks of high-priority pushes: when Krewd cannot be reached (Tailscale off) it says "Krewd: something needs you".
  */
 object AlertCenter {
-    const val CH_ACTION = "alert_action"
+    const val CH_ACTION = "alert_action_relay" // a channel's sound is fixed once made: a new sound needs a new id
     const val CH_URGENT = "alert_urgent"
     const val CH_CRITICAL = "alert_critical" // the alarm's own notification; the service plays the sound
     const val CH_CRITICAL_QUIET = "alert_critical_quiet" // a critical alarm during Do Not Disturb
@@ -69,10 +72,19 @@ object AlertCenter {
         val manager = context.getSystemService(NotificationManager::class.java)
         // The 0.36 channels (live activity, per-kind alerts) are replaced by one channel per level.
         listOf("live", "approvals", "finished", "errors", "done").forEach(manager::deleteNotificationChannel)
+        // Until 0.64 "Needs you" had the phone's own sound; how loud the owner had set it goes along to the new channel.
+        val before = manager.getNotificationChannel("alert_action")
         manager.createNotificationChannels(
             listOf(
-                NotificationChannel(CH_ACTION, "Needs you", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                NotificationChannel(CH_ACTION, "Needs you", before?.importance ?: NotificationManager.IMPORTANCE_DEFAULT).apply {
                     description = "Approvals, finished tasks and routine runs, things to do"
+                    setSound(
+                        relaySound(context),
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build(),
+                    )
                 },
                 NotificationChannel(CH_URGENT, "Urgent", NotificationManager.IMPORTANCE_HIGH).apply {
                     description = "Shows on top and repeats its sound until you open it"
@@ -87,7 +99,16 @@ object AlertCenter {
                 },
             ),
         )
+        if (before != null) manager.deleteNotificationChannel(before.id)
     }
+
+    /** Krewd's own sound, Relay. By name, not by number: Android keeps this address, and numbers change between builds. */
+    private fun relaySound(context: Context): Uri = Uri.Builder()
+        .scheme(ContentResolver.SCHEME_ANDROID_RESOURCE)
+        .authority(context.packageName)
+        .appendPath("raw")
+        .appendPath(context.resources.getResourceEntryName(R.raw.krewd_relay))
+        .build()
 
     /** After the process restarts, the alarm still waiting is read back from its notification. */
     fun restore(context: Context) {
