@@ -55,6 +55,8 @@ data class UserItem(
     val edited: Boolean = false,
     /** The owner edits it (state `editing`) and the turn it waited for has ended: it is held for them. */
     val passed: Boolean = false,
+    /** When the owner sent it (ISO), also when it waited for its turn. */
+    val at: String? = null,
 ) : ChatItem {
     /** Not with the agent yet: queued, on its way into the turn, or being edited. */
     val undelivered: Boolean get() = state == "queued" || state == "steering" || state == "editing"
@@ -78,6 +80,8 @@ data class TextItem(
     val text: String,
     /** Handed-back pictures this reply shows where it names them (Pictures.kt), known when its turn ends. */
     val pictures: List<Attachment> = emptyList(),
+    /** When its last words came (ISO). */
+    val at: String? = null,
 ) : ChatItem {
     val isThought: Boolean get() = role == "thought"
 }
@@ -253,6 +257,7 @@ class Timeline {
                     // true since 0.33.0; an object (who said it, how it was routed) on 0.32 voice messages
                     voice = p.optJSONObject("meta")?.opt("voice").let { it != null && it != false && it != org.json.JSONObject.NULL },
                     edited = p.optBoolean("edited"),
+                    at = event.at,
                 )
                 add(item)
                 if (messageId != null) messages[messageId] = item.key
@@ -290,9 +295,9 @@ class Timeline {
                 val key = "text-" + p.optString("message_id", event.seq.toString())
                 val existing = index[key]?.let { items[it] as? TextItem }
                 if (existing != null) {
-                    put(key, existing.copy(text = existing.text + p.optString("text")))
+                    put(key, existing.copy(text = existing.text + p.optString("text"), at = event.at))
                 } else {
-                    add(TextItem(key, p.optString("role", "assistant"), p.optString("text")))
+                    add(TextItem(key, p.optString("role", "assistant"), p.optString("text"), at = event.at))
                 }
                 if (p.optString("role", "assistant") == "assistant") turnReplies += key
             }

@@ -16,6 +16,7 @@ import { durationText, elapsedText, ERROR_WORDS, errorLine, quickKind, stepLine,
 import { CARD_OUTPUT_LINES, fieldsText, lineCount, runText, stepLog } from '../lib/copy'
 import { isTouch } from '../lib/device'
 import { Button, Chip, Chips, cx, IconButton, Menu, MenuItem, Popover, PopCard, Segments, useLongPress } from './kit'
+import { useCopy } from './useCopy'
 
 const PAGE = 40
 const TAIL_LINES = 14
@@ -80,13 +81,8 @@ const copyText = (text: string) => navigator.clipboard.writeText(text).catch((e)
 
 /** A small Copy button that shows a tick for a moment. `text` is read at the click (the whole output, not what shows). */
 function CopyButton({ label, text, words }: { label: string; text: () => string; words?: boolean }) {
-  const [copied, setCopied] = useState(false)
-  useEffect(() => {
-    if (!copied) return
-    const t = setTimeout(() => setCopied(false), 1500)
-    return () => clearTimeout(t)
-  }, [copied])
-  const click = (e: MouseEvent) => { e.stopPropagation(); void copyText(text()).then(() => setCopied(true)) }
+  const [copied, copy] = useCopy()
+  const click = (e: MouseEvent) => { e.stopPropagation(); copy(text()) }
   if (!words) return <IconButton size="s" label={label} onClick={click}>{copied ? <Check /> : <Copy />}</IconButton>
   return <button type="button" className={cx('copy-btn', copied && 'copied')} title={label} onClick={click}>{copied ? <Check /> : <Copy />}{copied ? 'Copied' : 'Copy'}</button>
 }

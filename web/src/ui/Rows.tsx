@@ -14,12 +14,14 @@ import { WorkCard } from './Work'
 import { ApprovalCard, AskCard, ProposalCard, SharedPlace } from './Cards'
 import { CrewFace, lookFor } from './CrewFace'
 import { Markdown, TypedMarkdown, type TypedRefs } from './Markdown'
+import { MessageFoot } from './MessageFoot'
 import { jumpToPart, shownQuote } from './Notes'
 import { navigate } from './nav'
 import { reviewProposal } from './NewTask'
 import { HandedImages, NoteHere, Thumb } from './Pictures'
 import { openPreview } from './Preview'
 import { Button, Chip, Chips } from './kit'
+import { sentText } from '../lib/message'
 import { segments } from '../lib/refs'
 import { fileQuote, isPicture, showsInline } from '../lib/pictures'
 
@@ -80,7 +82,9 @@ export function OwnText({ text, files, chats }: { text: string; files: FileRef[]
   return <TypedMarkdown text={text} refs={refs} />
 }
 
-function Delivery({ state, how, delivery, busy }: { state?: string; how?: string; delivery?: string; busy: boolean }) {
+/** The line at the end of the owner's bubble: copy, when it was sent, and how its delivery goes. */
+function Delivery({ item, busy }: { item: Extract<ChatItem, { type: 'user' }>; busy: boolean }) {
+  const { state, how, delivery } = item
   let ticks: 'one' | 'two' | null = null
   let label = ''
   switch (state) {
@@ -91,13 +95,14 @@ function Delivery({ state, how, delivery, busy }: { state?: string; how?: string
     case 'delivered': ticks = 'two'; label = how === 'steered' ? 'Steered' : ''; break
     case 'queued': case 'steering': ticks = 'one'; label = delivery === 'queue' || busy ? 'Queued' : ''; break
   }
-  if (!ticks && !label) return null
   return (
-    <div className="delivery-line">
-      {label && <span>{label}</span>}
-      {ticks === 'one' && <Check weight="bold" />}
-      {ticks === 'two' && <Checks weight="bold" className="primary-ink" />}
-    </div>
+    <MessageFoot text={sentText(item)} at={item.at}>
+      {(label || ticks) && <>
+        {label && <span>{label}</span>}
+        {ticks === 'one' && <Check weight="bold" />}
+        {ticks === 'two' && <Checks weight="bold" className="primary-ink" />}
+      </>}
+    </MessageFoot>
   )
 }
 
@@ -132,7 +137,7 @@ export function UserBubble({ item, busy, local }: { item: Extract<ChatItem, { ty
             {files.length > 0 && <SentFiles files={files} />}
           </>
         })()}
-        <Delivery state={item.state} how={item.how} delivery={item.delivery} busy={busy} />
+        <Delivery item={item} busy={busy} />
         {failed && local && <div className="row-buttons"><Button variant="text" size="s" onClick={(e) => { e.stopPropagation(); store.discard(local.clientId) }}>Discard</Button></div>}
       </div>
     </div>
@@ -192,6 +197,7 @@ function FromChat({ item }: { item: Extract<ChatItem, { type: 'user' }> }) {
     <div className="from-chat">
       <button className="row-head link" disabled={!exists} onClick={() => navigate(`/chat/${m.from}`)}><ArrowBendDownRight /> {head}</button>
       <Markdown text={item.text} />
+      <MessageFoot text={item.text} at={item.at} />
     </div>
   )
 }
@@ -249,8 +255,8 @@ function SwitchRow({ item }: { item: Extract<ChatItem, { type: 'switch' }> }) {
 
 const toolImages = (t: { images: string[] }) => (t.images.length > 0 ? <ToolImages names={t.images} /> : null)
 
-/** `live`: a reply being written, or the chat's last work row while the turn runs. `awaiting`: an edit waiting for the owner's OK. */
-export function ChatRow({ item, busy, engines, live, local, awaiting }: { item: ChatItem; busy: boolean; engines: EngineInfo[]; live: boolean; local?: OutboxMsg; awaiting?: boolean }) {
+/** `live`: a reply being written, or the chat's last work row while the turn runs. `last`: the chat's last row. `awaiting`: an edit waiting for the owner's OK. */
+export function ChatRow({ item, busy, engines, live, last, local, awaiting }: { item: ChatItem; busy: boolean; engines: EngineInfo[]; live: boolean; last?: boolean; local?: OutboxMsg; awaiting?: boolean }) {
   const proposals = useStore((s) => s.proposals)
   const asks = useStore((s) => s.asks)
   const sessions = useStore((s) => s.sessions)
@@ -267,7 +273,7 @@ export function ChatRow({ item, busy, engines, live, local, awaiting }: { item: 
       if (item.purpose === 'result' || item.purpose === 'prompt') return <FromChat item={item} />
       return <UserBubble item={item} busy={busy} local={local} />
     case 'text':
-      return item.role === 'thought' ? <Thought text={item.text} /> : <StreamedReply itemKey={item.key} text={item.text} pictures={item.pictures} live={live} />
+      return item.role === 'thought' ? <Thought text={item.text} /> : <StreamedReply itemKey={item.key} text={item.text} at={item.at} pictures={item.pictures} live={live} last={!!last} />
     case 'work':
       return <WorkCard item={item} busy={busy} live={live} images={toolImages} />
     case 'tool':
@@ -369,9 +375,15 @@ function useSmoothText(text: string, live: boolean): string {
   return live ? text.slice(0, shown) : text
 }
 
-function StreamedReply({ itemKey, text, pictures, live }: { itemKey: string; text: string; pictures?: FileRef[]; live: boolean }) {
+function StreamedReply({ itemKey, text, at, pictures, live, last }: { itemKey: string; text: string; at?: string; pictures?: FileRef[]; live: boolean; last: boolean }) {
   const shown = useSmoothText(text, live)
   const streaming = live || shown.length < text.length
   // A finished reply takes margin notes (Notes.tsx): its parts carry ids, the reply its timeline key.
-  return <div className="reply" data-item={streaming ? undefined : itemKey}><Markdown text={shown} live={streaming} notes={!streaming} pictures={streaming ? undefined : pictures} /></div>
+  return (
+    <div className="reply-row">
+      <div className="reply" data-item={streaming ? undefined : itemKey}><Markdown text={shown} live={streaming} notes={!streaming} pictures={streaming ? undefined : pictures} /></div>
+      {/* Written once the agent went on to its next step, also while the turn runs. */}
+      <MessageFoot text={text} at={at} quiet={(live && last) || shown.length < text.length} />
+    </div>
+  )
 }

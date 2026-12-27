@@ -2131,7 +2131,8 @@ class KrewdViewModel(private val app: Application) {
 
     /**
      * The open chat's timeline: the copy kept on the phone first (shown at once), then only the events after it from
-     * the server (the whole chat when there is no copy). Without the server, the copy stays on screen.
+     * the server (the whole chat when there is no copy, or one from before 0.70, which has no times). Without the
+     * server, the copy stays on screen.
      */
     private fun loadTimeline(client: KrewdApi, id: String) {
         val keptSeq = showKeptChat(id)
@@ -2139,8 +2140,10 @@ class KrewdViewModel(private val app: Application) {
             val fresh = Timeline()
             val all = ArrayList<Event>()
             synchronized(pendingLive) { if (_state.value.openSessionId == id && timeline != null) all.addAll(chatEvents) }
+            val dated = all.firstOrNull()?.at != null
+            if (!dated) all.clear()
             all.forEach { fresh.apply(it) }
-            client.sessionEvents(id, keptSeq).forEach { if (fresh.apply(it)) all.add(it) }
+            client.sessionEvents(id, if (dated) keptSeq else 0L).forEach { if (fresh.apply(it)) all.add(it) }
             if (_state.value.openSessionId != id) return
             synchronized(pendingLive) {
                 pendingLive.forEach { if (fresh.apply(it)) all.add(it) }

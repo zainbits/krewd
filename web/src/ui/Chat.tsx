@@ -250,12 +250,12 @@ export function Chat({ id }: { id: string }) {
           {chat?.error && <div className="notice error">Could not load the chat: {chat.error} <Button variant="text" onClick={() => { store.openChat(null).then(() => store.openChat(id)) }}>Try again</Button></div>}
           {shown.map((it) => (
             <ChatRow key={it.key} item={it} busy={busy} engines={engines} awaiting={awaiting.has(it.key)}
-              live={busy && (it.type === 'work' ? it.key === lastKey : it.key === lastText)} />
+              last={it.key === lastKey} live={busy && (it.type === 'work' ? it.key === lastKey : it.key === lastText)} />
           ))}
           {mineInChat.map((m) => (
             <ChatRow
               key={`local-${m.clientId}`}
-              item={{ type: 'user', key: `local-${m.clientId}`, seq: 0, text: m.text, attachments: m.attachments.map((a) => ({ name: a.name, path: '', size: a.size })), tabs: [], clientId: m.clientId, state: m.state, meta: {}, chats: m.chats, notes: m.notes ?? [], voice: false }}
+              item={{ type: 'user', key: `local-${m.clientId}`, seq: 0, text: m.text, attachments: m.attachments.map((a) => ({ name: a.name, path: '', size: a.size })), tabs: [], clientId: m.clientId, state: m.state, meta: {}, chats: m.chats, notes: m.notes ?? [], voice: false, at: m.state === 'stored' ? new Date(m.created).toISOString() : undefined }}
               busy={busy} engines={engines} live={false} local={m}
             />
           ))}

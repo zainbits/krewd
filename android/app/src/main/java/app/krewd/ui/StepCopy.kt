@@ -114,20 +114,27 @@ internal fun rememberCopy(): (label: String, text: String) -> Unit {
     }
 }
 
-/** A small Copy button that turns into Copied for a moment. [label] says what it copies (for TalkBack). */
+/** Whether something was just copied, and how to say so: true for a moment after each call. */
 @Composable
-internal fun CopyButton(label: String, text: () -> String, color: Color, iconOnly: Boolean = false) {
-    val copy = rememberCopy()
+internal fun rememberCopied(): Pair<Boolean, () -> Unit> {
     var copies by remember { mutableIntStateOf(0) }
     var copied by remember { mutableStateOf(false) }
     LaunchedEffect(copies) {
         if (copies > 0) { copied = true; delay(COPIED_MS); copied = false }
     }
+    return copied to { copies++ }
+}
+
+/** A small Copy button that turns into Copied for a moment. [label] says what it copies (for TalkBack). */
+@Composable
+internal fun CopyButton(label: String, text: () -> String, color: Color, iconOnly: Boolean = false) {
+    val copy = rememberCopy()
+    val (copied, markCopied) = rememberCopied()
     val tint = if (copied) MaterialTheme.colorScheme.primary else color
     Row(
         Modifier
             .clip(RoundedCornerShape(50))
-            .clickable(onClickLabel = label) { copy(label, text()); copies++ }
+            .clickable(onClickLabel = label) { copy(label, text()); markCopied() }
             .padding(horizontal = if (iconOnly) 6.dp else 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),

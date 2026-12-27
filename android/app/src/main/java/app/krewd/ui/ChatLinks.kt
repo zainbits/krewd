@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -420,6 +421,7 @@ fun FromChatRow(item: UserItem, exists: Boolean, onOpen: () -> Unit) {
             if (item.state == "queued" || item.state == "steering") {
                 Text("Waiting for the current turn", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
             }
+            MessageFoot(body, item.at, colors.onSurfaceVariant, Modifier.offset(x = (-4).dp))
         }
     }
 }

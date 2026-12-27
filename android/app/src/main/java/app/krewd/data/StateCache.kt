@@ -77,4 +77,4 @@ class StateCache(context: Context) {
 }
 
 fun Event.toJson(): JSONObject =
-    JSONObject().put("seq", seq).put("session_id", sessionId).put("kind", kind).put("payload", payload)
+    JSONObject().put("seq", seq).put("session_id", sessionId).put("kind", kind).put("payload", payload).put("created_at", at)

@@ -549,13 +549,15 @@ data class Approval(
     }
 }
 
-data class Event(val seq: Long, val sessionId: String, val kind: String, val payload: JSONObject) {
+/** [at]: when the server stored it (`created_at`, ISO). */
+data class Event(val seq: Long, val sessionId: String, val kind: String, val payload: JSONObject, val at: String? = null) {
     companion object {
         fun from(o: JSONObject) = Event(
             seq = o.getLong("seq"),
             sessionId = o.getString("session_id"),
             kind = o.getString("kind"),
             payload = o.optJSONObject("payload") ?: JSONObject(),
+            at = o.optStringOrNull("created_at"),
         )
     }
 }

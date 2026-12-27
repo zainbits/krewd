@@ -22,6 +22,8 @@ export type ChatItem =
       /** Changed by the owner while it waited. */
       edited?: boolean; how?: string; purpose?: string; meta: any; chats: ChatRef[]
       notes: Note[]; voice: boolean
+      /** When the owner sent it (ISO), also when it waited for its turn. */
+      at?: string
     }
   | { type: 'link'; key: string; kind: string; chatId: string; title: string; returns: boolean }
   | { type: 'proposal'; key: string; proposal: Proposal }
@@ -41,6 +43,8 @@ export interface TextItem {
   type: 'text'; key: string; role: string; text: string
   /** Handed-back pictures this reply shows where it names them (lib/pictures), known when its turn ends. */
   pictures?: FileRef[]
+  /** When its last words came (ISO). */
+  at?: string
 }
 export interface ToolItem {
   type: 'tool'; key: string; title: string; kind?: string; status?: string; input?: string | null; output?: string | null; images: string[]
@@ -106,7 +110,7 @@ export class Timeline {
           // Older servers do not say: anything not steered waited.
           waits: !!p.message_id && (p.waits ?? p.delivery !== 'steer'),
           state: p.message_id ? 'queued' : 'delivered', purpose: p.purpose ?? undefined, meta, chats: p.chats ?? [],
-          notes: p.notes ?? [], voice: !!meta.voice, edited: !!p.edited,
+          notes: p.notes ?? [], voice: !!meta.voice, edited: !!p.edited, at: e.created_at,
         }
         this.add(item)
         if (item.messageId) this.messages.set(item.messageId, item.key)
@@ -137,8 +141,8 @@ export class Timeline {
         const key = `text-${p.message_id ?? e.seq}`
         const at = this.index.get(key)
         const old = at !== undefined ? this.items[at] : undefined
-        if (old?.type === 'text') this.items[at!] = { ...old, text: old.text + (p.text ?? '') }
-        else this.add({ type: 'text', key, role: p.role ?? 'assistant', text: p.text ?? '' })
+        if (old?.type === 'text') this.items[at!] = { ...old, text: old.text + (p.text ?? ''), at: e.created_at }
+        else this.add({ type: 'text', key, role: p.role ?? 'assistant', text: p.text ?? '', at: e.created_at })
         if ((p.role ?? 'assistant') === 'assistant') this.turnReplies.add(key)
         return true
       }

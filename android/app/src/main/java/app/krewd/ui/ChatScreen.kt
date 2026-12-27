@@ -129,6 +129,7 @@ import app.krewd.data.ImageRef
 import app.krewd.data.PlanItem
 import app.krewd.data.SwitchItem
 import app.krewd.data.TextItem
+import app.krewd.data.sentText
 import app.krewd.data.ToolItem
 import app.krewd.data.WorkItem
 import app.krewd.data.ChangesItem
@@ -1259,14 +1260,18 @@ private fun ReplyText(item: TextItem) {
         val shown = if (item.role == "assistant") linkChats(smooth.text, titles) else smooth.text
         if (streaming || smooth.text.length < item.text.length) LiveMarkdown(shown, smooth.fade) else Markdown(shown, pictures = item.pictures)
     }
-    if (hooks == null || item.role != "assistant") {
-        SelectionContainer { body() }
-        return
-    }
-    CompositionLocalProvider(LocalNoteItem provides item.key) {
-        Box(Modifier.noteSelectionMenu { quote -> hooks.onSelectionNote(item.key, item.text, quote) }) {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        if (hooks == null || item.role != "assistant") {
             SelectionContainer { body() }
+        } else {
+            CompositionLocalProvider(LocalNoteItem provides item.key) {
+                Box(Modifier.noteSelectionMenu { quote -> hooks.onSelectionNote(item.key, item.text, quote) }) {
+                    SelectionContainer { body() }
+                }
+            }
         }
+        // Its icon lines up with the text's edge.
+        MessageFoot(item.text, item.at, MaterialTheme.colorScheme.onSurfaceVariant, Modifier.offset(x = (-4).dp), quiet = streaming || smooth.text.length < item.text.length)
     }
 }
 
@@ -1379,7 +1384,7 @@ private fun CompactRow(item: UserItem) {
     }
 }
 
-/** One tick: stored on the server. Two ticks: the agent has it (steered in, or its turn started). */
+/** The end of the owner's bubble: copy, when it was sent, and its delivery. One tick: stored on the server. Two ticks: the agent has it (steered in, or its turn started). */
 @Composable
 private fun ColumnScope.DeliveryLine(item: UserItem, busy: Boolean, color: Color) {
     val (ticks, label) = when (item.state) {
@@ -1392,8 +1397,8 @@ private fun ColumnScope.DeliveryLine(item: UserItem, busy: Boolean, color: Color
         "queued", "steering" -> "✓" to if (item.delivery == "queue" || busy) "Queued" else ""
         else -> "" to ""
     }
-    if (ticks.isEmpty() && label.isEmpty()) return
-    Row(Modifier.align(Alignment.End), horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+    val text = remember(item) { sentText(item) }
+    MessageFoot(text, item.at, color.copy(alpha = 0.75f), Modifier.align(Alignment.End)) {
         if (label.isNotEmpty()) Text(label, style = MaterialTheme.typography.labelSmall, color = color.copy(alpha = 0.75f))
         if (ticks.isNotEmpty()) {
             Text(
