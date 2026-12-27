@@ -87,7 +87,7 @@ fun pillWords(engine: String, values: List<Pair<String, String>>): Pair<String, 
 
 /** The agent with its settings (or what it does now), in the box's row: opens and closes the bottom panel. */
 @Composable
-fun AgentPill(pill: PillLook, open: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+fun AgentPill(pill: PillLook, open: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, faceOnly: Boolean = false) {
     val colors = MaterialTheme.colorScheme
     Surface(
         onClick = onClick,
@@ -101,7 +101,7 @@ fun AgentPill(pill: PillLook, open: Boolean, onClick: () -> Unit, modifier: Modi
         },
     ) {
         Row(
-            Modifier.padding(start = 5.dp, end = 12.dp).clearAndSetSemantics { },
+            Modifier.padding(start = 5.dp, end = if (faceOnly) 5.dp else 12.dp).clearAndSetSemantics { },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -114,7 +114,7 @@ fun AgentPill(pill: PillLook, open: Boolean, onClick: () -> Unit, modifier: Modi
                 }
                 CrewFace(pill.look, pill.face, 24.dp)
             }
-            Text(
+            if (!faceOnly) Text(
                 buildAnnotatedString {
                     append(pill.main)
                     if (pill.rest.isNotEmpty()) withStyle(SpanStyle(color = colors.onSurfaceVariant)) { append(" · " + pill.rest) }

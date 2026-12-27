@@ -147,6 +147,8 @@ class Message(WithAttachments):
     # steer: into the running turn (where the engine supports it); queue: after it; interrupt: stop it, then send.
     delivery: Literal["steer", "queue", "interrupt"] | None = None
     notes: list[Note] = Field(default_factory=list, max_length=20)  # margin notes on parts of earlier replies
+    # To a card of the board that is not in progress: "free" (first in line while a heavy card runs) or "now".
+    when: Literal["free", "now"] | None = None
     voice: bool = False  # sent from voice mode (heard lines in the composer): the agent gets Krewd's voice rules once
 
 
@@ -158,6 +160,80 @@ class MessageEdit(WithAttachments):
 
 class MessageRelease(BaseModel):
     delivery: Literal["steer", "queue"] | None = None
+
+
+class CardNew(BaseModel):
+    text: str = Field(default="", max_length=100_000)
+    title: str | None = Field(default=None, max_length=200)
+    project: str | None = Field(default=None, max_length=60)
+    urgent: bool = False
+    assign: bool = False  # into Assigned; else Backlog
+    attachments: list[str] = Field(default_factory=list, max_length=20)
+    client_id: str | None = Field(default=None, max_length=100)
+
+
+class CardEdit(BaseModel):
+    title: str | None = Field(default=None, max_length=200)
+    project: str | None = Field(default=None, max_length=60)
+    urgent: bool | None = None
+    idea: str | None = Field(default=None, max_length=100_000)
+    attachments: list[str] | None = Field(default=None, max_length=20)  # new upload ids, and paths of files that stay
+    prompt: str | None = Field(default=None, max_length=100_000)
+
+
+class CardMove(BaseModel):
+    stage: Literal["backlog", "assigned", "paused", "review", "done"]
+    placed: bool = False  # the owner picked its place: in front of `before`, or at the end
+    before: uuid.UUID | None = None
+
+
+class CardStart(BaseModel):
+    how: Literal["wait", "now"] | None = None
+
+
+class CardText(BaseModel):
+    text: str = Field(min_length=1, max_length=20_000)
+
+
+class StopFor(BaseModel):
+    session_id: uuid.UUID
+
+
+class BoardSettings(BaseModel):
+    wakes: bool | None = None
+    context_limit: int | None = None  # null: the default
+    config: dict[str, str] | None = None
+    mode: str | None = None
+    auto_approve: bool | None = None
+
+
+class BoardEngine(BaseModel):
+    engine: str = Field(max_length=100)
+    running: Literal["switch", "finish"] = "switch"  # what cards in progress do
+
+
+class BoardSays(BaseModel):
+    """One `krewd board` or `krewd card` command."""
+    session_id: uuid.UUID | None = None
+    agent_session: str | None = Field(default=None, max_length=200)
+    card: str | None = Field(default=None, max_length=40)
+    cards: list[str] = Field(default_factory=list, max_length=200)
+    target: str | None = Field(default=None, max_length=40)
+    text: str | None = Field(default=None, max_length=100_000)
+    title: str | None = Field(default=None, max_length=200)
+    project: str | None = Field(default=None, max_length=60)
+    why: str | None = Field(default=None, max_length=1000)
+    ask: str | None = Field(default=None, max_length=4000)
+    ram: float | None = Field(default=None, ge=0, le=4096)
+    gpu: float | None = Field(default=None, ge=0, le=4096)
+    minutes: int | None = Field(default=None, ge=1, le=10000)
+    heavy: bool | None = None
+    full: bool = False
+    prompt: str | None = Field(default=None, max_length=100_000)
+    guessed: str | None = Field(default=None, max_length=2000)
+    keep: bool = False
+    n: float | None = Field(default=None, ge=0)
+    of: float | None = Field(default=None, gt=0)
 
 
 class DeleteOldChats(BaseModel):
@@ -879,6 +955,7 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
 
     async def emit_secret(req: SecretRequest) -> None:
         await hub.emit(req.session_id, "secret", req.json())
+        await hub.owner_question(req.session_id)
 
     async def asking_chat(session_id: uuid.UUID | None, agent_session: str | None) -> uuid.UUID:
         """The chat a `krewd` command runs for: the one named, the agent session's, else the one chat running a turn."""
@@ -1077,6 +1154,7 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
         if ask.kind == "phone" and ask.status == "pending":
             ask.phones = phones_.available()
         await hub.emit(ask.session_id, "ask", ask.json())
+        await hub.owner_question(ask.session_id)
 
     @app.post("/api/asks", dependencies=auth, status_code=201)
     async def new_ask(body: AskNew) -> dict[str, Any]:
@@ -1403,7 +1481,7 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
         message = await hub.send(
             session_id, body.text, body.attachments, tabs=[t.model_dump() for t in body.tabs],
             delivery=body.delivery, client_id=body.client_id, chats=[{"id": str(c.id)} for c in body.chats],
-            notes=[n.model_dump() for n in body.notes], meta={"voice": True} if body.voice else None,
+            notes=[n.model_dump() for n in body.notes], meta={"voice": True} if body.voice else None, when=body.when,
         )
         return {"ok": True, "message": message}
 
@@ -1675,9 +1753,10 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
         """Everything a client loads when it connects, in one call. `last_seq` is read first, so the events after it
         (on /api/live or /api/events) cover anything that changed while the lists were read."""
         last = hub.last_seq
-        (sessions_, approvals_, proposals_, routines_, reminders_, needs_, prefs_) = await asyncio.gather(
+        (sessions_, approvals_, proposals_, routines_, reminders_, needs_, prefs_, board_) = await asyncio.gather(
             hub.list_sessions(False), hub.approvals("pending"), hub.list_proposals("pending", None), hub.list_routines(),
             hub.list_reminders(), hub.alerts.needs(False, 100), hub.pool.fetch("select key, value from app_prefs"),
+            hub.board_view(),
         )
         for req in secrets_.expire():
             await emit_secret(req)
@@ -1688,7 +1767,100 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
             "sessions": sessions_, "approvals": approvals_, "proposals": proposals_, "routines": routines_,
             "reminders": reminders_, "needs": needs_, "prefs": {r["key"]: r["value"] for r in prefs_},
             "secrets": [r.json() for r in secrets_.pending()], "asks": [a.json() for a in asks_.pending()],
+            "board": board_,
         }
+
+    # the task board (board.py)
+
+    @app.get("/api/board", dependencies=auth)
+    async def board() -> dict[str, Any]:
+        return await hub.board_view()
+
+    @app.get("/api/board/resources", dependencies=auth)
+    async def board_resources() -> dict[str, Any]:
+        """RAM and GPU memory in use now; the apps ask every 15 s while the board is on screen."""
+        return await hub.board_resources()
+
+    @app.post("/api/board/cards", dependencies=auth, status_code=201)
+    async def board_add(body: CardNew) -> dict[str, Any]:
+        return await hub.board_add(body.text, title=body.title, project=body.project, urgent=body.urgent, assign=body.assign,
+                                   attachments=body.attachments, client_id=body.client_id)
+
+    @app.get("/api/board/cards/{card_id}", dependencies=auth)
+    async def board_card(card_id: uuid.UUID) -> dict[str, Any]:
+        return await hub.board_get(card_id)
+
+    @app.patch("/api/board/cards/{card_id}", dependencies=auth)
+    async def board_edit(card_id: uuid.UUID, body: CardEdit) -> dict[str, Any]:
+        changes = body.model_dump(exclude_unset=True)
+        return await hub.board_edit(card_id, {k: v for k, v in changes.items() if v is not None or k == "project"})
+
+    @app.delete("/api/board/cards/{card_id}", dependencies=auth, status_code=204)
+    async def board_delete(card_id: uuid.UUID) -> None:
+        await hub.board_delete(card_id)
+
+    @app.post("/api/board/cards/{card_id}/move", dependencies=auth)
+    async def board_move(card_id: uuid.UUID, body: CardMove) -> dict[str, Any]:
+        return await hub.board_move(card_id, body.stage, body.before, body.placed)
+
+    @app.post("/api/board/cards/{card_id}/start", dependencies=auth)
+    async def board_start(card_id: uuid.UUID, body: CardStart) -> dict[str, Any]:
+        """Start a card; when it does not fit, `started` is false and `check` says why (docs/api.md)."""
+        return await hub.board_start(card_id, body.how)
+
+    @app.post("/api/board/cards/{card_id}/pause", dependencies=auth)
+    async def board_pause(card_id: uuid.UUID) -> dict[str, Any]:
+        return await hub.board_pause(card_id)
+
+    @app.post("/api/board/cards/{card_id}/approve", dependencies=auth)
+    async def board_approve(card_id: uuid.UUID) -> dict[str, Any]:
+        return await hub.board_approve(card_id)
+
+    @app.post("/api/board/cards/{card_id}/reply", dependencies=auth)
+    async def board_reply(card_id: uuid.UUID, body: CardText) -> dict[str, Any]:
+        return await hub.board_reply(card_id, body.text)
+
+    @app.get("/api/board/cards/{card_id}/stops", dependencies=auth)
+    async def board_stops(card_id: uuid.UUID, ask: bool = False) -> dict[str, Any]:
+        """What could stop so that this card fits; `ask=true` when the owner opens the list (it wakes the manager)."""
+        return await hub.board_stops(card_id, ask)
+
+    @app.post("/api/board/cards/{card_id}/stop-for", dependencies=auth)
+    async def board_stop_for(card_id: uuid.UUID, body: StopFor) -> dict[str, Any]:
+        """Stop a task the owner picked, clean up after it, and start this card if it fits (takes up to half a minute)."""
+        return await hub.board_stop_for(card_id, body.session_id)
+
+    @app.post("/api/board/sweep", dependencies=auth, status_code=202)
+    async def board_sweep() -> dict[str, Any]:
+        return await hub.board_sweep()
+
+    @app.patch("/api/board/settings", dependencies=auth)
+    async def board_settings(body: BoardSettings) -> dict[str, Any]:
+        changes = body.model_dump(exclude_unset=True)
+        return await hub.board_settings({k: v for k, v in changes.items() if v is not None or k == "context_limit"})
+
+    @app.put("/api/board/engine", dependencies=auth)
+    async def board_engine(body: BoardEngine) -> dict[str, Any]:
+        return await hub.board_engine(body.engine, body.running)
+
+    @app.post("/api/board/manager/compact", dependencies=auth, status_code=202)
+    async def board_compact() -> dict[str, Any]:
+        await hub.board_compact()
+        return {"ok": True}
+
+    @app.post("/api/board/manager/fresh", dependencies=auth)
+    async def board_fresh() -> dict[str, Any]:
+        await hub.board_fresh()
+        return {"ok": True}
+
+    @app.post("/api/board/says/{action}", dependencies=auth)
+    async def board_says(
+        action: Literal["show", "add", "plan", "order", "next", "say", "suggest-stop", "answer", "done", "needs", "wait",
+                        "progress"], body: BoardSays,
+    ) -> dict[str, Any]:
+        """What an agent tells the board (`krewd board`, `krewd card`); which chat it is decides what it may."""
+        session_id = body.session_id or (await hub.session_of_agent(body.agent_session) if body.agent_session else None)
+        return await hub.board_agent(session_id, action, body.model_dump())
 
     @app.websocket("/api/live")
     async def live(ws: WebSocket) -> None:

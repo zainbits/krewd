@@ -1156,7 +1156,7 @@ private fun RoutineEditor(
             CrewPicker(crewMembers(state), engineId, onPick = { engineId = it })
             if (existing != null && engineId != existing.engine) {
                 Text(
-                    "The routine's chat moves to this agent: the current agent writes a handover first, and switching back later resumes its own session.",
+                    "The routine's chat moves to this agent, which reads what was done there from Krewd. Switching back later resumes the first agent's own session.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.tertiary,
                     modifier = Modifier.padding(start = 4.dp, top = 6.dp),

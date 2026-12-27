@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 
 import pytest
 
@@ -52,3 +54,17 @@ def test_a_url_the_caller_already_had_is_dropped_too(env_file, monkeypatch):
 def test_the_command_line_tool_does_not_pass_it_on(env_file):
     assert cli._base() == ("http://127.0.0.1:8899", "t0ken")
     assert "DATABASE_URL" not in child_env()
+
+
+@pytest.mark.parametrize(("reason", "says", "not_says"), [
+    (PermissionError(1, "Operation not permitted"), "outside the sandbox", "not answering"),  # Codex's sandbox
+    (ConnectionRefusedError(111, "Connection refused"), "not answering", "sandbox"),
+])
+def test_the_command_line_tool_says_why_it_cannot_reach_krewd(env_file, monkeypatch, capsys, reason, says, not_says):
+    def refuse(*_args, **_kwargs):
+        raise urllib.error.URLError(reason)
+
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+    assert cli.main(["board", "show"]) == 1
+    err = capsys.readouterr().err
+    assert says in err and not_says not in err

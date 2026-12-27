@@ -14,7 +14,7 @@ MIGRATIONS = {1: "schema.sql", 2: "schema_v2.sql", 3: "schema_v3.sql", 4: "schem
               9: "schema_v9.sql", 10: "schema_v10.sql", 11: "schema_v11.sql",
               12: "schema_v12.sql", 13: "schema_v13.sql", 14: "schema_v14.sql", 15: "schema_v15.sql",
               16: "schema_v16.sql", 17: "schema_v17.sql", 18: "schema_v18.sql",
-              19: "schema_v19.sql", 20: "schema_v20.sql"}
+              19: "schema_v19.sql", 20: "schema_v20.sql", 21: "schema_v21.sql"}
 
 
 async def _init_connection(conn: asyncpg.Connection) -> None:
@@ -49,7 +49,10 @@ SESSION_COLUMNS = (
     " parent_id, returns, (select p.title from sessions p where p.id = s.parent_id) as parent_title,"
     # The chats this one waits on: each owes it a reply (a sub-agent's or a prompted chat's) not sent yet.
     " array(select distinct m.session_id from messages m where m.return_to = s.id and m.returned_at is null"
-    " and m.state <> 'cancelled') as waiting_on"
+    " and m.state <> 'cancelled') as waiting_on,"
+    # The task board (board.py): the card this chat works on, or whether it is the board manager's own chat.
+    " (select c.id from board_cards c where c.session_id = s.id limit 1) as card_id,"
+    " exists(select 1 from board b where b.session_id = s.id) as manager"
 )
 
 
@@ -116,6 +119,8 @@ def session_json(row: asyncpg.Record, pending_approvals: int = 0) -> dict[str, A
         "returns": row["returns"],
         "kind": ("subagent" if row["returns"] else "side") if row["parent_id"] else None,
         "waiting_on": [str(i) for i in row["waiting_on"] or []],
+        "card_id": str(row["card_id"]) if row["card_id"] else None,
+        "manager": row["manager"],
         "created_at": row["created_at"].isoformat(),
         "updated_at": row["updated_at"].isoformat(),
     }
@@ -138,7 +143,8 @@ def message_json(row: asyncpg.Record) -> dict[str, Any]:
         "client_id": row["client_id"],
         "seq": row["event_seq"],
         "delivery": row["delivery"],
-        "state": row["state"],
+        "state": "queued" if row["state"] == "parked" else row["state"],
+        "parked": row["state"] == "parked",  # waits for its card's turn on the board
         "delivered_how": row["delivered_how"],
         "purpose": row["purpose"],
         "meta": row["meta"],

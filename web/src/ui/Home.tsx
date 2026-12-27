@@ -62,7 +62,7 @@ function Overview({ openChat }: { openChat: string | null }) {
   const [showSnoozed, setShowSnoozed] = useState(false)
 
   const v = useMemo(() => {
-    const active = sessions.filter((s) => !s.archived)
+    const active = sessions.filter((s) => !s.archived && !s.manager)
     const pending = approvals.filter((a) => a.status === 'pending')
     const running = active.filter((s) => isBusy(s) && !pending.some((a) => a.session_id === s.id))
     const others = active.filter((s) => !running.includes(s) && !pending.some((a) => a.session_id === s.id))

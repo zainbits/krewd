@@ -452,4 +452,4 @@ fun NewTaskSheet(
 
 /** A phone on its side, or a small split window: too low for everything a sheet would like to show. */
 @Composable
-private fun shortWindow(): Boolean = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() } < 560.dp
+internal fun shortWindow(): Boolean = with(LocalDensity.current) { LocalWindowInfo.current.containerSize.height.toDp() } < 560.dp

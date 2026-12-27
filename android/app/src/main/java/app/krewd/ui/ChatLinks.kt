@@ -94,7 +94,7 @@ fun mentionCandidates(state: UiState, currentId: String?, typed: String, exclude
     val q = typed.trim().lowercase()
     fun match(s: SessionInfo) = q.isEmpty() || s.title.lowercase().contains(q)
     val current = state.session(currentId)
-    val open = state.sessions.filter { it.id != currentId && it.id !in exclude && !it.archived }
+    val open = state.sessions.filter { it.id != currentId && it.id !in exclude && !it.archived && !it.manager }
     val children = if (currentId == null) emptyList() else open.filter { it.parentId == currentId }.sortedByDescending { it.updatedAt }
     val parent = open.firstOrNull { it.id == current?.parentId }
     val rest = open.filter { it !in children && it != parent }.sortedByDescending { it.updatedAt }

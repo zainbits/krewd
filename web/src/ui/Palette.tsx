@@ -20,6 +20,7 @@ export function Palette({ onClose }: { onClose: () => void }) {
     const words = q.toLowerCase().split(/\s+/).filter(Boolean)
     const pages = [
       { key: 'new', label: 'New task', run: () => askWith(null) },
+      { key: 'board', label: 'Board', run: () => navigate('/board') },
       { key: 'routines', label: 'Routines', run: () => navigate('/routines') },
       { key: 'browser', label: 'Browser', run: () => navigate('/browser') },
       { key: 'settings', label: 'Settings', run: () => navigate('/settings') },

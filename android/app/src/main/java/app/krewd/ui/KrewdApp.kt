@@ -71,6 +71,7 @@ import io.github.zainbits.meniscus.MeniscusNavItem
 // Phosphor icons (MIT): outlined on the bar, filled in the selected pill.
 private enum class Tab(val title: String, val label: String, val icon: Int, val selectedIcon: Int) {
     Tasks("Crew", "Tasks", R.drawable.ic_nav_tasks_24, R.drawable.ic_nav_tasks_fill_24),
+    Board("Board", "Board", R.drawable.ic_nav_board_24, R.drawable.ic_nav_board_fill_24),
     Routines("Routines", "Routines", R.drawable.ic_nav_routines_24, R.drawable.ic_nav_routines_fill_24),
     Browser("Browser", "Browser", R.drawable.ic_nav_browser_24, R.drawable.ic_nav_browser_fill_24),
     Settings("Settings", "Settings", R.drawable.ic_nav_settings_24, R.drawable.ic_nav_settings_fill_24),
@@ -87,6 +88,7 @@ fun KrewdApp(viewModel: KrewdViewModel) {
     // Each list's place lives here, above the screens: opening a chat disposes the screen under it, and going back
     // must land where you were, not at the top.
     val tasksList = rememberLazyListState()
+    val boardList = rememberLazyListState()
     val routinesList = rememberLazyListState()
     val settingsList = rememberLazyListState()
     val routineList = rememberSaveable(state.openRoutineId, saver = LazyListState.Saver) { LazyListState() }
@@ -100,8 +102,9 @@ fun KrewdApp(viewModel: KrewdViewModel) {
     LaunchedEffect(state.connection) {
         if (state.connection == Connection.NotSetUp) viewModel.navigate(NavTab.SETTINGS)
     }
-    BackHandler(enabled = state.openSessionId == null && state.openRoutineId == null && tabIndex != NavTab.TASKS) { viewModel.navigate(NavTab.TASKS) }
+    BackHandler(enabled = state.openSessionId == null && state.openRoutineId == null && state.openCardId == null && tabIndex != NavTab.TASKS) { viewModel.navigate(NavTab.TASKS) }
     BackHandler(enabled = state.openSessionId == null && state.openRoutineId != null) { viewModel.closeRoutine() }
+    BackHandler(enabled = state.openSessionId == null && state.openCardId != null) { viewModel.closeCard() }
     BackHandler(enabled = state.openSessionId != null) { viewModel.backFromChat() }
 
     state.confirmStop?.let { id ->
@@ -114,9 +117,10 @@ fun KrewdApp(viewModel: KrewdViewModel) {
         )
     }
 
-    // Depth: 0 tabs, 1 a routine's page, 2 a task's chat (from a routine's page, back returns to it).
+    // Depth: 0 tabs, 1 a routine's page, 2 a board card's page, 3 a task's chat (from such a page, back returns to it).
     val depth = when {
-        state.openSessionId != null -> 2
+        state.openSessionId != null -> 3
+        state.openCardId != null -> 2
         state.openRoutineId != null -> 1
         else -> 0
     }
@@ -129,6 +133,12 @@ fun KrewdApp(viewModel: KrewdViewModel) {
     // The tab screens are what the nav bar's glass (Meniscus) shows through.
     val tabsBackdrop = rememberGlassBackdrop()
     val homeAsk = rememberHomeAsk()
+    val boardUi = remember { BoardUi() }
+    // The card last open, so its page stays drawn while it slides away.
+    val lastCard = remember { arrayOfNulls<app.krewd.data.BoardCard>(1) }
+    state.card(state.openCardId)?.let { lastCard[0] = it }
+    // A sheet belongs to the screen it was opened on.
+    LaunchedEffect(state.openSessionId, state.openCardId, tabIndex) { boardUi.sheet = null }
     val homeSearch = rememberHomeSearch()
     LaunchedEffect(tabIndex) { if (tabIndex != NavTab.TASKS) homeSearch.close() }
     // A share sent to New chat: the Ask Krewd sheet opens with it attached.
@@ -167,8 +177,10 @@ fun KrewdApp(viewModel: KrewdViewModel) {
         },
         label = "chat",
     ) { level ->
-        if (level == 2) {
-            ChatScreen(state, viewModel)
+        if (level == 3) {
+            ChatScreen(state, viewModel, boardUi)
+        } else if (level == 2) {
+            lastCard[0]?.let { CardScreen(state, viewModel, it, boardUi) }
         } else if (level == 1) {
             RoutineScreen(state, viewModel, routineList)
         } else {
@@ -181,6 +193,7 @@ fun KrewdApp(viewModel: KrewdViewModel) {
                 val settingsPage = tab == Tab.Settings && state.settingsPage != null
                 val padding = when {
                     tab == Tab.Tasks -> shellContentPadding(titlePill = false, extraBottom = ASK_BAR_HEIGHT + ASK_BAR_GAP)
+                    tab == Tab.Board -> shellContentPadding(extraBottom = ASK_BAR_HEIGHT + ASK_BAR_GAP)
                     settingsPage -> shellContentPadding(titlePill = false, navBar = false)
                     else -> shellContentPadding()
                 }
@@ -190,6 +203,7 @@ fun KrewdApp(viewModel: KrewdViewModel) {
                 Box(Modifier.fillMaxSize().then(if (glass.on) Modifier.glassSource(tabsBackdrop) else Modifier).background(MaterialTheme.colorScheme.surface)) {
                     when (tab) {
                         Tab.Tasks -> TasksScreen(state, viewModel, padding, tasksList, homeAsk, homeSearch, onOpenSettings = { viewModel.navigate(NavTab.SETTINGS) })
+                        Tab.Board -> BoardScreen(state, viewModel, padding, boardList, boardUi, if (glass.on) tabsBackdrop else null)
                         Tab.Routines -> RoutinesScreen(state, viewModel, padding, routinesList)
                         Tab.Browser -> {}
                         Tab.Settings -> SettingsScreen(state, viewModel, padding, settingsList)
@@ -198,6 +212,7 @@ fun KrewdApp(viewModel: KrewdViewModel) {
                 if (tab == Tab.Browser) BrowserScreen(state, viewModel, landscape)
                 // Outside the glass source, so it can be glass over the tasks.
                 if (tab == Tab.Tasks) HomeAskBar(state, viewModel, homeAsk)
+                if (tab == Tab.Board) BoardIdeaBar(state, viewModel, boardUi)
                 val topBar = Modifier
                     .windowInsetsPadding(
                         WindowInsets.statusBars.union(WindowInsets.displayCutout)
@@ -213,6 +228,7 @@ fun KrewdApp(viewModel: KrewdViewModel) {
                 ) {
                     TitlePill(title = if (tab == Tab.Tasks) "Krewd" else tab.title, wordmark = tab == Tab.Tasks)
                 }
+                if (tab == Tab.Board) BoardActions(state, viewModel, boardUi, Modifier.align(Alignment.TopEnd).then(topBar).padding(end = ShellDimensions.TITLE_PILL_START_MARGIN))
                 if (tab == Tab.Tasks) HomeSearchBar(
                     homeSearch,
                     backEnabled = depth == 0,
@@ -242,6 +258,7 @@ fun KrewdApp(viewModel: KrewdViewModel) {
                     onOpenSettings = { viewModel.navigate(NavTab.SETTINGS) },
                     backdrop = if (glass.on) tabsBackdrop else null,
                 )
+                if (tab == Tab.Board && depth == 0) BoardSheets(state, viewModel, boardUi, if (glass.on) tabsBackdrop else null)
                 // An agent's proposal, reviewed in the same sheet.
                 if (tab == Tab.Tasks) homeAsk.reviewing?.let { id ->
                     val proposal = state.proposals.firstOrNull { it.id == id }
@@ -267,7 +284,7 @@ fun KrewdApp(viewModel: KrewdViewModel) {
                 .windowInsetsPadding(WindowInsets.navigationBars)
                 .padding(
                     bottom = MeniscusNavBarDefaults.BottomGap + MeniscusNavBarDefaults.Height + 12.dp +
-                        if (state.openSessionId == null && tabIndex == NavTab.TASKS) ASK_BAR_HEIGHT + ASK_BAR_GAP else 0.dp,
+                        if (depth == 0 && (tabIndex == NavTab.TASKS || tabIndex == NavTab.BOARD)) ASK_BAR_HEIGHT + ASK_BAR_GAP else 0.dp,
                     start = 16.dp,
                     end = 16.dp,
                 ),

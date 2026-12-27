@@ -21,6 +21,9 @@ import { Rail, connectionText } from './Rail'
 import { RoutineList, RoutinePage } from './Routines'
 import { Settings, useThemeChoice } from './Settings'
 import { ChatsStorage } from './ChatsStorage'
+import { Board } from './Board'
+import { BoardDialogs } from './BoardDialogs'
+import { CardPage } from './CardPage'
 import { PlanUsage } from './PlanUsage'
 import { useRoute } from './nav'
 import { CrewFace } from './CrewFace'
@@ -101,7 +104,7 @@ export function App() {
 
   const twoColumn = route.page === 'home' || route.page === 'routines'
   // On a phone: a page over the lists and the bar (Settings' own pages keep the bar, they have a back button).
-  const over = route.page === 'home' ? !!route.chat || !!route.compose : route.page === 'routines' ? !!route.routine : route.page === 'browser' && !!route.tab
+  const over = route.page === 'home' ? !!route.chat || !!route.compose : route.page === 'routines' ? !!route.routine : route.page === 'board' ? !!route.card : route.page === 'browser' && !!route.tab
   // The new task is a sheet there: the list stays in sight behind it.
   const sheet = phone && route.page === 'home' && !!route.compose && !route.chat
   return (
@@ -112,10 +115,12 @@ export function App() {
       {(!phone || over || !twoColumn) && <main className="main-pane">
         {route.page === 'home' && (route.chat ? <Chat id={route.chat} /> : <NewTask />)}
         {route.page === 'routines' && (route.routine ? <RoutinePage id={route.routine} /> : <div className="center-empty muted">Pick a routine to see its schedule, instructions and runs.</div>)}
+        {route.page === 'board' && (route.card ? <CardPage id={route.card} /> : <Board />)}
         {route.page === 'browser' && <BrowserPage tab={route.tab} />}
         {route.page === 'settings' && (route.sub === 'chats' ? <ChatsStorage /> : route.sub === 'usage' ? <PlanUsage /> : <Settings />)}
       </main>}
       {palette && <Palette onClose={() => setPalette(false)} />}
+      <BoardDialogs />
       <Lightbox />
       <DiffViewerHost />
       <PreviewHost />

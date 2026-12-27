@@ -41,6 +41,7 @@ from .profiles import (PRESETS, Gateways, ProfileError, check_gateway, set_key, 
                        write_claude_settings, write_profiles)
 from .routines import Invalid
 from .reminders import RemindersMixin
+from .board import BoardMixin, CardChat, krewd_command
 from .voice import RULES as VOICE_RULES, Voice
 
 log = logging.getLogger("krewd.hub")
@@ -64,8 +65,9 @@ AGENT_TURN_QUIET = 20.0  # seconds without output (and no tool running) that end
 AGENT_TURN_CONTENT = ("agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan")
 RESULT_MAX = 20000  # characters of a reply sent back to the chat that asked for it
 MAX_HOPS = 4  # replies sent back in a chain (a sub-agent of a sub-agent...) before the next one stops owing one
-NO_RETURN = ("compact", "switch", "routine", "reminder")  # Krewd's own turns: their replies never go back to another chat
+NO_RETURN = ("compact", "switch", "routine", "reminder", "manager", "board")  # Krewd's own turns: their replies never go back to another chat
 NOTES_MAX = 8000
+MANAGER_SLOT = "#manager"  # added to the engine's id: the board manager's own agent process
 NOTES_HISTORY_KEEP = 50  # earlier texts of a routine's notes kept for undo
 TRIGGER_NAME = re.compile(r"^[a-z0-9][a-z0-9 _-]{0,39}$")
 HANDOVER_PROMPT = (
@@ -75,13 +77,6 @@ HANDOVER_PROMPT = (
     "this chat, what was done and its result, and what is still open or next. Be complete but brief; use "
     "short Markdown sections. Do not run tools for this."
 )
-SWITCH_PROMPT = (
-    "Krewd is moving this chat to another agent, {to}, at the owner's request. Write a handover for it, and "
-    "nothing else: the goal, the decisions and facts established (with exact names, paths, ids and numbers), the "
-    "owner's preferences and rules from this chat, what was done while you handled it and its result, and what "
-    "is still open or next. Be complete but brief; use short Markdown sections. Do not run tools for this."
-)
-
 
 class TabTaken(Exception):
     """Another chat's running turn holds the tab."""
@@ -122,6 +117,9 @@ class Runtime:
     view_tools: set[str] = field(default_factory=set)  # tool calls running when it last used the browser
     turn_key: str | None = None  # made when the running turn first uses the browser; the owner's close lasts for it
     waiting: bool = False  # the running turn waits for the owner's OK
+    manager: bool = False  # the board manager's chat (board.py)
+    own_process: bool = False  # ... which runs in an agent process of its own, for its own context limit
+    card: CardChat | None = None  # the board card this chat works on
     worker: asyncio.Task | None = None
     text: dict[str, Any] | None = None
     flush_task: asyncio.Task | None = None
@@ -141,6 +139,11 @@ class Runtime:
     agent_turn_tools: set[str] = field(default_factory=set)
     agent_turn_watch: asyncio.Task | None = None
 
+    @property
+    def slot(self) -> str:
+        """The key of its agent process: one per engine, plus the manager's own where it needs one."""
+        return self.engine + MANAGER_SLOT if self.own_process else self.engine
+
     def forget_tools(self) -> None:
         self.tools.clear()
         self.tool_clock.clear()
@@ -157,6 +160,15 @@ def _mtime(path: Any) -> float:
 def _clip(value: Any, limit: int = CLIP) -> str:
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
     return text if len(text) <= limit else text[:limit] + f"\n... ({len(text) - limit} more characters)"
+
+
+def _command_of(tool_input: Any) -> Any:
+    """The command in a tool call's input, as the hub keeps it (JSON text)."""
+    try:
+        value = json.loads(tool_input) if isinstance(tool_input, str) else tool_input
+    except ValueError:
+        return None
+    return value.get("command") if isinstance(value, dict) else None
 
 
 def _clip_ends(text: str, head: int = OUTPUT_HEAD, tail: int = OUTPUT_TAIL) -> str:
@@ -384,7 +396,7 @@ def _tidy_notes(text: str) -> str:
     """Notes after a passage was replaced or removed: no runs of blank lines, no blank start or end."""
     return re.sub(r"\n{3,}", "\n\n", "\n".join(line.rstrip() for line in text.splitlines())).strip()
 
-class Hub(RemindersMixin):
+class Hub(RemindersMixin, BoardMixin):
     def __init__(self, settings: Settings, pool: asyncpg.Pool):
         self.settings = settings
         self.pool = pool
@@ -411,6 +423,8 @@ class Hub(RemindersMixin):
         self.last_sent: dict[uuid.UUID, dict[str, Any]] = {}  # last session state emitted, to skip repeats
         self.default_timezone = rtn.local_timezone()
         self.scheduler: asyncio.Task | None = None
+        self.board_loop: asyncio.Task | None = None
+        self._board_init()
         self.claude_cli_sync: asyncio.Task | None = None
         self.view_folder: asyncio.Task | None = None
         # Whether the owner has a question or secret of a chat to answer (api.py sets it): the fold clock waits.
@@ -451,6 +465,7 @@ class Hub(RemindersMixin):
                 self.context_limits[engine_id] = min(limit, context.MOST)
         for engine in self.settings.engines.values():
             self.windows[engine.id] = self._window(engine)
+        await self._board_load()
         await self._recover()
         # Messages stored before a restart still run, in order.
         for row in await self.pool.fetch("select distinct session_id from messages where state in ('queued', 'steering')"):
@@ -468,6 +483,7 @@ class Hub(RemindersMixin):
         self.harness_sweeper = asyncio.create_task(self._sweep_harness_loop())
         self.view_folder = asyncio.create_task(self._view_loop())
         self.scheduler = asyncio.create_task(self._schedule_loop())
+        self.board_loop = asyncio.create_task(self._board_loop())
         self.voice.start()
         self.claude_cli_sync = asyncio.create_task(self.sync_claude_cli())  # asks the gateway: not before startup
 
@@ -476,7 +492,7 @@ class Hub(RemindersMixin):
         await self.logins.close()
         await self.alerts.close()
         await self.voice.close()
-        for task in (self.scheduler, self.harness_sweeper, self.claude_cli_sync, self.view_folder):
+        for task in (*self.board_tasks, self.board_loop, self.scheduler, self.harness_sweeper, self.claude_cli_sync, self.view_folder):
             if task:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
@@ -515,6 +531,7 @@ class Hub(RemindersMixin):
             """select id from messages where state = 'delivered' and return_to is not null and returned_at is null"""
         )
         await self._owed_notes([r["id"] for r in owed], "was interrupted by a Krewd restart")
+        await self._board_recover({row["id"] for row in interrupted})
 
     # engines
 
@@ -583,7 +600,7 @@ class Hub(RemindersMixin):
     def _live(self, session_id: uuid.UUID, engine_id: str) -> bool:
         """The chat's agent session is open in the agent's current process (its options are the agent's own)."""
         rt = self.runtimes.get(session_id)
-        proc = self.procs.get(engine_id)
+        proc = self.procs.get(rt.slot if rt else engine_id)
         return bool(rt and rt.engine == engine_id and rt.agent_session and proc and proc.alive
                     and rt.generation == proc.generation)
 
@@ -881,6 +898,9 @@ class Hub(RemindersMixin):
                     self.restart_after_turn[engine_id] = relist or self.restart_after_turn.get(engine_id, False)
                     return
                 await proc.stop()
+            manager = self.procs.get(engine_id + MANAGER_SLOT)
+            if manager and manager.alive:
+                await manager.stop()
             await self._take_window(engine_id)
 
     # profiles (the app: Settings > Profiles)
@@ -1077,7 +1097,8 @@ class Hub(RemindersMixin):
     def _with_runtime(self, session: dict[str, Any]) -> dict[str, Any]:
         """Adds what only the running process knows: the browser view, and whether the running turn has browsed."""
         rt = self.runtimes.get(uuid.UUID(session["id"]))
-        session["usage"] = context.shown(session["usage"], self.windows.get(session["engine"]))
+        window = self._manager_window(session["engine"]) if session["manager"] else self.windows.get(session["engine"])
+        session["usage"] = context.shown(session["usage"], window)
         session["browser_in_turn"] = bool(rt and rt.running and rt.turn_tabs)  # apps before 0.46
         session["browser_view"] = (
             {**rt.view, "live": bool(rt.running and rt.view_used and session["status"] == "running")}
@@ -1151,12 +1172,12 @@ class Hub(RemindersMixin):
 
     async def _insert_session(
         self, title: str, engine: str | None, mode: str | None, auto_approve: bool, config: dict[str, str] | None,
-        title_locked: bool = False, run_chat: bool = False,
+        title_locked: bool = False, run_chat: bool = False, session_id: uuid.UUID | None = None,
     ) -> uuid.UUID:
         engine = engine or self.settings.default_engine
         if engine not in self.settings.engines:
             raise NotFound(f"unknown engine {engine}")
-        session_id = uuid.uuid4()
+        session_id = session_id or uuid.uuid4()
         # The agent's last listed options with this chat's picks as their values: until its agent session opens, the
         # chat shows what was picked, not the agent's defaults. Every pick is kept (another model may offer a level
         # this list does not have); the agent's session decides when it opens.
@@ -1222,7 +1243,7 @@ class Hub(RemindersMixin):
                 changes["mode"],
             )
             rt = self.runtimes.get(session_id)
-            proc = self.procs.get(rt.engine) if rt else None
+            proc = self.procs.get(rt.slot) if rt else None
             if rt and proc and proc.alive and rt.agent_session and rt.generation == proc.generation:
                 await self._apply_mode(rt, proc, changes["mode"])
         if changes.get("config"):
@@ -1230,7 +1251,7 @@ class Hub(RemindersMixin):
                 "update sessions set config_wanted = config_wanted || $2 where id = $1", session_id, changes["config"]
             )
             rt = self.runtimes.get(session_id)
-            proc = self.procs.get(rt.engine) if rt else None
+            proc = self.procs.get(rt.slot) if rt else None
             if rt and proc and proc.alive and rt.agent_session and rt.generation == proc.generation:
                 # The new picks always; the chat's earlier picks again where a model switch has just reset them.
                 wanted = await self.pool.fetchval("select config_wanted from sessions where id = $1", session_id)
@@ -1273,7 +1294,7 @@ class Hub(RemindersMixin):
                 await asyncio.gather(rt.worker, return_exceptions=True)
             if rt.agent_session:
                 self.by_agent_session.pop((rt.engine, rt.agent_session), None)
-                proc = self.procs.get(rt.engine)
+                proc = self.procs.get(rt.slot)
                 caps = (proc.capabilities.get("sessionCapabilities") or {}) if proc and proc.alive else {}
                 for method in ("delete", "close"):
                     if method in caps:
@@ -1304,8 +1325,10 @@ class Hub(RemindersMixin):
         ):
             await self._emit_proposals(p["session_id"])
         children = [r["id"] for r in await self.pool.fetch("select id from sessions where parent_id = $1", session_id)]
+        card = await self._card_chat_going(session_id)
         # Events, approvals and messages go with it (on delete cascade).
         await self.pool.execute("delete from sessions where id = $1", session_id)
+        await self._card_chat_gone(card, session_id)
         for child in children:
             await self.emit_session(child)
         self.last_sent.pop(session_id, None)
@@ -1330,7 +1353,9 @@ class Hub(RemindersMixin):
         rows = await self.pool.fetch(
             f"""select s.id, s.title, s.updated_at, s.pinned, s.archived, {db.ROUTINE_OF} as routine_id,
                    (s.status in ('running', 'waiting')
-                    or exists (select 1 from messages m where m.session_id = s.id and m.state in ('queued', 'editing'))
+                    or exists (select 1 from messages m where m.session_id = s.id and m.state in ('queued', 'editing', 'parked'))
+                    or exists (select 1 from board_cards c where c.session_id = s.id and c.stage <> 'done')
+                    or exists (select 1 from board b where b.session_id = s.id)
                     or exists (select 1 from approvals a where a.session_id = s.id and a.status = 'pending')) as working
                 from sessions s
                 where s.updated_at {self._AGE_SCOPES[scope]} now() - make_interval(days => $1)
@@ -1419,7 +1444,8 @@ class Hub(RemindersMixin):
         return freed
 
     async def _known_prefixes(self) -> set[str]:
-        return {str(r["id"])[:8] for r in await self.pool.fetch("select id from sessions")}
+        return {str(r["id"])[:8] for r in await self.pool.fetch(
+            "select id from sessions union select id from board_cards")}
 
     async def _used_agent_sessions(self) -> set[str]:
         rows = await self.pool.fetch(
@@ -1553,7 +1579,7 @@ class Hub(RemindersMixin):
     async def _idle_chats(self) -> list[uuid.UUID]:
         rows = await self.pool.fetch(
             """select id from sessions s where status not in ('running', 'waiting')
-               and not exists (select 1 from messages m where m.session_id = s.id and m.state in ('queued', 'editing'))"""
+               and not exists (select 1 from messages m where m.session_id = s.id and m.state in ('queued', 'editing', 'parked'))"""
         )
         return [r["id"] for r in rows if not self._busy(r["id"])]
 
@@ -1652,8 +1678,15 @@ class Hub(RemindersMixin):
         chats: list[dict[str, Any]] | None = None,
         return_to: uuid.UUID | None = None,
         notes: list[dict[str, Any]] | None = None,
+        park: bool = False,
+        when: str | None = None,
+        files: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Store a message, then deliver it: steer it into the running turn, queue it, or interrupt and send.
+
+        `park`: it waits (state 'parked') until the board starts the chat's card. `when`, for a message to a card that
+        is not in progress: "now" or "free" (board.py, _card_message). `files`: files Krewd already has
+        for this chat (a card's), named in `attachments` by their path.
 
         Without a delivery choice it steers where the engine supports steering, else it queues.
         A repeated client_id returns the stored message instead of sending it twice.
@@ -1667,7 +1700,9 @@ class Hub(RemindersMixin):
             )
             if row:
                 return db.message_json(row)
-        text, files, tabs, chats, notes = await self._content(session_id, text, attachments, tabs, chats, notes)
+        if purpose is None and not park:
+            park = await self._card_message(rt, when)  # a card that is not in progress goes on, or waits its turn
+        text, files, tabs, chats, notes = await self._content(session_id, text, attachments, tabs, chats, notes, has=files)
         if notes:  # kept with the message; the prompt puts them in front of its text
             meta = {**(meta or {}), "notes": notes}
         if return_to is None and purpose not in NO_RETURN and int((meta or {}).get("hops") or 0) < MAX_HOPS:
@@ -1677,14 +1712,16 @@ class Hub(RemindersMixin):
         wanted = delivery or ("steer" if self.can_steer(rt.engine) else "queue")
         if wanted == "steer" and not rt.running:
             wanted = "queue"  # nothing to steer into: it simply starts the next turn
+        if park:
+            wanted = "queue"
         message_id = message_id or uuid.uuid4()
         try:
             await self.pool.execute(
                 """insert into messages (id, session_id, client_id, text, attachments, tabs, delivery, priority,
-                       purpose, meta, chats, return_to)
-                   values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)""",
+                       purpose, meta, chats, return_to, state)
+                   values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)""",
                 message_id, session_id, client_id, text, files, tabs, wanted, 0 if wanted == "interrupt" else 1,
-                purpose, meta, chats, return_to,
+                purpose, meta, chats, return_to, "parked" if park else "queued",
             )
         except asyncpg.UniqueViolationError:
             row = await self.pool.fetchrow(
@@ -1694,7 +1731,7 @@ class Hub(RemindersMixin):
         # waits: queued behind a running turn, so the apps show it above the composer until it is sent (a steer,
         # an interrupt or a message to an idle chat goes straight into the chat).
         payload: dict[str, Any] = {"text": text, "message_id": str(message_id), "delivery": wanted,
-                                   "waits": wanted == "queue" and rt.running}
+                                   "waits": park or (wanted == "queue" and rt.running)}
         if files:
             payload["attachments"] = files
         if tabs:
@@ -1709,7 +1746,9 @@ class Hub(RemindersMixin):
             payload["client_id"] = client_id
         if purpose:
             payload["purpose"] = purpose
-            payload["meta"] = meta or {}
+            payload["meta"] = dict(meta or {})
+            if purpose in ("board", "manager") and preview:
+                payload["meta"]["title"] = preview  # the apps show Krewd's own prompt folded, by this line
         elif meta and meta.get("voice"):
             payload["meta"] = {"voice": True}  # sent from voice mode: the bubble shows a mic
         seq = await self.emit(session_id, "user", payload)
@@ -1726,7 +1765,8 @@ class Hub(RemindersMixin):
             await self._stop_turn(rt)
         elif wanted == "steer" and rt.running and self.can_steer(rt.engine):
             await self._steer(rt, message_id)
-        self._kick(rt)
+        if not park:
+            self._kick(rt)
         if return_to:
             await self.emit_session(return_to)  # it now waits on this chat
         return db.message_json(await self.pool.fetchrow("select * from messages where id = $1", message_id))
@@ -1792,7 +1832,7 @@ class Hub(RemindersMixin):
 
     async def _steer(self, rt: Runtime, message_id: uuid.UUID) -> None:
         """Inject a stored message into the running turn. If no turn is running it stays queued."""
-        proc = self.procs.get(rt.engine)
+        proc = self.procs.get(rt.slot)
         if not (proc and proc.alive and rt.agent_session and rt.generation == proc.generation):
             return
         row = await self.pool.fetchrow(
@@ -1865,7 +1905,7 @@ class Hub(RemindersMixin):
     async def withdraw(self, session_id: uuid.UUID, message_id: uuid.UUID) -> dict[str, Any]:
         """Take back one of the owner's queued messages before it runs (the apps' Remove on the queue)."""
         row = await self.pool.fetchrow(
-            """update messages set state = 'withdrawn' where id = $1 and session_id = $2 and state in ('queued', 'editing')
+            """update messages set state = 'withdrawn' where id = $1 and session_id = $2 and state in ('queued', 'editing', 'parked')
                    and purpose is null returning *""",
             message_id, session_id,
         )
@@ -1873,6 +1913,7 @@ class Hub(RemindersMixin):
             raise Conflict("That message is no longer waiting: it has been sent or stopped")
         await self.emit(session_id, "message", db.message_json(row))
         await self._owed_notes([row["id"]], "was taken back by the owner before it was sent")
+        await self._card_message_gone(session_id)
         return db.message_json(row)
 
     # Editing a queued message in its place: `hold` keeps it from the agent (state 'editing') until the owner saves
@@ -1890,7 +1931,7 @@ class Hub(RemindersMixin):
     async def hold(self, session_id: uuid.UUID, message_id: uuid.UUID) -> dict[str, Any]:
         """The owner edits a queued message: it waits for them. Held already (another device): the same answer."""
         row = await self.pool.fetchrow(
-            """update messages set state = 'editing' where id = $1 and session_id = $2 and state = 'queued'
+            """update messages set state = 'editing' where id = $1 and session_id = $2 and state in ('queued', 'parked')
                    and purpose is null returning *""",
             message_id, session_id,
         )
@@ -1921,7 +1962,7 @@ class Hub(RemindersMixin):
             if row["state"] == "editing":  # saved, but Krewd stopped before it was back in the queue
                 return await self._requeue(row, delivery)
             return db.message_json(row)
-        if row["state"] == "queued":
+        if row["state"] in ("queued", "parked"):
             await self.hold(session_id, message_id)
         elif row["state"] != "editing":
             raise Conflict("That message is no longer waiting: it has been sent or stopped")
@@ -1966,7 +2007,10 @@ class Hub(RemindersMixin):
         rt = await self._runtime(row["session_id"])
         # The event first: the worker may take the message the moment it is queued, and "delivered" must come after.
         await self.emit(rt.id, "message", {**db.message_json(row), "state": "queued", **({"content": content} if content else {})})
-        await self.pool.execute("update messages set state = 'queued' where id = $1 and state = $2", row["id"], row["state"])
+        # Changes to a card that waits for its turn on the board go on waiting.
+        waits = await self._card_message(rt, None, resend=True)
+        await self.pool.execute("update messages set state = $3 where id = $1 and state = $2", row["id"], row["state"],
+                                "parked" if waits else "queued")
         if delivery == "steer" and rt.running and self.can_steer(rt.engine):
             await self._steer(rt, row["id"])
         self._kick(rt)
@@ -1998,7 +2042,7 @@ class Hub(RemindersMixin):
         for approval_id, (sid, _) in list(self.waiters.items()):
             if sid == rt.id:
                 await self._resolve(approval_id, None, "cancelled", "user")
-        proc = self.procs.get(rt.engine)
+        proc = self.procs.get(rt.slot)
         if proc and proc.alive and rt.agent_session:
             await proc.notify("session/cancel", {"sessionId": rt.agent_session})
         if rt.agent_turn:
@@ -2016,6 +2060,7 @@ class Hub(RemindersMixin):
         log.info("agent of %s started a turn by itself", rt.id)
         await self._set_status(rt, "running")
         await self.emit(rt.id, "turn_start", {"message_id": None, "by": "agent"})
+        await self._board_turn_started(rt, None)
 
     def _watch_agent_turn(self, rt: Runtime) -> None:
         if rt.agent_turn_watch and not rt.agent_turn_watch.done():
@@ -2062,9 +2107,11 @@ class Hub(RemindersMixin):
         if named:
             end["chats"] = named
         end_seq = await self.emit(rt.id, "turn_end", end)
+        on_board = await self._board_turn_ended(rt, stop_reason, None, preview)
         if stop_reason != "cancelled":
             await self._replied(rt.id, end_seq)
-            await self._alert_chat(rt.id, "finished", "action", "{title}", preview or "Finished")
+            if not on_board:
+                await self._alert_chat(rt.id, "finished", "action", "{title}", preview or "Finished")
         await self.emit_session(rt.id)
         rt.wake.set()  # messages that waited behind it
 
@@ -2369,12 +2416,14 @@ class Hub(RemindersMixin):
 
     # agent processes
 
-    async def _proc(self, engine_id: str) -> AcpProcess:
-        lock = self.proc_locks.setdefault(engine_id, asyncio.Lock())
+    async def _proc(self, slot: str) -> AcpProcess:
+        """The agent process of a slot (Runtime.slot), started when there is none."""
+        lock = self.proc_locks.setdefault(slot, asyncio.Lock())
         async with lock:
-            proc = self.procs.get(engine_id)
+            proc = self.procs.get(slot)
             if proc and proc.alive:
                 return proc
+            engine_id = slot.removesuffix(MANAGER_SLOT)
             engine = self.settings.engines[engine_id]
             env = dict(engine.env)
             # browser-harness loads the Krewd hook from here: a daemon per chat, and tab claims (harness.py).
@@ -2388,8 +2437,10 @@ class Hub(RemindersMixin):
             if context.has_limit(engine):
                 env[context.VARIABLE] = str(self._picked_limit(engine))
                 await self._take_window(engine_id)  # Claude's own settings file may have changed since
+            if slot != engine_id:
+                env.update(context.codex_env(env, self.board["context_limit"]))
             proc = AcpProcess(
-                engine_id=engine_id,
+                engine_id=slot,
                 command=engine.command,
                 env=env,
                 cwd=self.settings.workdir,
@@ -2406,8 +2457,8 @@ class Hub(RemindersMixin):
             except BaseException:  # cancelled while starting: do not leave the process behind
                 await asyncio.shield(proc.stop())
                 raise
-            self.procs[engine_id] = proc
-            log.info("started %s (generation %s)", engine_id, proc.generation)
+            self.procs[slot] = proc
+            log.info("started %s (generation %s)", slot, proc.generation)
             await self._remember_engine(engine_id, agent=proc.init_result.get("agentInfo"), steering=proc.steering)
             return proc
 
@@ -2419,7 +2470,7 @@ class Hub(RemindersMixin):
         log.warning("%s agent exited", proc.engine_id)
         for approval_id, (sid, _) in list(self.waiters.items()):
             rt = self.runtimes.get(sid)
-            if rt and rt.engine == proc.engine_id:
+            if rt and rt.slot == proc.engine_id:
                 await self._resolve(approval_id, None, "expired", "system")
 
     async def _runtime(self, session_id: uuid.UUID) -> Runtime:
@@ -2430,17 +2481,18 @@ class Hub(RemindersMixin):
         if row is None:
             raise NotFound("session not found")
         rt = Runtime(id=session_id, engine=row["engine"], agent_session=row["agent_session"])
+        await self._board_runtime(rt)
         self.runtimes[session_id] = rt
         if rt.agent_session:
             self.by_agent_session[(rt.engine, rt.agent_session)] = session_id
         return rt
 
     async def _ensure_loaded(self, rt: Runtime) -> AcpProcess:
-        proc = await self._proc(rt.engine)
+        proc = await self._proc(rt.slot)
         cwd = str(self.settings.workdir)
         reopened = False
         if rt.agent_session is None:
-            result = await proc.request("session/new", {"cwd": cwd, "mcpServers": []}, timeout=120)
+            result = await proc.request("session/new", {"cwd": cwd, "mcpServers": [], **self._session_meta(rt)}, timeout=120)
             rt.agent_session = result["sessionId"]
             rt.generation = proc.generation
             self.by_agent_session[(rt.engine, rt.agent_session)] = rt.id
@@ -2463,7 +2515,7 @@ class Hub(RemindersMixin):
             )
             await self._remember_engine(rt.engine, config_options=options or None, modes=modes or None)
         elif rt.generation != proc.generation:
-            params = {"sessionId": rt.agent_session, "cwd": cwd, "mcpServers": []}
+            params = {"sessionId": rt.agent_session, "cwd": cwd, "mcpServers": [], **self._session_meta(rt)}
             caps = proc.capabilities
             result: dict[str, Any] = {}
             if "resume" in (caps.get("sessionCapabilities") or {}):
@@ -2592,10 +2644,9 @@ class Hub(RemindersMixin):
             message = await self._delivered(row["id"], "started")
             if message is None:
                 continue
-            if message["purpose"] == "switch" and not rt.agent_session:
-                # Nothing to hand over yet: change agents at once, without a turn.
+            if message["purpose"] == "switch":  # no turn: the agent that leaves does nothing for it
                 try:
-                    await self._switched(rt, message["meta"] or {}, None)
+                    await self._switched(rt, message["meta"] or {})
                 except Exception:
                     log.exception("switch failed for %s", rt.id)
                 continue
@@ -2634,6 +2685,8 @@ class Hub(RemindersMixin):
         rt.waiting = status == "waiting"
         await self.pool.execute("update sessions set status = $2, updated_at = now() where id = $1", rt.id, status)
         await self.emit_session(rt.id)
+        if rt.card:
+            await self.card_changed(rt.card.id)  # waiting for the owner's OK, or going on
 
     async def _run_turn(
         self,
@@ -2654,6 +2707,7 @@ class Hub(RemindersMixin):
         rt.last_error = None
         await self._set_status(rt, "running")
         await self.emit(rt.id, "turn_start", {"message_id": str(message_id) if message_id else None})
+        await self._board_turn_started(rt, purpose)
         if message_id and purpose == "routine":
             await self._run_started(message_id)
         if message_id and purpose == "reminder":
@@ -2674,6 +2728,8 @@ class Hub(RemindersMixin):
             if rt.cancel_requested:
                 raise _Cancelled()
             prompt_text = _prompt_text((await self._voice_text(rt, text, meta))[0], tabs, chats, (meta or {}).get("notes"), files)
+            if purpose != "compact" and (rules := await self._board_preface(rt, fresh)):
+                prompt_text = rules + "\n\n---\n\n" + prompt_text
             if fresh:
                 # A new agent session learns which chat it is, for `krewd chat history` and `krewd side`. At the end,
                 # since agents name a chat after the start of its first prompt.
@@ -2721,9 +2777,10 @@ class Hub(RemindersMixin):
         if named:
             end["chats"] = named
         end_seq = await self.emit(rt.id, "turn_end", end)
-        if purpose not in ("compact", "switch") and stop_reason != "cancelled":
+        if purpose not in ("compact", "manager") and stop_reason != "cancelled":
             await self._replied(rt.id, end_seq)
-        if purpose not in ("routine", "compact", "switch", "reminder"):
+        on_board = await self._board_turn_ended(rt, stop_reason, purpose, preview)
+        if purpose not in ("routine", "compact", "reminder") and not on_board:
             if stop_reason == "error":
                 await self._alert_chat(rt.id, "error", "action", "Stopped: {title}",
                                        rt.last_error or "The task stopped with an error")
@@ -2731,8 +2788,6 @@ class Hub(RemindersMixin):
                 await self._alert_chat(rt.id, "finished", "action", "{title}", preview or "Finished")
         if purpose == "compact":
             await self._compacted(rt, stop_reason, (meta or {}).get("how"))
-        if purpose == "switch":
-            await self._switched(rt, meta or {}, rt.assistant_text.strip() if stop_reason == "end_turn" else None)
         if message_id and purpose == "routine":
             status = {"end_turn": "done", "cancelled": "cancelled", "error": "error"}.get(stop_reason, "done")
             await self._run_finished(message_id, status, _clip(rt.assistant_text.strip(), RUN_SUMMARY_MAX) or None)
@@ -2869,6 +2924,9 @@ class Hub(RemindersMixin):
         future: asyncio.Future = asyncio.get_running_loop().create_future()
         self.waiters[approval_id] = (rt.id, future)
         auto = await self.pool.fetchval("select auto_approve from sessions where id = $1", rt.id)
+        if (rt.manager or rt.card) and krewd_command((call.get("rawInput") or {}).get("command")
+                                                     or _command_of(known.get("input"))):
+            auto = True  # what the board's own agents tell the board needs no OK
         auto_option = self._auto_option(options) if auto else None
         if auto_option:
             await self._resolve(approval_id, auto_option, "approved", "auto")
@@ -3015,7 +3073,7 @@ class Hub(RemindersMixin):
                      "the reset):\n\n" + summary)
             await self._drop_agent_session(rt, carry)
         else:
-            await self._add_carry(rt.id, f"(This is Krewd chat {rt.id}.)")
+            await self._add_carry(rt.id, f"(This is Krewd chat {rt.id}.)" + self._board_reminder(rt))
         await self.emit(rt.id, "compact", {"how": how, "ok": True})
 
     async def _drop_agent_session(self, rt: Runtime, carry: str | None = None) -> None:
@@ -3024,7 +3082,7 @@ class Hub(RemindersMixin):
         The chat and its history stay; only the agent forgets. `carry` is put in front of the next prompt.
         """
         old = rt.agent_session
-        proc = self.procs.get(rt.engine)
+        proc = self.procs.get(rt.slot)
         if old:
             self.by_agent_session.pop((rt.engine, old), None)
             caps = (proc.capabilities.get("sessionCapabilities") or {}) if proc and proc.alive else {}
@@ -3049,20 +3107,23 @@ class Hub(RemindersMixin):
         return engine.name if engine else engine_id
 
     async def switch_engine(
-        self, session_id: uuid.UUID, engine: str, config: dict[str, str] | None = None, mode: str | None = None
+        self, session_id: uuid.UUID, engine: str, config: dict[str, str] | None = None, mode: str | None = None,
+        first: bool = False, fresh: bool = False,
     ) -> dict[str, Any]:
-        """Move a chat to another agent, after the running turn if there is one.
+        """Move a chat to another agent, after the running turn if there is one (`first`: at once, stopping it).
 
-        The current agent writes a handover first (when it has context). The chat stays one chat: each agent
-        keeps its own session, and an agent that comes back resumes its own session and gets only the
-        handovers written since it left. `config`/`mode` are picks for the new agent.
+        The current agent does nothing for it (it may be out of quota or signed out): Krewd briefs the new one,
+        which reads what it needs from the chat's history on this machine. The chat stays one chat: each agent keeps
+        its own session, and an agent that comes back resumes its own and reads only what it missed.
+        `config`/`mode` are picks for the new agent. `fresh`: it starts with an empty context and is told nothing (the
+        board's manager, whose memory is the board).
         """
         if engine not in self.settings.engines:
             raise NotFound(f"unknown engine {engine}")
         row = await self.pool.fetchrow("select engine, agent_session from sessions where id = $1", session_id)
         if row is None:
             raise NotFound("session not found")
-        meta = {"from": row["engine"], "to": engine, "config": config or {}, "mode": mode}
+        meta = {"from": row["engine"], "to": engine, "config": config or {}, "mode": mode, "fresh": fresh}
         waiting = await self.pool.fetchrow(
             "select * from messages where session_id = $1 and purpose = 'switch' and state in ('queued', 'steering')",
             session_id,
@@ -3071,33 +3132,49 @@ class Hub(RemindersMixin):
             await self.pool.execute(
                 "update messages set meta = meta || $2, text = $3 where id = $1",
                 waiting["id"], {"to": engine, "config": config or {}, "mode": mode},
-                SWITCH_PROMPT.format(to=self._engine_name(engine)),
+                f"Switch to {self._engine_name(engine)}",
             )
+            if first:
+                await self.pool.execute("update messages set priority = 0 where id = $1", waiting["id"])
+                rt = await self._runtime(session_id)
+                if rt.running:
+                    await self._stop_turn(rt)
             return db.message_json(await self.pool.fetchrow("select * from messages where id = $1", waiting["id"]))
         if engine == row["engine"]:
             if config or mode:
                 await self.update_session(session_id, {k: v for k, v in (("config", config), ("mode", mode)) if v})
             return {"switched": False}
         return await self.send(
-            session_id, SWITCH_PROMPT.format(to=self._engine_name(engine)), delivery="queue", purpose="switch",
-            meta=meta, preview=f"Switching to {self._engine_name(engine)}",
+            session_id, f"Switch to {self._engine_name(engine)}", delivery="interrupt" if first else "queue",
+            purpose="switch", meta=meta, preview=f"Switching to {self._engine_name(engine)}",
         )
 
-    async def _switched(self, rt: Runtime, meta: dict[str, Any], summary: str | None) -> None:
+    async def _switched(self, rt: Runtime, meta: dict[str, Any]) -> None:
         """Park the current agent's session and settings, bring in the target agent's, and brief it."""
         to = meta.get("to")
         if not to or to not in self.settings.engines:
             return
         cur = await self.pool.fetchrow(
-            """select engine, agent_session, mode, config_wanted, config_options, modes, agent, commands, carry
+            """select engine, agent_session, mode, config_wanted, config_options, modes, agent, commands, carry, title
                from sessions where id = $1""",
             rt.id,
         )
         if cur["engine"] == to:
             return
-        # The switch event itself is the last thing the parked agent saw (its own handover is not news to it).
+        if meta.get("fresh"):
+            await self.pool.execute("delete from session_agents where session_id = $1 and engine = $2", rt.id, to)
+        target = await self.pool.fetchrow(
+            "select * from session_agents where session_id = $1 and engine = $2", rt.id, to
+        )
+        # Anything to read: a chat whose agent never started has only the message that starts it now.
+        since = target["last_seq"] if target else 0
+        talked = await self.pool.fetchval(
+            """select 1 from events where session_id = $1 and seq > $2 and kind in ('text', 'turn_start')
+               limit 1""", rt.id, since,
+        ) and not meta.get("fresh")
+        # The switch event itself is the last thing the parked agent saw.
         seen = await self.emit(rt.id, "switch", {
-            "from": cur["engine"], "to": to, "from_session": cur["agent_session"], "summary": summary,
+            "from": cur["engine"], "to": to, "from_session": cur["agent_session"], "summary": None,
             "from_name": self._engine_name(cur["engine"]), "to_name": self._engine_name(to),
         })
         await self.pool.execute(
@@ -3110,32 +3187,12 @@ class Hub(RemindersMixin):
             rt.id, cur["engine"], cur["agent_session"], cur["mode"], cur["config_wanted"] or {}, cur["config_options"],
             cur["modes"], cur["agent"], cur["commands"], seen,
         )
-        target = await self.pool.fetchrow(
-            "select * from session_agents where session_id = $1 and engine = $2", rt.id, to
-        )
-        since = target["last_seq"] if target else 0
-        handovers = await self.pool.fetch(
-            "select payload from events where session_id = $1 and kind = 'switch' and seq > $2 order by seq",
-            rt.id, since,
-        )
-        lines = [f"This Krewd chat (chat id {rt.id}) moves between agents; you are {self._engine_name(to)}."]
-        if target and target["agent_session"]:
-            lines.append("You handled this chat before. Since you left, other agents continued it; their handovers, "
-                         "oldest first:")
-        else:
-            lines.append("You are joining this chat. Handovers from the agents before you, oldest first:")
-        for h in handovers:
-            p = h["payload"]
-            if p.get("to") == to and p.get("from") == to:
-                continue
-            ref = f" (its own session id {p['from_session']})" if p.get("from_session") else ""
-            lines += ["", f"From {p.get('from_name') or p.get('from')}{ref}:",
-                      (p.get("summary") or "(it wrote no handover)").strip()]
-        lines += ["", f"For exact earlier messages, run `krewd chat history {str(rt.id)[:8]} --last 30` (Krewd keeps "
-                      "the whole chat; `--help` for more)."]
-        carry = "\n".join(lines)
-        if cur["carry"]:
-            carry = cur["carry"] + "\n\n" + carry
+        carry = cur["carry"]
+        if talked:
+            # A briefing not read yet (a second switch before any message) is replaced: the new one covers it.
+            kept = carry if carry and "moves between agents" not in carry else None
+            briefing = await self._switch_briefing(rt.id, cur["title"], to, since if target and target["agent_session"] else None)
+            carry = f"{kept}\n\n{briefing}" if kept else briefing
         info = self.engine_info.get(to) or {}
         config_wanted = dict((target["config_wanted"] if target else None) or {})
         config_wanted.update(meta.get("config") or {})
@@ -3156,6 +3213,7 @@ class Hub(RemindersMixin):
         if cur["agent_session"]:
             self.by_agent_session.pop((cur["engine"], cur["agent_session"]), None)
         rt.engine = to
+        await self._board_runtime(rt)
         rt.agent_session = target["agent_session"] if target else None
         rt.generation = 0  # a returning agent's session is resumed on its next turn
         rt.forget_tools()
@@ -3164,6 +3222,40 @@ class Hub(RemindersMixin):
             self.by_agent_session[(to, rt.agent_session)] = rt.id
         self.last_sent.pop(rt.id, None)
         await self.emit_session(rt.id)
+
+    async def _switch_briefing(self, session_id: uuid.UUID, title: str, to: str, since: int | None) -> str:
+        """What an agent that takes a chat over is told, by Krewd, never by the agent before it: where the chat's
+        history is, and to go on instead of starting again. `since`: the last event a returning agent saw."""
+        names, logs = [], []
+        for p in [r["payload"] for r in await self.pool.fetch(
+            "select payload from events where session_id = $1 and kind = 'switch' and seq > $2 order by seq desc",
+            session_id, since or 0,
+        )]:
+            name = p.get("from_name") or p.get("from")
+            if p.get("from") != to and name not in names:
+                names.append(name)
+            path = await asyncio.to_thread(self.transcripts.log_of, p["from_session"]) if p.get("from_session") else None
+            if path and p.get("from") != to and path not in [x for _, x in logs]:
+                logs.append((name, path))
+        before = " and ".join(reversed(names)) or "another agent"
+        lines = [f"This Krewd chat moves between agents; you are {self._engine_name(to)}, taking over from {before}.",
+                 f"Chat: \"{title}\" (chat id {session_id})", ""]
+        if since:
+            lines += ["You handled this chat before; it went on without you.",
+                      f"1. Read what you missed: krewd chat history {session_id} --after {since}"]
+        else:
+            lines += [f"1. Read the chat: krewd chat history {session_id} --last 30",
+                      "   Go further back (a higher --last) if you need to."]
+        n = 2
+        if logs:
+            lines.append(f"{n}. That has the messages only. For commands and file edits, search the full log (it can be "
+                         "long: search it, do not read it whole):")
+            lines += [f"   {name}: {path}" for name, path in logs[:3]]
+            n += 1
+        lines += [f"{n}. Check the files and the running processes as they are now.",
+                  f"{n + 1}. Then go on from the owner's last message. Do not start over, and do not write a summary of "
+                  "the chat unless asked."]
+        return "\n".join(lines)
 
     async def transcript(self, session_id: uuid.UUID, after: int = 0, last: int | None = None) -> list[dict[str, Any]]:
         """The chat as messages (owner, agents, switches), without tool calls or thinking."""
@@ -3182,7 +3274,8 @@ class Hub(RemindersMixin):
         for r in rows:
             p = r["payload"]
             if r["kind"] == "user":
-                who = {"routine": "Krewd (routine run)", "reminder": "Krewd (reminder)", "compact": "Krewd", "switch": "Krewd"}.get(p.get("purpose"), "owner")
+                who = {"routine": "Krewd (routine run)", "reminder": "Krewd (reminder)", "compact": "Krewd", "switch": "Krewd",
+                       "board": "Krewd (task board)", "manager": "Krewd (task board)"}.get(p.get("purpose"), "owner")
                 if p.get("purpose") in ("result", "prompt"):
                     who = f"Krewd chat \"{(p.get('meta') or {}).get('from_title') or 'another chat'}\""
                 if p.get("purpose") in ("compact", "switch"):
@@ -3230,8 +3323,8 @@ class Hub(RemindersMixin):
         if not rows:
             return
         reply = rt.assistant_text.strip()
-        if purpose in ("compact", "switch"):
-            ok, note = False, "took the message in while it was compacting or changing agents; its reply is in that chat"
+        if purpose == "compact":
+            ok, note = False, "took the message in while it was compacting; its reply is in that chat"
         elif stop_reason == "cancelled":
             ok, note = False, "was stopped"
         elif stop_reason == "error":

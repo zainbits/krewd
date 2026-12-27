@@ -512,6 +512,8 @@ class KrewdApi(
         routines = o.optJSONArray("routines").objects().map(Routine::from),
         reminders = o.optJSONArray("reminders").objects().map(Reminder::from),
         needs = o.optJSONArray("needs").objects().map(NeedItem::from),
+        board = o.optJSONObject("board")?.optJSONObject("board")?.let(Board::from),
+        cards = o.optJSONObject("board")?.optJSONArray("cards").objects().map(BoardCard::from),
         prefs = o.optJSONObject("prefs") ?: JSONObject(),
     )
 
@@ -631,8 +633,11 @@ class KrewdApi(
         chats: List<ChatRef> = emptyList(), notes: List<ReplyNote> = emptyList(), voice: Boolean = false,
         /** The queued message this is an edit of: it takes this content, in its place. */
         edits: String? = null,
+        /** In the chat of a card that is not in progress: "free" (first in line while a heavy card runs) or "now". */
+        whenSent: String? = null,
     ): JSONObject {
         val body = JSONObject().put("text", text).put("client_id", clientId)
+        if (whenSent != null) body.put("when", whenSent)
         if (voice) body.put("voice", true) // sent from voice mode: the agent gets Krewd's voice rules once
         if (notes.isNotEmpty()) body.put("notes", JSONArray(notes.map { it.toJson() }))
         if (attachments.isNotEmpty()) body.put("attachments", JSONArray(attachments))
@@ -748,6 +753,51 @@ class KrewdApi(
     fun compact(id: String) {
         obj("POST", "/api/sessions/$id/compact", JSONObject())
     }
+
+    // the task board (board.py on the server)
+
+    private fun card(method: String, path: String, body: JSONObject? = JSONObject()): BoardCard =
+        BoardCard.from(obj(method, "/api/board/cards$path", body))
+
+    fun boardResources(): BoardResources = BoardResources.from(obj("GET", "/api/board/resources"))
+
+    /** Adds a card to Backlog or, with [assign], to Assigned. [clientId] makes a resend safe. */
+    fun addCard(text: String, project: String?, urgent: Boolean, assign: Boolean, attachments: List<String>, clientId: String): BoardCard =
+        card("POST", "", JSONObject().put("text", text).put("urgent", urgent).put("assign", assign)
+            .put("attachments", JSONArray(attachments)).put("client_id", clientId).apply { project?.let { put("project", it) } })
+
+    fun editCard(id: String, changes: JSONObject): BoardCard = card("PATCH", "/$id", changes)
+    fun deleteCard(id: String) { call("DELETE", "/api/board/cards/$id", null) }
+
+    /** To a stage, or ([placed]) to a place in it: in front of [before], or at its end. */
+    fun moveCard(id: String, stage: Stage, placed: Boolean = false, before: String? = null): BoardCard =
+        BoardCard.from(JSONObject(call("POST", "/api/board/cards/$id/move", JSONObject().put("stage", stage.id).put("placed", placed)
+            .put("before", before ?: JSONObject.NULL), readTimeoutMs = STOP_TIMEOUT_MS)))
+
+    /** [how]: null (check first), "wait" (first in line) or "now". */
+    fun startCard(id: String, how: String?): StartAnswer =
+        StartAnswer.from(obj("POST", "/api/board/cards/$id/start", JSONObject().put("how", how ?: JSONObject.NULL)))
+
+    fun pauseCard(id: String): BoardCard = BoardCard.from(JSONObject(call("POST", "/api/board/cards/$id/pause", JSONObject(), readTimeoutMs = STOP_TIMEOUT_MS)))
+    fun approveCard(id: String): BoardCard = card("POST", "/$id/approve")
+    fun replyCard(id: String, text: String): BoardCard = card("POST", "/$id/reply", JSONObject().put("text", text))
+
+    /** What could stop so that a card fits; [ask]: the manager says what it would stop (it wakes for that). */
+    fun cardStops(id: String, ask: Boolean): StopList = StopList.from(obj("GET", "/api/board/cards/$id/stops?ask=$ask"))
+
+    /** Stops [sessionId], closes what it left, and starts the card if it fits then. */
+    fun stopFor(id: String, sessionId: String): StartAnswer =
+        StartAnswer.from(JSONObject(call("POST", "/api/board/cards/$id/stop-for", JSONObject().put("session_id", sessionId), readTimeoutMs = STOP_TIMEOUT_MS)))
+
+    fun sweepBoard() { call("POST", "/api/board/sweep", JSONObject()) }
+    fun boardSettings(changes: JSONObject): Board = Board.from(obj("PATCH", "/api/board/settings", changes))
+
+    /** The whole board to another agent; [running]: "switch" its cards in progress too, or let them "finish". */
+    fun switchBoard(engine: String, running: String): Board =
+        Board.from(JSONObject(call("PUT", "/api/board/engine", JSONObject().put("engine", engine).put("running", running), readTimeoutMs = STOP_TIMEOUT_MS)))
+
+    fun compactManager() { call("POST", "/api/board/manager/compact", JSONObject()) }
+    fun freshManager() { call("POST", "/api/board/manager/fresh", JSONObject()) }
 
     // routines
 
@@ -1081,6 +1131,9 @@ class KrewdApi(
     companion object {
         /** Events per page of a chat's history (the server allows up to 20,000). */
         const val EVENTS_PAGE = 5000
+
+        /** Stopping a task waits for its turn and its programs to end. */
+        private const val STOP_TIMEOUT_MS = 75_000
 
         /** A client for requests that carry a key or a secret: only over a checked HTTPS connection. */
         fun forKeys(current: KrewdApi, settings: ConnectionSettings, creds: Credentials): KrewdApi {

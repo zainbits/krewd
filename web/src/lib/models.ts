@@ -65,6 +65,10 @@ export interface Session {
   kind?: string | null
   waiting_on?: string[]
   unread?: boolean
+  /** The board card this chat belongs to (lib/board.ts). */
+  card_id?: string | null
+  /** The board manager's own chat: opened from the board only, in no list. */
+  manager?: boolean
   created_at: string
   updated_at: string
 }

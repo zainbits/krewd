@@ -1,0 +1,391 @@
+"""The task board: cards, what starts by itself, stopping, the manager's commands, and moving the board to another agent.
+
+The machine's numbers are the test's own (`hub.measure_use`), so nothing here depends on what else runs."""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+
+import httpx
+import pytest
+from test_flow import DATABASE_URL, TOKEN, hub, wait_for  # noqa: F401  (hub is the fixture)
+
+from krewd_server import board as board_module
+from krewd_server.api import create_app
+from krewd_server.board import GB, Taken, Use, krewd_command, match_project, merge_order, title_of
+from krewd_server.hub import Conflict
+from krewd_server.routines import Invalid
+
+pytestmark = pytest.mark.skipif(not DATABASE_URL, reason="KREWD_TEST_DATABASE_URL is not set")
+
+
+@pytest.fixture
+def machine(hub):  # noqa: F811
+    """16 GB of RAM with 12 free, 6 GB of GPU memory with 5 free; `chats`: what each chat takes."""
+    state = Use(16 * GB, 12 * GB, 6 * GB, 5 * GB, {})
+    hub.measure_use = lambda _chats, _roots: Use(state.ram_total, state.ram_free, state.gpu_total, state.gpu_free, dict(state.chats))
+    return state
+
+
+async def until(check, timeout: float = 10.0):
+    deadline = asyncio.get_running_loop().time() + timeout
+    while asyncio.get_running_loop().time() < deadline:
+        value = await check()
+        if value:
+            return value
+        await asyncio.sleep(0.03)
+    raise AssertionError("it did not happen")
+
+
+async def stage(hub, card, name, state=None):  # noqa: F811
+    async def there():
+        c = await hub.board_get(uuid.UUID(card["id"]))
+        return c if c["stage"] == name and (state is None or c["state"] == state) else None
+    return await until(there)
+
+
+async def manager(hub):  # noqa: F811
+    return await hub._manager_chat()
+
+
+async def planned(hub, text, ram=1.0, gpu=0.0, heavy=False, minutes=10, **more):  # noqa: F811
+    """An Assigned card the manager has planned as a full prompt."""
+    card = await hub.board_add(text, assign=True, **more)
+    await hub.board_agent(await manager(hub), "plan", {
+        "card": card["id"][:8], "ram": ram, "gpu": gpu, "heavy": heavy, "minutes": minutes, "full": True, "why": "Ready"})
+    hub._look()  # as at the end of the manager's turn
+    return card
+
+
+async def says(hub, card, action, **fields):  # noqa: F811
+    return await hub.board_agent(uuid.UUID(card["id"]), action, fields)
+
+
+def test_words():
+    assert title_of("# sound when a block snaps\nmore") == "Sound when a block snaps"
+    assert len(title_of("word " * 60)) <= 71
+    assert match_project("snow for the little pine house", ["Krewd", "LittlePineHouse"]) == "LittlePineHouse"
+    assert match_project("a pine house", ["LittlePineHouse"]) is None
+    assert merge_order([1, 2, 3, 4], [4, 3, 1], {2}) == [4, 2, 3, 1]
+    assert merge_order([1, 2, 3], [3], set()) == [3, 1, 2]
+
+
+def test_only_a_plain_board_command_needs_no_ok():
+    assert krewd_command('krewd card done --text "ready; try it"')
+    assert krewd_command(["bash", "-lc", "krewd board show"])
+    for command in ("krewd card done; rm x", "krewd board show > f", 'krewd board say "$(id)"', "krewd board say `id`",
+                    "krewd sudo -- ls", "krewd board show\nrm x", "krewd", None, ["krewd", "x"], "krewd board show && ls"):
+        assert not krewd_command(command), command
+
+
+async def test_a_card_runs_in_its_own_chat_and_goes_to_review_when_its_agent_says_done(hub, machine):  # noqa: F811
+    card = await planned(hub, "pause then finish")
+    running = await stage(hub, card, "progress", "running")
+    assert running["session_id"] == card["id"]  # its chat has the card's id
+    assert (await hub.get_session(uuid.UUID(card["id"])))["card_id"] == card["id"]
+    await says(hub, card, "progress", text="Rendering", n=30, of=60)
+    assert (await hub.board_get(uuid.UUID(card["id"])))["progress"] == 50
+    await says(hub, card, "done", text="The clip is ready")
+    done = await stage(hub, card, "review")
+    assert done["line"] == "The clip is ready" and done["state"] is None and done["progress"] is None
+    # The prompt went as the owner wrote it, with the card's rules in front of it for the agent.
+    user = await wait_for(hub, uuid.UUID(card["id"]), "user")
+    assert user["text"] == "pause then finish"
+    await until(lambda: hub.pool.fetchval("select count(*) from alerts"))
+    await asyncio.sleep(0.2)
+    titles = [a["title"] for a in await hub.pool.fetch("select title from alerts")]
+    assert titles == ["Ready for review: Pause then finish"]  # one alert, not also the ordinary "finished"
+    assert await hub.pool.fetchval("select count(*) from board_history") == 1
+
+
+async def test_a_turn_that_just_ends_needs_the_owner_and_nothing_else_starts(hub, machine):  # noqa: F811
+    first = await planned(hub, "say hello")
+    asked = await stage(hub, first, "progress", "needs")
+    assert asked["line"] == "Hello world"
+    second = await planned(hub, "the second")
+    await hub._fill()
+    assert (await hub.board_get(uuid.UUID(second["id"])))["stage"] == "assigned"
+    view = (await hub.board_view())["board"]
+    assert view["blocked"]["id"] == first["id"] and "needs you" in view["note"]
+    # The owner's answer in the chat puts it back to work, and then the next may start beside it.
+    await hub.send(uuid.UUID(first["id"]), "pause and go on")
+    await stage(hub, first, "progress", "running")
+    await stage(hub, second, "progress")
+
+
+async def test_one_heavy_card_at_a_time_and_only_what_fits(hub, machine):  # noqa: F811
+    big = await planned(hub, "hold one", ram=6, heavy=True)
+    await stage(hub, big, "progress", "running")
+    other = await planned(hub, "hold two", ram=2, heavy=True)
+    light = await planned(hub, "hold three", ram=1)
+    await stage(hub, light, "progress")  # goes past the heavy one
+    third = await planned(hub, "hold four", ram=1)
+    await hub._fill()
+    for waits in (other, third):
+        assert (await hub.board_get(uuid.UUID(waits["id"])))["stage"] == "assigned"
+    # What a running card is still expected to take is not free: 12 - 1 margin - 6 - 1 = 4.
+    use = await hub.board_use()
+    assert hub._room(use, await hub._rows("progress"))[0] == 4 * GB
+    machine.chats[uuid.UUID(big["id"])] = Taken(ram=6 * GB)  # it has them now
+    machine.ram_free = 6 * GB
+    assert hub._room(await hub.board_use(), await hub._rows("progress"))[0] == 4 * GB
+    times = (await hub.board_view())["board"]["times"]
+    assert big["id"] in times and times[other["id"]] == times[big["id"]]
+
+
+async def test_a_card_by_hand_is_checked_first(hub, machine):  # noqa: F811
+    big = await planned(hub, "hold", ram=6, heavy=True)
+    await stage(hub, big, "progress", "running")
+    first = await planned(hub, "in line", ram=2, heavy=True)
+    mine = await planned(hub, "mine", ram=9, heavy=True)
+    answer = await hub.board_start(uuid.UUID(mine["id"]))
+    assert answer["started"] is False
+    check = answer["check"]
+    assert check["reason"] == "memory" and "9 GB of RAM and only 5 GB" in check["text"]
+    assert check["ahead_of"] == "In line" and 9 <= check["minutes"] <= 10
+    await hub.board_start(uuid.UUID(mine["id"]), "wait")
+    assert [c["title"] for c in map(dict, await hub._rows("assigned"))] == ["Mine", "In line"]
+    assert (await hub.board_start(uuid.UUID(mine["id"]), "now"))["started"] is True
+    assert first["stage"] == "assigned"
+
+
+async def test_the_owner_picks_what_stops_and_the_card_starts(hub, machine):  # noqa: F811
+    big = await planned(hub, "hold", ram=6, heavy=True)
+    await stage(hub, big, "progress", "running")
+    outside = await hub.create_session("hold outside")
+    await wait_for(hub, uuid.UUID(outside["id"]), "turn_start")
+    machine.chats = {uuid.UUID(big["id"]): Taken(ram=6 * GB), uuid.UUID(outside["id"]): Taken(ram=2 * GB)}
+    machine.ram_free = 4 * GB
+    mine = await planned(hub, "pause mine", ram=8, heavy=True)
+    stops = await hub.board_stops(uuid.UUID(mine["id"]))
+    assert [(i["session_id"], i["enough"]) for i in stops["items"]] == [(big["id"], True), (outside["id"], False)]
+    assert stops["items"][1]["card_id"] is None  # not on the board, but it can stop
+    await hub.board_agent(await manager(hub), "suggest-stop",
+                          {"card": mine["id"][:8], "target": big["id"][:8], "why": "It goes on at frame 212"})
+    assert (await hub.board_stops(uuid.UUID(mine["id"])))["suggest"]["session_id"] == big["id"]
+
+    async def close_programs(session_id):
+        machine.chats, machine.ram_free = {}, 10 * GB
+        return []
+    hub._close_programs = close_programs
+    waiting = await hub.send(uuid.UUID(big["id"]), "and then this", delivery="queue")
+    answer = await hub.board_stop_for(uuid.UUID(mine["id"]), uuid.UUID(big["id"]))
+    assert answer["started"] is True
+    paused = await hub.board_get(uuid.UUID(big["id"]))
+    assert paused["stage"] == "paused" and "Pause mine" in paused["line"] and paused["parked"]
+    # Its agent session closed and reopens when it goes on, with the message that waited.
+    await stage(hub, mine, "progress", "running")
+    await says(hub, mine, "done", text="ok")
+    await stage(hub, mine, "review")
+    assert (await hub.board_start(uuid.UUID(big["id"])))["started"]
+    await wait_for(hub, uuid.UUID(big["id"]), "message", lambda p: p["id"] == str(waiting["id"]) and p["state"] == "delivered")
+
+
+async def test_a_sketch_waits_for_the_owners_ok_on_the_prompt(hub, machine):  # noqa: F811
+    card = await hub.board_add("snap sound?", assign=True)
+    await hub._fill()
+    assert (await hub.board_get(uuid.UUID(card["id"])))["stage"] == "assigned"  # not planned: never by itself
+    chat = await manager(hub)
+    with pytest.raises(Invalid):
+        await hub.board_agent(chat, "plan", {"card": card["id"], "ram": 1, "gpu": 0})
+    plan = {"card": card["id"], "ram": 1, "gpu": 0, "heavy": False, "prompt": "Play a snap sound. pause", "guessed": "One sound"}
+    await hub.board_agent(chat, "plan", plan)
+    await hub._fill()
+    waiting = await hub.board_get(uuid.UUID(card["id"]))
+    assert waiting["stage"] == "assigned" and waiting["prompt_state"] == "check" and waiting["guessed"] == "One sound"
+    await hub.board_approve(uuid.UUID(card["id"]))
+    await stage(hub, card, "progress")
+    assert (await wait_for(hub, uuid.UUID(card["id"]), "user"))["text"] == "Play a snap sound. pause"
+
+
+async def test_changes_to_a_finished_card_wait_for_the_heavy_one_or_go_now(hub, machine):  # noqa: F811
+    done = await planned(hub, "pause it", heavy=True)
+    await stage(hub, done, "progress", "running")
+    await says(hub, done, "done", text="ready")
+    await stage(hub, done, "review")
+    big = await planned(hub, "hold", ram=2, heavy=True)
+    await stage(hub, big, "progress", "running")
+    line = await planned(hub, "in line", heavy=True)
+    sid = uuid.UUID(done["id"])
+    message = await hub.send(sid, "make it bigger")
+    assert message["parked"] and message["state"] == "queued"
+    card = await hub.board_get(sid)
+    assert card["stage"] == "assigned" and card["came_from"] == "review"
+    assert [str(c["id"]) for c in await hub._rows("assigned")] == [done["id"], line["id"]]
+    # Taken back: the card is finished again. Put back: it waits again, in front.
+    await hub.withdraw(sid, uuid.UUID(message["id"]))
+    assert (await hub.board_get(sid))["stage"] == "review"
+    await hub.restore(sid, uuid.UUID(message["id"]))
+    assert (await hub.board_get(sid))["stage"] == "assigned"
+    # Now, beside the heavy one: both messages go, in order.
+    await hub.send(sid, "hold: and red", when="now")
+    await stage(hub, done, "progress", "running")
+    async def went():
+        return await hub.pool.fetchval("select count(*) from messages where session_id = $1 and state = 'delivered'", sid) == 3
+    await until(went)
+
+
+async def test_the_manager_is_asked_when_a_card_ends_and_its_answer_counts(hub, machine):  # noqa: F811
+    asked = []
+    real = hub._ask_manager
+
+    async def ask(kind, text, card_id=None):
+        asked.append(kind)
+        return kind != "finished" or await real(kind, "pause", card_id)
+    hub._ask_manager = ask
+    first = await planned(hub, "pause a", heavy=True, ram=2)
+    await stage(hub, first, "progress", "running")
+    second, third = await planned(hub, "hold b", heavy=True, ram=2), await planned(hub, "hold c", heavy=True, ram=2)
+    await says(hub, first, "done", text="ready")
+    await until(lambda: asyncio.sleep(0, "finished" in asked))
+    chat = await manager(hub)
+    await wait_for(hub, chat, "turn_start")
+    await hub._fill()
+    assert (await hub.board_get(uuid.UUID(second["id"])))["stage"] == "assigned"  # the manager decides first
+    await hub.board_agent(chat, "next", {"card": third["id"][:8]})
+    assert (await hub.board_get(uuid.UUID(third["id"])))["stage"] == "progress"
+    with pytest.raises(Conflict, match="does not fit"):
+        await hub.board_agent(chat, "next", {"card": second["id"][:8]})
+    assert (await hub.board_view())["board"]["wakes_today"] == 1
+    # Switched off, the board follows its order without it.
+    await hub.board_settings({"wakes": False})
+    asked.clear()
+    await hub.board_pause(uuid.UUID(third["id"]))
+    await stage(hub, second, "progress")
+    assert asked == []
+
+
+async def test_only_the_manager_plans_and_only_a_cards_chat_reports(hub, machine):  # noqa: F811
+    session = await hub.create_session("hello")
+    sid = uuid.UUID(session["id"])
+    card = await hub.board_add("idea", assign=True)
+    for action, fields in (("plan", {"card": card["id"], "ram": 1, "gpu": 0, "full": True}), ("order", {"cards": [card["id"]]}),
+                           ("next", {"card": "none"}), ("done", {"text": "x"})):
+        with pytest.raises(Conflict):
+            await hub.board_agent(sid, action, fields)
+    added = await hub.board_agent(sid, "add", {"text": "found while working"})
+    assert added["card"]["stage"] == "backlog" and added["card"]["created_by"] == "agent"
+
+
+async def test_the_owners_order_wins(hub, machine):  # noqa: F811
+    await hub.board_settings({"wakes": False})
+    machine.ram_free = 0
+    a, b, c, d = [await planned(hub, f"card {n}") for n in "abcd"]
+    await hub.board_move(uuid.UUID(c["id"]), "assigned", before=uuid.UUID(a["id"]), placed=True)
+    order = [r["title"] for r in await hub._rows("assigned")]
+    assert order == ["Card c", "Card a", "Card b", "Card d"]
+    await hub.board_agent(await manager(hub), "order", {"cards": [d["id"], b["id"], c["id"]]})
+    assert [r["title"] for r in await hub._rows("assigned")] == ["Card c", "Card d", "Card b", "Card a"]
+    await hub.board_edit(uuid.UUID(a["id"]), {"urgent": True})
+    assert (await hub._rows("assigned"))[0]["title"] == "Card a"
+
+
+async def test_the_board_moves_to_another_agent_with_its_running_cards(hub, machine):  # noqa: F811
+    first = await planned(hub, "hold")
+    await stage(hub, first, "progress", "running")
+    waits = await planned(hub, "say hi")
+    await stage(hub, waits, "progress", "needs")
+    chat = await manager(hub)
+    view = await hub.board_engine("native")
+    assert view["engine"] == "native"
+
+    async def moved():
+        return {(await hub.get_session(uuid.UUID(s)))["engine"] for s in (first["id"], waits["id"], str(chat))} == {"native"}
+    await until(moved)
+    # The running one was told to go on, in the same chat; the one that needs the owner still waits for them.
+    sent = await until(lambda: hub.pool.fetchval(
+        "select text from messages where session_id = $1 and purpose = 'board' and state = 'delivered'", uuid.UUID(first["id"])))
+    assert "moved the whole board" in sent
+    await wait_for(hub, uuid.UUID(first["id"]), "text", lambda p: "briefed" in p["text"])
+    assert (await hub.board_get(uuid.UUID(waits["id"])))["state"] == "needs"
+    assert not await hub.pool.fetchval("select 1 from messages where session_id = $1 and purpose = 'board'", uuid.UUID(waits["id"]))
+    # The manager starts empty there, and is told nothing: the board is its memory.
+    row = await hub.pool.fetchrow("select agent_session, carry from sessions where id = $1", chat)
+    assert row["agent_session"] is None and row["carry"] is None
+
+
+async def test_running_cards_may_finish_on_their_agent(hub, machine):  # noqa: F811
+    card = await planned(hub, "hold")
+    await stage(hub, card, "progress", "running")
+    await hub.board_engine("native", "finish")
+    assert (await hub.get_session(uuid.UUID(card["id"])))["engine"] == "fake"
+    await hub.board_pause(uuid.UUID(card["id"]))
+    await hub.board_start(uuid.UUID(card["id"]))
+
+    async def moved():
+        return (await hub.get_session(uuid.UUID(card["id"])))["engine"] == "native"
+    await until(moved)  # when it goes on, it goes on with the board's agent
+
+
+async def test_stop_in_the_chat_pauses_the_card(hub, machine):  # noqa: F811
+    card = await planned(hub, "hold")
+    await stage(hub, card, "progress", "running")
+    await hub.cancel(uuid.UUID(card["id"]))
+    assert (await stage(hub, card, "paused"))["line"] == "You stopped it"
+
+
+async def test_a_card_waiting_for_a_program_is_woken_when_it_ends(hub, machine, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(board_module, "QUIET", -1)
+    card = await planned(hub, "pause render")
+    await stage(hub, card, "progress", "running")
+    await says(hub, card, "wait", text="Rendering frames")
+    assert (await stage(hub, card, "progress", "background"))["line"] == "Rendering frames"
+    await hub._board_tick()
+    text = await until(lambda: hub.pool.fetchval(
+        "select text from messages where session_id = $1 and purpose = 'board'", uuid.UUID(card["id"])))
+    assert "Rendering frames" in text
+
+
+async def test_after_a_restart_a_cut_off_card_needs_the_owner(hub, machine):  # noqa: F811
+    card = await planned(hub, "hold")
+    await stage(hub, card, "progress", "running")
+    await hub._board_recover({uuid.UUID(card["id"])})
+    c = await hub.board_get(uuid.UUID(card["id"]))
+    assert c["state"] == "needs" and "restarted" in c["line"]
+
+
+async def test_deleting_a_card_keeps_its_chat_and_deleting_the_chat_keeps_the_idea(hub, machine):  # noqa: F811
+    card = await planned(hub, "hold")
+    await stage(hub, card, "progress", "running")
+    await hub.board_delete(uuid.UUID(card["id"]))
+    assert (await hub.get_session(uuid.UUID(card["id"])))["card_id"] is None
+    other = await planned(hub, "hold")
+    await stage(hub, other, "progress", "running")
+    await hub.delete_session(uuid.UUID(other["id"]))
+    back = await hub.board_get(uuid.UUID(other["id"]))
+    assert back["stage"] == "backlog" and back["session_id"] is None
+    assert (await hub.old_chats(3650, "recent"))["kept"]["working"] >= 1  # the manager's chat is never offered
+
+
+async def test_board_api(hub, machine):  # noqa: F811
+    app = create_app(hub, TOKEN, lifespan_hub=False)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
+                                 headers={"Authorization": f"Bearer {TOKEN}"}) as client:
+        up = await client.post("/api/attachments", params={"name": "a.txt"}, content=b"hi")
+        body = {"text": "look at this", "client_id": "c1", "urgent": True}
+        if up.status_code < 300:
+            body["attachments"] = [up.json()["id"]]
+        made = await client.post("/api/board/cards", json=body)
+        assert made.status_code == 201, made.text
+        assert (await client.post("/api/board/cards", json=body)).json()["id"] == made.json()["id"]  # sent twice: one card
+        # Sent again with other words (its answer got lost, the owner wrote on): the new words count, still one card.
+        plain = (await client.post("/api/board/cards", json={"text": "first", "client_id": "c2"})).json()
+        again = (await client.post("/api/board/cards", json={"text": "first and more", "client_id": "c2"})).json()
+        assert again["id"] == plain["id"] and again["idea"] == "first and more"
+        assert (await client.delete(f"/api/board/cards/{plain['id']}")).status_code == 204
+        assert (await client.post("/api/board/cards", json={"text": "  "})).status_code == 422
+        cid = made.json()["id"]
+        edited = await client.patch(f"/api/board/cards/{cid}", json={"title": "Mine", "project": "Krewd"})
+        assert edited.json()["title"] == "Mine" and edited.json()["idea"].startswith("look at this")
+        snap = (await client.get("/api/snapshot")).json()
+        assert snap["board"]["cards"][0]["id"] == cid and snap["board"]["board"]["projects"] == ["Krewd"]
+        assert (await client.get("/api/board/resources")).json()["ram_used"] == 4 * GB
+        assert (await client.patch("/api/board/settings", json={"context_limit": 5})).status_code == 422
+        assert (await client.patch("/api/board/settings", json={"context_limit": 200000})).json()["context_limit"]["value"] == 200000
+        assert (await client.post(f"/api/board/cards/{cid}/move", json={"stage": "review"})).status_code == 409
+        assert (await client.post(f"/api/board/cards/{cid}/start", json={})).json()["started"] is True
+        assert (await client.get("/api/board/cards/" + str(uuid.uuid4()))).status_code == 404
+        assert (await client.delete(f"/api/board/cards/{cid}")).status_code == 204
+        events = [e for e in await hub.events(0) if e["kind"] == "card" and e["payload"]["id"] == cid]
+        assert len(events) == 1 and events[0]["payload"]["deleted"]  # older copies are trimmed

@@ -33,7 +33,7 @@ TOKEN = "test-token"
 async def hub(tmp_path):
     pool = await db.connect(DATABASE_URL)
     await pool.execute(
-        "drop table if exists reminders, alerts, needs_items, push_tokens, browser_tabs, proposals, session_agents, routine_triggers, routine_runs, routine_versions, routine_notes_history, routines, messages, events, approvals, sessions,"
+        "drop table if exists board, board_cards, board_history, reminders, alerts, needs_items, push_tokens, browser_tabs, proposals, session_agents, routine_triggers, routine_runs, routine_versions, routine_notes_history, routines, messages, events, approvals, sessions,"
         " engines, devices, app_prefs, browser_locations, schema_version cascade"
     )
     settings = Settings(
@@ -1370,11 +1370,13 @@ async def test_switching_agents_keeps_one_chat_and_each_agents_session(hub):
     fake_session = await hub.pool.fetchval("select agent_session from sessions where id = $1", sid)
     await hub.switch_engine(sid, "native")
     switch = await wait_for(hub, sid, "switch")
-    assert switch["from"] == "fake" and switch["to"] == "native" and switch["summary"]  # the fake's handover
+    assert switch["from"] == "fake" and switch["to"] == "native" and switch["summary"] is None
+    # No turn for it: the agent that leaves writes nothing.
+    assert sum(e["kind"] == "turn_start" for e in await hub.events(0, sid)) == 1
     await wait_engine(hub, sid, "native")
     row = await hub.pool.fetchrow("select engine, agent_session, carry from sessions where id = $1", sid)
     assert row["engine"] == "native" and row["agent_session"] is None
-    assert "You are joining this chat" in row["carry"] and str(sid) in row["carry"] and fake_session in row["carry"]
+    assert "taking over from Fake" in row["carry"] and f"krewd chat history {sid} --last 30" in row["carry"]
     after = (await hub.events(0, sid))[-1]["seq"]
     await hub.send(sid, "hello native")
     await wait_for(hub, sid, "text", lambda p: "briefed" in p["text"])
@@ -1387,8 +1389,10 @@ async def test_switching_agents_keeps_one_chat_and_each_agents_session(hub):
     await wait_engine(hub, sid, "fake")
     row = await hub.pool.fetchrow("select engine, agent_session, carry from sessions where id = $1", sid)
     assert row["engine"] == "fake" and row["agent_session"] == fake_session
-    assert "You handled this chat before" in row["carry"] and native_session in row["carry"]
-    assert row["carry"].count("From ") == 1
+    seen = await hub.pool.fetchval("select last_seq from session_agents where session_id = $1 and engine = 'native'", sid)
+    assert "You handled this chat before" in row["carry"] and f"krewd chat history {sid} --after " in row["carry"]
+    assert f"--after {seen}" not in row["carry"]  # from where the fake left, not where native did
+    assert any("hello native" in m["text"] for m in await hub.transcript(sid, int(row["carry"].split("--after ")[1].split()[0])))
     await hub.send(sid, "back on fake")
     await wait_for(hub, sid, "text", lambda p: "briefed" in p["text"] and True)
     assert len(await hub.list_sessions()) == 1

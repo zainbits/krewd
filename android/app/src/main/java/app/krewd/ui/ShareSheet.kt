@@ -52,7 +52,7 @@ fun ShareSheet(state: UiState, viewModel: KrewdViewModel) {
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val files = state.draft(SHARE_DRAFT)
     var query by rememberSaveable { mutableStateOf("") }
-    val all = state.sessions.filter { !it.archived }
+    val all = state.sessions.filter { !it.archived && !it.manager }
     val needle = query.trim()
     val matching = if (needle.isEmpty()) all else all.filter { it.title.contains(needle, ignoreCase = true) }
     val order = compareByDescending<SessionInfo> { it.unread }.thenByDescending { it.updatedAt }

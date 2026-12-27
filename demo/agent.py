@@ -36,7 +36,7 @@ SPEED = float(os.environ.get("DEMO_SPEED", "1"))  # 2 plays twice as fast
 SHARE_DIR = Path(os.path.expanduser(os.environ.get("DEMO_SHARE_DIR", "~/outputs")))
 KREWD = os.environ.get("DEMO_KREWD_CLI", str(HERE.parent / "deploy" / "krewd-cli.sh"))
 
-HANDOVER_HINTS = ("compacting this chat", "write a handover", "handover for the agent")
+HANDOVER_HINTS = ("compacting this chat", "write a handover")
 
 
 def load_scenes() -> list[dict]:
@@ -441,7 +441,7 @@ async def handle(rid: int, sid: str, text: str) -> None:
         lowered = text.lower()
         if text.strip() == "/compact":
             await say(sid, "Compacted: kept the goal, the decisions so far and the open steps.")
-        elif any(h in lowered for h in HANDOVER_HINTS) or "moves to another agent" in lowered:
+        elif any(h in lowered for h in HANDOVER_HINTS):
             scene = state["scene"] or {}
             await say(sid, scene.get("handover", "## Handover\nGoal and progress so far are in the chat above; nothing is pending."))
         else:

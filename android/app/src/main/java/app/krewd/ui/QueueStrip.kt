@@ -81,7 +81,7 @@ internal fun QueueStrip(
                 Icon(painterResource(R.drawable.ic_schedule_24), contentDescription = null, modifier = Modifier.size(14.dp), tint = colors.onSurfaceVariant)
                 Text(
                     if (waiting.isEmpty()) "Nothing waits"
-                    else (if (waiting.size == 1) "1 message waits" else "${waiting.size} messages wait") + if (busy) " · sent when this turn ends" else " · sending",
+                    else (if (waiting.size == 1) "1 message waits" else "${waiting.size} messages wait") + if (waiting.any { it.parked }) " · sent when its card goes on" else if (busy) " · sent when this turn ends" else " · sending",
                     style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant, modifier = Modifier.padding(start = 6.dp),
                 )
             }

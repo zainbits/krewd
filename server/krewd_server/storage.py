@@ -142,6 +142,16 @@ class Transcripts:
                     t.krewd = t.krewd or _codex_by_krewd(_head(path))
         return found
 
+    def log_of(self, agent_session: str) -> str | None:
+        """The file with an agent session's whole log (commands and edits too), for the agent that takes over."""
+        if not UUID_RE.match(agent_session):
+            return None
+        for path in (self.claude_dir / "projects").glob(f"*/{agent_session}.jsonl"):
+            return str(path)
+        for path in (self.codex_dir / "sessions").rglob(f"rollout-*-{agent_session}.jsonl"):
+            return str(path)
+        return None
+
     def remove(self, t: Transcript) -> int:
         freed = 0
         roots = [self.claude_dir / "projects", self.codex_dir / "sessions"]

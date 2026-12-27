@@ -141,8 +141,12 @@ import app.krewd.data.Attachment
 import androidx.compose.ui.unit.Dp
 
 @Composable
-fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
+fun ChatScreen(state: UiState, viewModel: KrewdViewModel, boardUi: BoardUi = remember { BoardUi() }) {
     val session = state.openSession
+    // On the board: the card this is the chat of, and the heavy card that changes to it would wait for.
+    val card = state.cardOfChat(session?.id)
+    val heavy = state.heavyBefore(card)
+    var deletingCard by remember(state.openSessionId) { mutableStateOf(false) }
     // One scroll state per chat. The list is laid out bottom-up (reverseLayout), newest row first, so a chat
     // opens on its last message with no scrolling, and new output stays in view while you are at the bottom.
     val listState = remember(state.openSessionId) { LazyListState() }
@@ -426,6 +430,7 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
                     onBack = viewModel::backFromChat,
                     onTitle = if (session != null) ({ slot.open(PanelTab.Chat) }) else null,
                     onParent = { session?.parentId?.let(viewModel::openChatFrom) },
+                    end = card?.let { c -> { StagePill(c, viewModel, boardUi, if (glassOn) chatBackdrop else null, page = true, onDelete = { deletingCard = true }) } },
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .windowInsetsPadding(WindowInsets.statusBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
@@ -607,10 +612,11 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
                         },
                         engines = state.engines,
                         onMention = { viewModel.addDraftChat(draftKey, it) },
-                        onSend = { text, how, voiced ->
+                        park = if (heavy != null && edited == null && !busy) parkWords(state, heavy) else null,
+                        onSend = { text, how, voiced, whenSent ->
                             boxSize = BoxSize.Auto
                             slot.close()
-                            if (edited != null) viewModel.saveEdit(session.id, text, steer = edited.passed) else viewModel.send(text, how, voiced, session.id)
+                            if (edited != null) viewModel.saveEdit(session.id, text, steer = edited.passed) else viewModel.send(text, how, voiced, session.id, whenSent)
                         },
                         onStop = viewModel::stop,
                         onAdd = { addOpen = !addOpen },
@@ -682,8 +688,16 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel) {
                     backdrop = if (glassOn) chatBackdrop else null, proposal = proposal)
             }
         }
+        BoardSheets(state, viewModel, boardUi, if (glassOn) chatBackdrop else null)
+        if (deletingCard && card != null) DeleteCardDialog(card, onDismiss = { deletingCard = false }) { deletingCard = false; viewModel.deleteCard(card.id) }
         if (renaming && session != null) ChatRenameDialog(session.title, onDismiss = { renaming = false }, onSave = { renaming = false; viewModel.rename(session.id, it) })
     }
+}
+
+/** "“Shapeborn render” is running for ~40 min more. This goes first in line after it." */
+private fun parkWords(state: UiState, heavy: app.krewd.data.CardRef): String {
+    val left = state.card(heavy.id)?.let { app.krewd.data.cardTime(it, state.board?.times.orEmpty()) }
+    return "“${heavy.title}” is running" + (left?.let { " for $it more" } ?: "") + ". This goes first in line after it, or start it now beside it."
 }
 
 private fun counted(n: Int, one: String): String? = if (n == 0) null else if (n == 1) "1 $one" else "$n ${one}s"
@@ -780,8 +794,10 @@ private fun Composer(
     mentions: (String) -> List<MentionCandidate>,
     engines: List<app.krewd.data.EngineInfo>,
     onMention: (ChatRef) -> Unit,
-    /** The text, the delivery while a turn runs (else null) and whether it is sent from voice mode. */
-    onSend: (String, String?, Boolean) -> Unit,
+    /** In the chat of a card while a heavy card runs: what is said over the two ways to send ([onSend]'s last value). */
+    park: String?,
+    /** The text, the delivery while a turn runs (else null), whether it is sent from voice mode, and "free" or "now" ([park]). */
+    onSend: (String, String?, Boolean, String?) -> Unit,
     onStop: () -> Unit,
     /** Opens (or closes) the + menu: Camera and Attach files. */
     onAdd: () -> Unit,
@@ -921,6 +937,11 @@ private fun Composer(
                 modifier = Modifier.weight(1f, fill = full).fillMaxWidth()
                     .padding(start = 12.dp, end = 3.dp, top = if (full || lines >= HEADER_LINES) 4.dp else 12.dp, bottom = 8.dp),
             )
+            val parking = park != null && hasDraft
+            if (parking) Text(
+                park, style = MaterialTheme.typography.bodySmall, color = hintColor,
+                modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
+            )
             val hasMic = voiceMode || edit != null || !busy || !hasDraft
             Row(
                 Modifier.onGloballyPositioned { frame.onRowTop(it.positionInRoot().y.toInt()) },
@@ -929,7 +950,9 @@ private fun Composer(
                 StretchIconButton(onClick = onAdd, icon = R.drawable.ic_ph_plus_24, active = addOpen,
                     contentDescription = if (addOpen) "Close the add menu" else "Add a photo or files")
                 if (edit == null) {
-                    AgentPill(frame.pill, open = frame.panelOpen, onClick = frame.onPill, modifier = Modifier.weight(1f).padding(horizontal = 4.dp))
+                    // Two send buttons leave no room for its words.
+                    if (parking) Box(Modifier.weight(1f).padding(horizontal = 4.dp)) { AgentPill(frame.pill, open = frame.panelOpen, onClick = frame.onPill, faceOnly = true) }
+                    else AgentPill(frame.pill, open = frame.panelOpen, onClick = frame.onPill, modifier = Modifier.weight(1f).padding(horizontal = 4.dp))
                 } else Spacer(Modifier.weight(1f))
                 // Voice mode: on here, or (tapped again) off. A draft sent into a running turn needs its room for how it goes.
                 if (hasMic) StretchIconButton(onClick = onMic, icon = R.drawable.ic_mic_24, active = voiceMode,
@@ -951,7 +974,7 @@ private fun Composer(
                 val unchanged = edit != null && !edit.passed && !edit.changed && !voiceWaiting && Refs.outgoing(text, files, chats) == edit.was
                 val enabled = stop || ((text.isNotBlank() || files.isNotEmpty() || hasTabs || voiceWaiting) && !refused &&
                     !voiceSettling && !voiceSending && !unchanged)
-                val go: () -> Unit = {
+                val go: (String?) -> Unit = { whenSent ->
                     if (stop) {
                         onStop()
                     } else if (voiceMode) {
@@ -963,7 +986,7 @@ private fun Composer(
                                 Voice.settle(chatId)
                                 val whole = value.text.trim()
                                 if (whole.isNotEmpty() || files.isNotEmpty() || hasTabs) {
-                                    onSend(whole, how, true)
+                                    onSend(whole, how, true, whenSent)
                                     value = TextFieldValue("") // send() also forgets the saved draft
                                 }
                             } finally {
@@ -971,13 +994,13 @@ private fun Composer(
                             }
                         }
                     } else {
-                        onSend(text.trim(), if (busy) delivery.id else null, false)
+                        onSend(text.trim(), if (busy) delivery.id else null, false, whenSent)
                         value = TextFieldValue("") // send() also forgets the saved draft
                     }
                 }
                 if (edit != null) {
                     Surface(
-                        onClick = go, enabled = enabled, shape = CircleShape, modifier = Modifier.padding(end = 4.dp),
+                        onClick = { go(null) }, enabled = enabled, shape = CircleShape, modifier = Modifier.padding(end = 4.dp),
                         color = if (enabled) colors.primary else colors.surfaceContainerHighest,
                         contentColor = if (enabled) colors.onPrimary else colors.onSurfaceVariant.copy(alpha = 0.6f),
                     ) {
@@ -986,9 +1009,13 @@ private fun Composer(
                             Text(if (edit.passed) "Send" else "Save", style = MaterialTheme.typography.labelLarge)
                         }
                     }
+                } else if (parking) {
+                    SheetButton("Now", main = false, enabled = enabled) { go("now") }
+                    Spacer(Modifier.width(6.dp))
+                    SheetButton("When free", main = true, enabled = enabled) { go("free") }
                 } else KrewdIconPill(
                     // A solid round button that stretches like the glass pieces (no glass of its own).
-                    onClick = go,
+                    onClick = { go(null) },
                     icon = if (stop) R.drawable.ic_stop_24 else R.drawable.ic_send_24,
                     contentDescription = when {
                         stop -> "Stop"
@@ -1079,6 +1106,7 @@ private fun ChatRow(
         is UserItem -> when (item.purpose) {
             "routine" -> RoutineRunRow(item)
             "reminder" -> ReminderRunRow(item)
+            "board", "manager" -> BoardPromptRow(item)
             "compact" -> CompactRow(item)
             "switch" -> SwitchPendingRow(item, state.engine(item.switchTo)?.name ?: item.switchTo ?: "another agent")
             "result", "prompt" -> FromChatRow(item, exists = item.fromId?.let(known) == true, onOpen = { item.fromId?.let(viewModel::openChatFrom) })
@@ -1267,7 +1295,7 @@ private fun SwitchPendingRow(item: UserItem, toName: String) {
             when (item.state) {
                 "queued", "steering" -> "Moving to $toName after this turn"
                 "cancelled" -> "Move to $toName cancelled (stopped)"
-                else -> "Handing over to $toName"
+                else -> "Moving to $toName"
             },
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1275,7 +1303,7 @@ private fun SwitchPendingRow(item: UserItem, toName: String) {
     }
 }
 
-/** The chat moved to another agent: a divider, with the handover the previous agent wrote behind a tap. */
+/** The chat moved to another agent: a divider (before 0.66 the previous agent wrote a handover: behind a tap). */
 @Composable
 private fun SwitchRow(item: SwitchItem) {
     var open by remember { mutableStateOf(false) }

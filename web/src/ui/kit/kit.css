@@ -85,7 +85,7 @@ button.chip:not(:disabled):hover { filter: brightness(1.08); }
 .bar > span.warm { background: var(--needs); }
 .bar > span.hot { background: var(--error); }
 
-/* choices (Segments, Switch, ToggleRow, select) */
+/* choices (Segments, Switch, ToggleRow, Choice, select) */
 .segments { display: flex; gap: 2px; background: var(--surface-container-highest); border-radius: 999px; padding: 3px; flex-wrap: wrap; }
 .segments.wide { margin-top: 12px; }
 .segments button { flex: 1; height: 34px; padding: 0 14px; border-radius: 999px; font-size: 13.5px; font-weight: 500; white-space: nowrap; }
@@ -111,6 +111,12 @@ select { background: var(--surface-container-highest); border: 0; border-radius:
 .slider::-moz-range-track { height: 6px; border-radius: 3px; background: linear-gradient(to right, var(--primary) var(--fill), var(--surface-container) var(--fill)); }
 .slider::-webkit-slider-thumb { -webkit-appearance: none; width: 6px; height: 22px; margin-top: -8px; border-radius: 3px; background: var(--primary); box-shadow: 0 0 0 3px var(--surface-container-highest); }
 .slider::-moz-range-thumb { width: 6px; height: 22px; border: 0; border-radius: 3px; background: var(--primary); }
+
+.choice { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 54px; padding: 9px 18px; border-radius: 20px; background: var(--surface-container-highest); font-size: 14.5px; text-align: left; transition: background 0.15s; }
+.choice:hover:not(:disabled) { background: color-mix(in srgb, var(--surface-container-highest) 90%, var(--on-surface)); }
+.choice.main { background: var(--primary); color: var(--on-primary); }
+.choice.main:hover:not(:disabled) { background: color-mix(in srgb, var(--primary) 90%, var(--on-primary)); }
+.choice-hint { display: block; font-size: 12.5px; font-weight: 400; line-height: 1.4; opacity: 0.78; }
 
 /* dialogs (Scrim, Dialog): the page behind is dimmed and blurred */
 .modal-scrim { position: fixed; inset: 0; z-index: 50; background: color-mix(in srgb, var(--scrim) 40%, transparent); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); display: flex; align-items: center; justify-content: center; padding: 30px; }

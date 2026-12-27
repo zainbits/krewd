@@ -128,7 +128,7 @@ fun TasksScreen(
     val ask: (String?) -> Unit = home::open
     var showEarlier by rememberSaveable { mutableStateOf(false) }
 
-    val sessions = state.sessions.filter { !it.archived }
+    val sessions = state.sessions.filter { !it.archived && !it.manager }
     val online = state.connection is app.krewd.Connection.Online
     LaunchedEffect(online) { if (online) viewModel.loadArchived() }
     val pending = state.approvals.filter { it.pending }
@@ -431,9 +431,9 @@ private fun localDate(iso: String): LocalDate? =
 
 /** Rounded at the ends of a group, tight in the middle (Material 3 Expressive lists). */
 /** The larger right-hand corner of [groupShape], for the swipe's shape behind the card. */
-private fun groupEndCorner(i: Int, n: Int): Dp = if (i == 0 || i == n - 1) 28.dp else 8.dp
+internal fun groupEndCorner(i: Int, n: Int): Dp = if (i == 0 || i == n - 1) 28.dp else 8.dp
 
-private fun groupShape(i: Int, n: Int): RoundedCornerShape {
+internal fun groupShape(i: Int, n: Int): RoundedCornerShape {
     val top = if (i == 0) 28.dp else 8.dp
     val bottom = if (i == n - 1) 28.dp else 8.dp
     return RoundedCornerShape(top, top, bottom, bottom)

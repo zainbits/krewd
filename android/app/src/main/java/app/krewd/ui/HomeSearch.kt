@@ -162,7 +162,7 @@ fun HomeSearchBar(search: HomeSearch, backEnabled: Boolean, modifier: Modifier =
 /** What the search finds, in place of Home's page: the chats, then the archived ones. */
 @Composable
 internal fun HomeSearchResults(search: HomeSearch, state: UiState, viewModel: KrewdViewModel, padding: PaddingValues) {
-    val chats = remember(search.query, state.sessions) { findChats(search.query, state.sessions.filter { !it.archived }) }
+    val chats = remember(search.query, state.sessions) { findChats(search.query, state.sessions.filter { !it.archived && !it.manager }) }
     val archived = remember(search.query, state.sessions, state.archived) {
         val listed = state.sessions.filter { !it.archived }.mapTo(HashSet()) { it.id }
         findChats(search.query, state.archived.orEmpty().filter { it.id !in listed })

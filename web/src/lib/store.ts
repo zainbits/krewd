@@ -10,6 +10,7 @@ import { Api, ApiError, Unpaired, backoff } from './api'
 import { forgetDevice, loadDevice, type BrowserDevice } from './keys'
 import type { Approval, Ask, BrowserTabRef, EngineInfo, KrewdEvent, NeedItem, Proposal, Reminder, Routine, SecretAsk, Session, ChatRef, SharedLocation } from './models'
 import { isBusy } from './models'
+import { positionIn, type Board, type BoardCard, type BoardResources, type Stage, type StartAnswer, type StopList } from './board'
 import { Timeline, type ChatItem, type Note } from './timeline'
 import { clearAll as clearCache, forgetChat, readChat, readState, saveChat, saveState } from './cache'
 import { connLog, sendConnLog } from './connlog'
@@ -28,6 +29,8 @@ const PONG_TIMEOUT_MS = 5_000
 /** Back in front: a connection silent this long is checked, and must answer within RESUME_CHECK_MS. */
 const FRESH_MS = 5_000
 const RESUME_CHECK_MS = 2_500
+/** Stopping a card waits for its turn and its programs to end. */
+const STOP_TIMEOUT_MS = 75_000
 /** The live connection must say it is ready within this. */
 const HELLO_TIMEOUT_MS = 8_000
 
@@ -38,16 +41,17 @@ interface Snapshot {
   version: string; last_seq: number; engines: EngineInfo[]; workdir: string; sessions: Session[]; approvals: Approval[]
   needs: NeedItem[]; proposals: Proposal[]; secrets: SecretAsk[]; asks: Ask[]; routines: Routine[]; reminders: Reminder[]
   prefs: Record<string, any>
+  board?: { board: Board; cards: BoardCard[] } | null // from 0.66
 }
 
 /** What is kept of the lists between loads (requests that need an answer now are not: they come fresh). */
 interface CachedState {
   device: string; saved: string; engines: EngineInfo[]; workdir: string; sessions: Session[]; needs: NeedItem[]
-  routines: Routine[]; reminders: Reminder[]; prefs: Record<string, any>; version: string
+  routines: Routine[]; reminders: Reminder[]; prefs: Record<string, any>; version: string; board?: Board | null; cards?: BoardCard[]
 }
 
 /** Which of State's fields are kept by [CachedState]: a change to one saves the copy again. */
-const CACHED_KEYS = ['sessions', 'needs', 'routines', 'reminders', 'prefs', 'engines'] as const
+const CACHED_KEYS = ['sessions', 'needs', 'routines', 'reminders', 'prefs', 'engines', 'board', 'cards'] as const
 
 export interface LiveInfo { activity: string; since: number; kind: 'think' | 'read' | 'write' | 'needs'; steps: number }
 /** online; connecting (the first time); reconnecting (was online, trying again); offline (OFFLINE_AFTER_MS of failing); nonetwork. */
@@ -63,6 +67,8 @@ export interface OutboxMsg {
   chats: ChatRef[]
   notes?: Note[]
   delivery?: string | null
+  /** In the chat of a card that is not in progress: "free" (first in line while a heavy card runs) or "now". */
+  when?: string | null
   /** A queued message's edit being saved: that message, and its browser tabs that stay. */
   edits?: string
   tabs?: BrowserTabRef[]
@@ -92,6 +98,10 @@ export interface State {
   /** Reminders: pending ones by their time, then fired ones, newest first (as the server lists them). */
   reminders: Reminder[]
   prefs: Record<string, any>
+  /** The task board (lib/board.ts); null from a server without one. */
+  board: Board | null
+  cards: BoardCard[]
+  boardResources: BoardResources | null
   workdir: string
   version: string
   live: Record<string, LiveInfo>
@@ -177,7 +187,7 @@ const faceKind = (kind?: string): LiveInfo['kind'] =>
 export class Store {
   state: State = {
     phase: 'loading', device: null, connection: { kind: 'connecting' }, engines: [], sessions: [], approvals: [], needs: [],
-    proposals: [], secrets: [], asks: [], routines: [], reminders: [], prefs: {}, workdir: '', version: '', live: {}, chat: null, outbox: readOutbox(), notes: readMap<Note[]>(NOTES_KEY), edits: readMap<MessageEdit>(EDITS_KEY), pipHidden: {}, goneTabs: [], archived: null, toasts: [],
+    proposals: [], secrets: [], asks: [], routines: [], reminders: [], prefs: {}, board: null, cards: [], boardResources: null, workdir: '', version: '', live: {}, chat: null, outbox: readOutbox(), notes: readMap<Note[]>(NOTES_KEY), edits: readMap<MessageEdit>(EDITS_KEY), pipHidden: {}, goneTabs: [], archived: null, toasts: [],
   }
   api = new Api(null)
   private listeners = new Set<() => void>()
@@ -483,6 +493,7 @@ export class Store {
       engines: snap.engines, workdir: snap.workdir, sessions: sortSessions(snap.sessions), approvals: snap.approvals, needs: snap.needs,
       proposals: snap.proposals, secrets: snap.secrets.filter((x) => x.status === 'pending'), asks: snap.asks.filter((x) => x.status === 'pending'),
       routines: snap.routines, reminders: snap.reminders, prefs: snap.prefs, version: snap.version,
+      board: snap.board?.board ?? null, cards: snap.board?.cards ?? [],
     })
     this.pushLive()
     if (this.state.chat) await this.loadChat(this.state.chat.id)
@@ -513,6 +524,7 @@ export class Store {
     this.set({
       phase: 'ready', engines: kept.engines, workdir: kept.workdir, sessions: sortSessions(kept.sessions), needs: kept.needs,
       routines: kept.routines, reminders: kept.reminders, prefs: kept.prefs, version: kept.version,
+      board: kept.board ?? null, cards: kept.cards ?? [],
     })
     this.pushLive()
     connLog('restored', { sessions: kept.sessions.length, saved: kept.saved })
@@ -527,7 +539,7 @@ export class Store {
       if (s.phase !== 'ready' || !s.device) return
       const kept: CachedState = {
         device: s.device.id, saved: new Date().toISOString(), engines: s.engines, workdir: s.workdir, sessions: s.sessions,
-        needs: s.needs, routines: s.routines, reminders: s.reminders, prefs: s.prefs, version: s.version,
+        needs: s.needs, routines: s.routines, reminders: s.reminders, prefs: s.prefs, version: s.version, board: s.board, cards: s.cards,
       }
       void saveState(kept)
     }, 3000)
@@ -608,6 +620,13 @@ export class Store {
       case 'reminder':
         if (p.deleted) this.set((st) => ({ reminders: st.reminders.filter((r) => r.id !== p.id) }))
         else this.set((st) => ({ reminders: sortReminders(upsert(st.reminders, p as Reminder)) }))
+        break
+      case 'board':
+        this.set({ board: p as Board })
+        break
+      case 'card':
+        if (p.deleted) this.set((st) => ({ cards: st.cards.filter((c) => c.id !== p.id) }))
+        else this.keepCard(p as BoardCard)
         break
       case 'prompts':
         // Saved prompts changed on another phone or browser (or here): the server's list, newest first.
@@ -744,8 +763,8 @@ export class Store {
   // sending
 
   /** Stored here first, then sent; it stays (and is retried) until the server has it. */
-  send(sessionId: string, text: string, attachments: Upload[], chats: ChatRef[], delivery: string | null, notes: Note[] = []) {
-    const msg: OutboxMsg = { clientId: crypto.randomUUID(), sessionId, text, attachments, chats, notes, delivery, state: 'sending', created: Date.now() }
+  send(sessionId: string, text: string, attachments: Upload[], chats: ChatRef[], delivery: string | null, notes: Note[] = [], when: string | null = null) {
+    const msg: OutboxMsg = { clientId: crypto.randomUUID(), sessionId, text, attachments, chats, notes, delivery, when, state: 'sending', created: Date.now() }
     this.set((st) => ({ outbox: [...st.outbox, msg] }))
     this.flush()
   }
@@ -885,7 +904,7 @@ export class Store {
           await this.api.call(next.edits ? 'PUT' : 'POST', `/api/sessions/${next.sessionId}/messages${next.edits ? `/${next.edits}` : ''}`, {
             body: {
               text: next.text, attachments: next.attachments.map((a) => a.id), chats: next.chats.map((c) => ({ id: c.id })),
-              client_id: next.clientId, ...(next.tabs?.length ? { tabs: next.tabs } : {}), ...(next.delivery ? { delivery: next.delivery } : {}),
+              client_id: next.clientId, ...(next.tabs?.length ? { tabs: next.tabs } : {}), ...(next.delivery ? { delivery: next.delivery } : {}), ...(next.when ? { when: next.when } : {}),
               ...(next.notes?.length ? { notes: next.notes.map((n) => ({ quote: n.quote, note: (n.note ?? '').trim(), ref: n.ref ?? null })) } : {}),
             },
             retry: false, timeoutMs: 30_000,
@@ -1146,6 +1165,90 @@ export class Store {
       return r as Reminder
     }
     return undefined
+  }
+
+  // the task board (docs/api.md, Task board)
+
+  /** A card as the server sent it; an older answer that comes late changes nothing. */
+  private keepCard(card: BoardCard) {
+    this.set((st) => {
+      const known = st.cards.find((c) => c.id === card.id)
+      return known && Date.parse(known.updated_at) > Date.parse(card.updated_at) ? {} : { cards: upsert(st.cards, card) }
+    })
+  }
+
+  private async cardCall(what: string, method: string, path: string, body?: unknown): Promise<BoardCard | undefined> {
+    const card = await this.act(what, () => this.api.call<BoardCard>(method, `/api/board/cards${path}`, { body: body ?? {}, retry: false, timeoutMs: STOP_TIMEOUT_MS }))
+    if (card) this.keepCard(card)
+    return card
+  }
+
+  /** The memory at the top of the board: asked while it is on screen. */
+  async loadBoardResources() {
+    try {
+      this.set({ boardResources: await this.api.call<BoardResources>('GET', '/api/board/resources', { retry: false }) })
+    } catch { /* the bars keep their last numbers; asked again in a moment */ }
+  }
+
+  addCard(body: Record<string, unknown>) { return this.cardCall('Saving the card', 'POST', '', body) }
+  editCard(id: string, changes: Record<string, unknown>) { return this.cardCall('Changing the card', 'PATCH', `/${id}`, changes) }
+  pauseCard(id: string) { return this.cardCall('Pausing the card', 'POST', `/${id}/pause`) }
+  approveCard(id: string) { return this.cardCall('The prompt', 'POST', `/${id}/approve`) }
+  replyCard(id: string, text: string) { return this.cardCall('Sending it to the manager', 'POST', `/${id}/reply`, { text }) }
+
+  /** Moves a card at once on screen; when the server refuses, it goes back. In progress is [startCard]. */
+  async moveCard(id: string, stage: Stage, placed = false, before: string | null = null) {
+    const was = this.state.cards.find((c) => c.id === id)
+    if (!was) return
+    if (was.stage !== 'progress') {
+      const there = this.state.cards.filter((c) => c.stage === stage && c.id !== id).sort((a, b) => a.position - b.position)
+      this.keepCard({ ...was, stage, position: positionIn(there, stage, placed, before), by_owner: placed && stage === 'assigned' })
+    }
+    if (!await this.cardCall('Moving the card', 'POST', `/${id}/move`, { stage, placed, before })) this.keepCard(was)
+  }
+
+  /** Starts a card, or says why it should wait (`check`); undefined when it could not be asked. */
+  async startCard(id: string, how: 'wait' | 'now' | null): Promise<StartAnswer | undefined> {
+    const r = await this.act('Starting the card', () => this.api.call<StartAnswer>('POST', `/api/board/cards/${id}/start`, { body: { how }, retry: false, timeoutMs: STOP_TIMEOUT_MS }))
+    if (r) this.keepCard(r.card)
+    return r
+  }
+
+  /** What could stop so that a card fits; [ask]: the manager says what it would stop (it wakes for that). Throws. */
+  cardStops(id: string, ask: boolean) {
+    return this.api.call<StopList>('GET', `/api/board/cards/${id}/stops?ask=${ask}`, { retry: false })
+  }
+
+  /** Stops that chat, closes what it left, and starts the card if it fits then. */
+  async stopFor(id: string, sessionId: string): Promise<StartAnswer | undefined> {
+    const r = await this.act('Stopping it', () => this.api.call<StartAnswer>('POST', `/api/board/cards/${id}/stop-for`, { body: { session_id: sessionId }, retry: false, timeoutMs: STOP_TIMEOUT_MS }))
+    if (r) this.keepCard(r.card)
+    return r
+  }
+
+  /** The card leaves the board; its chat stays. */
+  async deleteCard(id: string): Promise<boolean> {
+    const gone = await this.act('Deleting the card', async () => { await this.api.call('DELETE', `/api/board/cards/${id}`, { retry: false }); return true })
+    if (gone) this.set((st) => ({ cards: st.cards.filter((c) => c.id !== id) }))
+    return !!gone
+  }
+
+  sweepBoard() { return this.act('Sweeping the board', () => this.api.call('POST', '/api/board/sweep', { body: {}, retry: false })) }
+
+  async managerCall(what: 'compact' | 'fresh') {
+    const ok = await this.act('The manager', async () => { await this.api.call('POST', `/api/board/manager/${what}`, { body: {}, retry: false, timeoutMs: STOP_TIMEOUT_MS }); return true })
+    if (ok) this.toast(what === 'compact' ? 'The manager is compacting' : 'The manager starts fresh from the board')
+  }
+
+  async boardSettings(changes: Record<string, unknown>) {
+    const board = await this.act('Changing the board', () => this.api.call<Board>('PATCH', '/api/board/settings', { body: changes, retry: false }))
+    if (board) this.set({ board })
+  }
+
+  /** The whole board to another agent; [running]: "switch" its cards in progress too, or let them "finish". */
+  async switchBoard(engine: string, running: 'switch' | 'finish') {
+    const board = await this.act('Switching the board', () => this.api.call<Board>('PUT', '/api/board/engine', { body: { engine, running }, retry: false, timeoutMs: STOP_TIMEOUT_MS }))
+    if (board) this.set({ board })
   }
 
   runRoutine(id: string) {

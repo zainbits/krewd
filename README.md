@@ -34,7 +34,8 @@ them from anywhere.
   fill a long form or research a topic across twenty sites.
 - **Agent-agnostic.** Claude Code and Codex work today; any agent that speaks the
   [Agent Client Protocol](https://agentclientprotocol.com) can be added in a few lines of TOML. Switch
-  agents in the middle of a chat: the outgoing one writes a handover, the next one picks up.
+  agents in the middle of a chat, even when one's plan has run out: the next one reads the chat and
+  goes on.
 - **Any model, not just the agent's own.** Run Claude Code or Codex on its own subscription, or on any
   model through a gateway: OpenRouter, a company proxy, or a model on your own hardware behind an
   OpenAI- or Anthropic-compatible server (vLLM, llama.cpp, LM Studio, Ollama). Pick per agent in the
@@ -47,6 +48,10 @@ them from anywhere.
 
 - **Tasks from your phone.** Type or attach files; watch live steps, a timer and the agent's
   current browser tab on the task card. Steer a running agent, queue the next message, or stop it.
+- **A task board with a manager.** Put ideas on a board (Backlog, Assigned, In progress, Paused, Review, Done)
+  instead of losing them. One tap has a manager agent plan them, write full prompts for rough sketches (you
+  approve those) and put them in order. Krewd starts a card only when it fits in the machine's memory, one heavy
+  card at a time, and cleans up what a stopped one left running. A list on the phone, columns on the computer.
 - **A live window into the agents' browser.** Watch the exact tab an agent works in, live and
   sized to your screen and your connection, and take over with touch, a trackpad cursor and your keyboard when it needs a hand (a
   CAPTCHA, a choice). Picture-in-picture keeps it on screen inside a chat.

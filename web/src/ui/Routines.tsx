@@ -356,7 +356,7 @@ function RoutineEditor({ existing, part, onClose, onSaved }: { existing: Routine
             <div className="sheet-label">Who</div>
             <CrewPicker engines={engines} selected={engineId} onPick={(e) => { setEngineId(e); setPicks(defaults(e)) }} />
             {existing && engineId !== existing.engine && (
-              <p className="fine accent">The routine's chat moves to this agent: the current agent writes a handover first, and switching back later resumes its own session.</p>
+              <p className="fine accent">The routine's chat moves to this agent, which reads what was done there from Krewd. Switching back later resumes the first agent's own session.</p>
             )}
             {options.length === 0 && <p className="fine">{engine?.name ?? 'This agent'} has not listed its settings yet. They appear here once it has started.</p>}
             <AgentOptions options={options} selected={(o) => picks[o.id] ?? o.current} onPick={(o, v) => setPicks((p) => ({ ...p, [o.id]: v }))}

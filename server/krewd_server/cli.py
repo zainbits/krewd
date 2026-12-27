@@ -17,6 +17,9 @@
     krewd reminders update ID [--at WHEN] [--text T] [--instructions T] [--agent on|off]   change a pending one
     krewd chat history CHAT [--last N] [--after SEQ]     a chat's messages (owner, agents), e.g. after a switch
     krewd chat find [WORDS] [--archived] [--limit N]     earlier chats by title (full ids, to name them in a reply)
+    krewd card done --text T [--keep-running] | needs QUESTION | wait WHAT | progress [N/M] TEXT   a card's chat only
+    krewd board add --text IDEA [--title T] [--project P]    an idea for the owner's task board (into its Backlog)
+    krewd board show [CARD]                              the task board; its manager has more (krewd board --help)
     krewd needs add --key KEY --title T [--source S] [--link URL] [--due WHEN] [--level L]   a Needs you card
     krewd needs list | done KEY | dismiss KEY            the open cards; close one you added
     krewd alert test [--level action|urgent]             the owner's end-to-end test of a notification level
@@ -223,6 +226,97 @@ class CliError(Exception):
     pass
 
 
+SANDBOXED = """your sandbox blocked this command: it cannot reach Krewd on this machine from inside it. Krewd is running.
+Run the same command again, by itself, and ask for it to run outside the sandbox (escalated permissions). If
+that is refused, say so in your reply; do not look for a way around it."""
+
+
+def _board(args: argparse.Namespace) -> int:
+    """`krewd board ...` and `krewd card ...`: what an agent tells the task board."""
+    body = _asker(args, {})
+    if args.cmd == "card":
+        action = args.card_action
+        text = " ".join(args.words) if action != "done" else args.text
+        if action == "progress":
+            first, _, rest = text.partition(" ")
+            n, slash, of = first.partition("/")
+            try:
+                if slash:
+                    body["n"], body["of"], text = float(n), float(of), rest.strip() or first
+            except ValueError:
+                pass  # words with a slash in them, not a count
+            if body.get("of") == 0:
+                raise CliError("N/M: M cannot be 0")
+        body["text"] = text
+        body["keep"] = getattr(args, "keep_running", False)
+    else:
+        action = args.board_action
+        for name in ("card", "cards", "target", "title", "project", "why", "ask", "ram", "gpu", "minutes", "heavy", "full",
+                     "guessed"):
+            value = getattr(args, name, None)
+            if value is not None:
+                body[name] = value
+        if action in ("add", "answer"):
+            body["text"] = _text(args)
+        elif action == "say":
+            body["text"] = args.words
+        elif action == "plan" and (args.prompt or args.prompt_file):
+            args.text, args.file = args.prompt, args.prompt_file
+            body["prompt"] = _text(args)
+    print(call("POST", f"/api/board/says/{action}", body)["text"])
+    return 0
+
+
+def _board_args(sub: Any) -> None:
+    chat = argparse.ArgumentParser(add_help=False)
+    chat.add_argument("--chat-id", dest="from_chat", help="your chat's id, when Krewd cannot tell")
+    board = sub.add_parser("board", help="the owner's task board: add an idea; its manager plans and orders cards")
+    b = board.add_subparsers(dest="board_action", required=True)
+    b.add_parser("show", parents=[chat], help="the board, or one card whole").add_argument("card", nargs="?")
+    add = b.add_parser("add", help="add an idea to the Backlog")
+    _text_args(add)
+    add.add_argument("--title")
+    add.add_argument("--project")
+    plan = b.add_parser("plan", parents=[chat], help="(manager) what a card needs, and its prompt")
+    plan.add_argument("card")
+    plan.add_argument("--title")
+    plan.add_argument("--project")
+    plan.add_argument("--ram", type=float, metavar="GB")
+    plan.add_argument("--gpu", type=float, metavar="GB")
+    plan.add_argument("--minutes", type=int)
+    weight = plan.add_mutually_exclusive_group()
+    weight.add_argument("--heavy", action="store_const", const=True, default=None)
+    weight.add_argument("--light", dest="heavy", action="store_const", const=False)
+    plan.add_argument("--why", help="the line on the card")
+    prompt = plan.add_mutually_exclusive_group()
+    prompt.add_argument("--full", action="store_true", default=None, help="the idea is a full prompt: it starts as written")
+    prompt.add_argument("--prompt")
+    prompt.add_argument("--prompt-file", help="(- for stdin)")
+    plan.add_argument("--guessed", help="what you guessed in the prompt")
+    plan.add_argument("--ask", help="a question to the owner; the card waits for the answer")
+    b.add_parser("order", parents=[chat], help="(manager) the order of the Assigned cards").add_argument("cards", nargs="+")
+    nxt = b.add_parser("next", parents=[chat], help="(manager) the card that starts now, or none")
+    nxt.add_argument("card")
+    nxt.add_argument("--why")
+    stop = b.add_parser("suggest-stop", parents=[chat], help="(manager) which task the owner could stop for a card")
+    stop.add_argument("target")
+    stop.add_argument("--for", dest="card", required=True)
+    stop.add_argument("--why", required=True)
+    answer = b.add_parser("answer", help="(manager) answer the owner on a card")
+    answer.add_argument("card")
+    _text_args(answer)
+    b.add_parser("say", parents=[chat], help="(manager) your line at the top of the board").add_argument("words")
+
+    card = sub.add_parser("card", help="in the chat of a board card: how its work goes")
+    c = card.add_subparsers(dest="card_action", required=True)
+    done = c.add_parser("done", parents=[chat], help="the work is finished: the card moves to Review")
+    done.add_argument("--text", default="", help="one line: what is ready")
+    done.add_argument("--keep-running", action="store_true", help="leave the programs you started running")
+    for name, text in (("needs", "a question only the owner can answer"), ("wait", "a program of yours still works in the "
+                       "background; Krewd wakes you when it ends"), ("progress", "[N/M] TEXT: the line and bar on the card")):
+        c.add_parser(name, parents=[chat], help=text).add_argument("words", nargs="+")
+
+
 def _base() -> tuple[str, str]:
     load_env_file()
     forget_database_urls()  # `krewd secret run` hands this environment to the command it runs
@@ -261,6 +355,8 @@ def call(method: str, path: str, body: dict[str, Any] | None = None, timeout: fl
             detail = "; ".join(_problem(d) for d in detail)
         raise CliError(f"Krewd said {exc.code}: {detail}") from None
     except urllib.error.URLError as exc:
+        if isinstance(exc.reason, PermissionError):  # Codex's sandbox has no network, not even to this machine
+            raise CliError(SANDBOXED) from None
         raise CliError(f"Krewd is not answering on {base} ({exc.reason}). `./master.sh status` in its repo.") from None
 
 
@@ -956,6 +1052,8 @@ def main(argv: list[str] | None = None) -> int:
     prompt.add_argument("--reply", action="store_true", help="its reply to this message comes back to your chat")
     _text_args(prompt)
 
+    _board_args(sub)
+
     side = sub.add_parser("side", help="side sessions and sub-agents of a chat (only when the owner asks)",
                           epilog=SIDE_RULES, formatter_class=argparse.RawDescriptionHelpFormatter)
     sidesub = side.add_subparsers(dest="side_action", required=True)
@@ -1196,6 +1294,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.cmd == "chat" and args.chat_action == "find":
             return _find_chats(args)
+        if args.cmd in ("board", "card"):
+            return _board(args)
         if args.cmd in ("remind", "reminders"):
             return _reminders(args)
         if args.cmd == "needs":

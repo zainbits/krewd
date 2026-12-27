@@ -115,7 +115,7 @@ function ReminderEditor({ existing, onClose }: { existing: Reminder | null; onCl
     const ok = await store.request('Deleting the reminder', 'DELETE', `/api/reminders/${existing.id}`)
     if (ok) onClose()
   }
-  const pickable = sessions.filter((s) => !chats.some((c) => c.id === s.id)).slice(0, 30)
+  const pickable = sessions.filter((s) => !s.manager && !chats.some((c) => c.id === s.id)).slice(0, 30)
 
   return (
     <Dialog title={existing ? 'Reminder' : 'New reminder'} className="routine-editor" onClose={onClose}

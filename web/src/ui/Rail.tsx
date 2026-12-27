@@ -1,5 +1,5 @@
-/** The left rail (on a phone, the bar at the bottom): Krewd, Routines, Browser, Settings (the phone's nav bar), and the connection. */
-import { ChatsCircle, Clock, Globe, SlidersHorizontal } from '@phosphor-icons/react'
+/** The left rail (on a phone, the bar at the bottom): Krewd, Board, Routines, Browser, Settings (the phone's nav bar), and the connection. */
+import { ChatsCircle, Clock, Globe, Kanban, SlidersHorizontal } from '@phosphor-icons/react'
 import { useStore, type Connection } from '../lib/store'
 import { navigate, type Route } from './nav'
 import { CrewFace } from './CrewFace'
@@ -17,6 +17,7 @@ export function ConnectionPill() {
 export function Rail({ route, needs }: { route: Route; needs: number }) {
   const items = [
     { page: 'home', label: 'Krewd', icon: ChatsCircle, path: '/' },
+    { page: 'board', label: 'Board', icon: Kanban, path: '/board' },
     { page: 'routines', label: 'Routines', icon: Clock, path: '/routines' },
     { page: 'browser', label: 'Browser', icon: Globe, path: '/browser' },
     { page: 'settings', label: 'Settings', icon: SlidersHorizontal, path: '/settings' },

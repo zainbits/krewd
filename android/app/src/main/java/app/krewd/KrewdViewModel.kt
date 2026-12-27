@@ -1,6 +1,13 @@
 package app.krewd
 
+import app.krewd.data.Board
+import app.krewd.data.BoardCard
+import app.krewd.data.BoardResources
+import app.krewd.data.CardRef
 import app.krewd.data.ConnLog
+import app.krewd.data.Stage
+import app.krewd.data.StartAnswer
+import app.krewd.data.StopList
 import app.krewd.data.LiveSocket
 import app.krewd.data.StateCache
 import app.krewd.ui.readPhoneLocation
@@ -128,9 +135,10 @@ sealed interface Connection {
 
 object NavTab {
     const val TASKS = 0
-    const val ROUTINES = 1
-    const val BROWSER = 2
-    const val SETTINGS = 3
+    const val BOARD = 1
+    const val ROUTINES = 2
+    const val BROWSER = 3
+    const val SETTINGS = 4
 }
 
 data class UiState(
@@ -220,6 +228,12 @@ data class UiState(
     val reminders: List<Reminder> = emptyList(),
     /** Needs you cards (server alerts.py), open ones only. */
     val needs: List<NeedItem> = emptyList(),
+    /** The task board (server board.py): its state, its cards, and what the computer's memory holds; null: no board. */
+    val board: Board? = null,
+    val cards: List<BoardCard> = emptyList(),
+    val boardResources: BoardResources? = null,
+    /** The card whose page is open. */
+    val openCardId: String? = null,
     /** A Needs you card to scroll to and flash on the Krewd tab (a notification was tapped). */
     val focusNeed: String? = null,
     /** The card just marked Done or dismissed, for the Undo bar on the Krewd tab (a few seconds). */
@@ -245,6 +259,12 @@ data class UiState(
     val logins: List<AgentLogin> = emptyList(),
 ) {
     val openRoutine: Routine? get() = routineDetail?.takeIf { it.id == openRoutineId } ?: routines.firstOrNull { it.id == openRoutineId }
+    fun card(id: String?): BoardCard? = if (id == null) null else cards.firstOrNull { it.id == id }
+    /** The card this chat belongs to, or null. */
+    fun cardOfChat(sessionId: String?): BoardCard? = if (sessionId == null) null else cards.firstOrNull { it.sessionId == sessionId }
+    /** A running heavy card that changes to [card] would wait for, or null when they go at once. */
+    fun heavyBefore(card: BoardCard?): CardRef? =
+        if (card == null || card.stage == Stage.Progress || card.heavy == false) null else board?.heavy?.takeIf { it.id != card.id }
     fun routine(id: String?): Routine? = routines.firstOrNull { it.id == id }
     fun draft(key: String): List<PendingFile> = drafts[key].orEmpty()
     /** Something was shared into Krewd and waits for the owner to pick where it goes (the Share to sheet). */
@@ -280,6 +300,10 @@ private const val NO_TAB_LIVE_MS = 10 * 60_000L
 
 const val NEW_DRAFT = "new"
 
+/** The draft of the board's new-card sheet, and of the sheet that changes a card's idea. */
+const val CARD_DRAFT = "card"
+fun cardEditDraft(cardId: String) = "card-edit-$cardId"
+
 /** Files shared into Krewd from another app before a chat is picked for them (kept like any draft). */
 const val SHARE_DRAFT = "share"
 
@@ -301,6 +325,8 @@ const val MAX_DRAFT_NOTES = 20
 /** A queued message just removed: Undo shows [at] its place in the queue. */
 data class QueueUndo(val sessionId: String, val messageId: String, val at: Int)
 private const val QUEUE_UNDO_MS = 6_000L
+/** The id a new card is saved with, kept until the server has it. */
+private const val CARD_ID_DRAFT = "card-id"
 const val MAX_NOTE_QUOTE = 4000
 
 /** The draft key of the new-task sheet when it starts a side session of [parentId]. */
@@ -736,9 +762,10 @@ class KrewdViewModel(private val app: Application) {
         _state.update {
             it.copy(
                 engines = snap.state.engines, sessions = snap.sessions, routines = snap.routines,
-                reminders = snap.reminders, needs = snap.needs,
+                reminders = snap.reminders, needs = snap.needs, board = snap.board, cards = snap.cards,
             )
         }
+        keepBoard(kept)
         rawSessions.clear()
         kept.optJSONArray("sessions").objects().forEach { o -> o.optString("id").takeIf { it.isNotEmpty() }?.let { rawSessions[it] = o } }
         connLog.add("restored", "sessions" to snap.sessions.size)
@@ -748,6 +775,16 @@ class KrewdViewModel(private val app: Application) {
     /** The sessions as the server sent them (snapshot, then `session` events), for the copy kept on the phone. */
     private val rawSessions = java.util.concurrent.ConcurrentHashMap<String, JSONObject>()
     @Volatile private var keptSnapshot: JSONObject? = null
+    /** The board and its cards as the server sent them, for the same copy. */
+    @Volatile private var rawBoard: JSONObject? = null
+    private val rawCards = java.util.concurrent.ConcurrentHashMap<String, JSONObject>()
+
+    private fun keepBoard(snapshot: JSONObject) {
+        val o = snapshot.optJSONObject("board")
+        rawBoard = o?.optJSONObject("board")
+        rawCards.clear()
+        o?.optJSONArray("cards").objects().forEach { c -> rawCards[c.optString("id")] = c }
+    }
 
     /** Keeps the lists for the next start (the snapshot with the sessions as they are now). Off the main thread. */
     private fun saveCache() {
@@ -755,6 +792,9 @@ class KrewdViewModel(private val app: Application) {
         val copy = JSONObject(base.toString())
         val order = _state.value.sessions.mapNotNull { rawSessions[it.id] }
         copy.put("sessions", org.json.JSONArray(order))
+        rawBoard?.let { b ->
+            copy.put("board", JSONObject().put("board", b).put("cards", org.json.JSONArray(_state.value.cards.mapNotNull { rawCards[it.id] })))
+        }
         cache.saveState(copy)
     }
 
@@ -770,13 +810,15 @@ class KrewdViewModel(private val app: Application) {
         keptSnapshot = snap.raw
         rawSessions.clear()
         snap.raw.optJSONArray("sessions").objects().forEach { o -> o.optString("id").takeIf { it.isNotEmpty() }?.let { rawSessions[it] = o } }
+        keepBoard(snap.raw)
         syncPrefs(client, snap.prefs)
         val sessions = snap.sessions.filterNot { it.id == _state.value.pendingDelete?.id }
         _state.update {
             it.copy(
                 engines = snap.state.engines, sessions = sessions, approvals = snap.approvals, secrets = snap.secrets,
                 asks = snap.asks, proposals = snap.proposals, archived = null, routines = snap.routines,
-                reminders = snap.reminders, needs = snap.needs,
+                reminders = snap.reminders, needs = snap.needs, board = snap.board, cards = snap.cards,
+                openCardId = it.openCardId?.takeIf { id -> snap.cards.any { c -> c.id == id } },
             )
         }
         afterLoad(client, sessions)
@@ -1089,6 +1131,18 @@ class KrewdViewModel(private val app: Application) {
                 val id = event.payload.optString("id")
                 val reminder = if (event.payload.optBoolean("deleted")) null else runCatching { Reminder.from(event.payload) }.getOrNull()
                 _state.update { s -> s.copy(reminders = Reminder.sorted(s.reminders.filterNot { it.id == id } + listOfNotNull(reminder))) }
+            }
+            "board" -> {
+                rawBoard = event.payload
+                _state.update { it.copy(board = Board.from(event.payload)) }
+            }
+            "card" -> {
+                val id = event.payload.optString("id")
+                if (event.payload.optBoolean("deleted")) cardGone(id)
+                else {
+                    rawCards[id] = event.payload
+                    keepCard(BoardCard.from(event.payload))
+                }
             }
             "prompts" -> event.payload.optJSONArray("prompts")?.let { setSavedPrompts(it.strings()) }
             "chat_deleted" -> chatGone(event.payload.optString("id"))
@@ -1425,7 +1479,7 @@ class KrewdViewModel(private val app: Application) {
         }
     }
 
-    fun navigate(tab: Int) = _state.update { it.copy(navTab = tab, settingsPage = it.settingsPage.takeIf { _ -> tab == NavTab.SETTINGS }) }
+    fun navigate(tab: Int) = _state.update { it.copy(navTab = tab, openCardId = null, settingsPage = it.settingsPage.takeIf { _ -> tab == NavTab.SETTINGS }) }
 
     /** Opens Settings > Chats & storage (also from the Krewd tab's Archived link). */
     fun openChatsStorage() = _state.update { it.copy(navTab = NavTab.SETTINGS, settingsPage = SETTINGS_CHATS) }
@@ -1475,6 +1529,140 @@ class KrewdViewModel(private val app: Application) {
         } catch (e: Exception) {
             // Offline: the page keeps what it has; the loop reloads it on reconnect.
         }
+    }
+
+    // the task board
+
+    /** An answer that arrives after a newer event does not undo it. */
+    private fun keepCard(card: BoardCard) = _state.update { s ->
+        val had = s.card(card.id)
+        if (had != null && had.updatedAt > card.updatedAt) s else s.copy(cards = s.cards.filterNot { it.id == card.id } + card)
+    }
+
+    private fun cardGone(id: String) {
+        rawCards.remove(id)
+        _state.update { s -> s.copy(cards = s.cards.filterNot { it.id == id }, openCardId = s.openCardId.takeUnless { it == id }) }
+    }
+
+    fun openCard(id: String) = _state.update { it.copy(openCardId = id) }
+    /** A card's page from its chat: Back goes on to where the chat was opened from. */
+    fun openCardPage(id: String) {
+        if (_state.value.openSessionId != null) closeSession()
+        openCard(id)
+    }
+    fun closeCard() = _state.update { it.copy(openCardId = null) }
+
+    /** What a tap on a card opens: its chat once it has one, else its page. */
+    fun openCardOrChat(card: BoardCard) = if (card.sessionId != null) openSession(card.sessionId) else openCard(card.id)
+
+    /** The memory at the top of the board: asked while it is on screen. */
+    fun loadBoardResources() {
+        if (_state.value.board == null) return
+        request({ it.boardResources() }) { result, _ -> if (result != null) _state.update { it.copy(boardResources = result) } }
+    }
+
+    /**
+     * Saves the new card's sheet. Its text and files stay in the draft until the server has them, and the same card
+     * is not added twice when an answer got lost (the id waits with the draft).
+     */
+    fun addCard(text: String, project: String?, urgent: Boolean, assign: Boolean, done: (BoardCard?) -> Unit) {
+        val files = _state.value.draft(CARD_DRAFT).filter { it.uploadId != null }
+        val clientId = prefs.textDraft(CARD_ID_DRAFT).ifBlank { UUID.randomUUID().toString().also { prefs.setTextDraft(CARD_ID_DRAFT, it) } }
+        request({ it.addCard(Refs.outgoing(text, files, emptyList()), project, urgent, assign, files.mapNotNull { f -> f.uploadId }, clientId) }) { card, problem ->
+            if (card != null) {
+                prefs.setTextDraft(CARD_ID_DRAFT, "")
+                prefs.setTextDraft(CARD_DRAFT, "")
+                clearDraft(CARD_DRAFT)
+                keepCard(card)
+            } else toast(problem ?: "The card could not be saved")
+            done(card)
+        }
+    }
+
+    /** Puts a card's idea and files into a draft of their own, for the sheet that changes them. */
+    fun startCardEdit(card: BoardCard) {
+        val key = cardEditDraft(card.id)
+        // A file it already has goes back by its path, which is how the server knows it.
+        val files = card.files.map { PendingFile(synchronized(this) { nextLocalId++ }, it.name, it.size, uploadId = it.path, mime = it.mime) }
+        clearDraft(key)
+        prefs.setTextDraft(key, Refs.incoming(card.idea, files.map { it.localId }, emptyList(), emptyList()).first)
+        updateDraft(key) { files }
+    }
+
+    fun endCardEdit(id: String) {
+        prefs.setTextDraft(cardEditDraft(id), "")
+        clearDraft(cardEditDraft(id))
+    }
+
+    fun saveCardEdit(id: String, text: String, done: (Boolean) -> Unit) {
+        val files = _state.value.draft(cardEditDraft(id)).filter { it.uploadId != null }
+        val body = JSONObject().put("idea", Refs.outgoing(text, files, emptyList()))
+            .put("attachments", org.json.JSONArray(files.mapNotNull { it.uploadId }))
+        editCard(id, body) { ok ->
+            if (ok) endCardEdit(id)
+            done(ok)
+        }
+    }
+
+    fun editCard(id: String, changes: JSONObject, done: (Boolean) -> Unit = {}) = onCard(done) { it.editCard(id, changes) }
+
+    /** One change to a card: the answer is kept, a problem is said. */
+    private fun onCard(done: (Boolean) -> Unit = {}, block: (KrewdApi) -> BoardCard) = request(block) { card, problem ->
+        if (card != null) keepCard(card) else toast(problem ?: "That did not work")
+        done(card != null)
+    }
+
+    /** Moves a card at once on screen; when the server refuses, it goes back. In progress is [startCard]. */
+    fun moveCard(id: String, stage: Stage, placed: Boolean = false, before: String? = null) {
+        val was = _state.value.card(id) ?: return
+        if (was.stage != Stage.Progress) {
+            val there = _state.value.cards.filter { it.stage == stage && it.id != id }.sortedBy { it.position }
+            val at = there.indexOfFirst { it.id == before }
+            val position = when {
+                placed && at == 0 -> there[0].position - 1
+                placed && at > 0 -> (there[at - 1].position + there[at].position) / 2
+                placed || stage == Stage.Assigned -> (there.lastOrNull()?.position ?: 0.0) + 1
+                else -> (there.firstOrNull()?.position ?: 0.0) - 1
+            }
+            keepCard(was.copy(stage = stage, position = position, byOwner = placed && stage == Stage.Assigned))
+        }
+        onCard({ ok -> if (!ok) keepCard(was) }) { it.moveCard(id, stage, placed, before) }
+    }
+
+    /** Starts a card, or says why it should wait ([StartAnswer.check]); null when it could not be asked. */
+    fun startCard(id: String, how: String?, done: (StartAnswer?) -> Unit) = request({ it.startCard(id, how) }) { answer, problem ->
+        if (answer != null) keepCard(answer.card) else toast(problem ?: "The card could not start")
+        done(answer)
+    }
+
+    fun pauseCard(id: String) = onCard { it.pauseCard(id) }
+    fun approveCard(id: String, done: (Boolean) -> Unit = {}) = onCard(done) { it.approveCard(id) }
+    fun replyCard(id: String, text: String, done: (Boolean) -> Unit) = onCard(done) { it.replyCard(id, text) }
+
+    fun deleteCard(id: String) = act { client ->
+        client.deleteCard(id)
+        cardGone(id)
+    }
+
+    fun cardStops(id: String, ask: Boolean, done: (StopList?, String?) -> Unit) = request({ it.cardStops(id, ask) }, done)
+
+    fun stopFor(id: String, sessionId: String, done: (StartAnswer?) -> Unit) = request({ it.stopFor(id, sessionId) }) { answer, problem ->
+        if (answer != null) keepCard(answer.card) else toast(problem ?: "It could not be stopped")
+        done(answer)
+    }
+
+    fun sweepBoard() = act { it.sweepBoard() }
+    fun compactManager() = act { it.compactManager(); _state.update { s -> s.copy(message = "The manager is compacting") } }
+    fun freshManager() = act { it.freshManager(); _state.update { s -> s.copy(message = "The manager starts fresh from the board") } }
+
+    fun boardSettings(changes: JSONObject) = act { client ->
+        val board = client.boardSettings(changes)
+        _state.update { it.copy(board = board) }
+    }
+
+    fun switchBoard(engine: String, running: String, done: () -> Unit) = request({ it.switchBoard(engine, running) }) { board, problem ->
+        if (board != null) _state.update { it.copy(board = board) } else toast(problem ?: "The board could not switch")
+        done()
     }
 
     // reminders
@@ -2207,7 +2395,8 @@ class KrewdViewModel(private val app: Application) {
      * retries with the same client id, so it is never stored twice. Only a refusal by the server marks it
      * "Not sent" for [resend].
      */
-    fun send(text: String, delivery: String?, voice: Boolean = false, sessionId: String? = null) {
+    /** [whenSent]: in the chat of a card that is not in progress, "free" (when the heavy card is done) or "now". */
+    fun send(text: String, delivery: String?, voice: Boolean = false, sessionId: String? = null, whenSent: String? = null) {
         val id = sessionId ?: _state.value.openSessionId ?: return
         val files = _state.value.draft(id)
         val chats = _state.value.chatsOf(id)
@@ -2222,6 +2411,7 @@ class KrewdViewModel(private val app: Application) {
             chats = chats,
             notes = _state.value.notesOf(id).map { it.copy(note = Refs.outgoing(it.note, files, chats)) },
             voice = voice,
+            whenSent = whenSent,
         )
         // Into the outbox first, then out of the draft: the files and text are never only in memory.
         updateOutbox { it + message }
@@ -2280,7 +2470,7 @@ class KrewdViewModel(private val app: Application) {
             try {
                 client.send(
                     message.sessionId, message.text, message.files.mapNotNull { it.uploadId }, message.tabs,
-                    message.delivery, message.clientId, message.chats, message.notes, message.voice, message.edits,
+                    message.delivery, message.clientId, message.chats, message.notes, message.voice, message.edits, message.whenSent,
                 )
                 attempt = 0
                 updateOutbox { list -> list.map { if (it.clientId == message.clientId) it.copy(sent = true) else it } }

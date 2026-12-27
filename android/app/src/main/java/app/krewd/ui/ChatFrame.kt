@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -165,7 +166,7 @@ fun rememberChatTop(chatId: String?, list: LazyListState): ChatTop {
 
 /** Back, the chat's title (opens This chat) and, for a chat started from another one, the way to that. */
 @Composable
-fun ChatTopPills(visible: Boolean, title: String, parent: String?, onBack: () -> Unit, onTitle: (() -> Unit)?, onParent: () -> Unit, modifier: Modifier = Modifier) {
+fun ChatTopPills(visible: Boolean, title: String, parent: String?, onBack: () -> Unit, onTitle: (() -> Unit)?, onParent: () -> Unit, modifier: Modifier = Modifier, end: (@Composable () -> Unit)? = null) {
     AnimatedVisibility(
         visible = visible,
         enter = fadeIn() + slideInVertically { -it / 2 },
@@ -175,11 +176,18 @@ fun ChatTopPills(visible: Boolean, title: String, parent: String?, onBack: () ->
         Column {
             LiquidRow(Modifier.fillMaxWidth()) {
                 KrewdIconPill(onClick = onBack, icon = R.drawable.ic_chevron_left_24, contentDescription = "Back")
-                KrewdPill(onClick = onTitle, enabled = onTitle != null, modifier = Modifier.weight(1f, fill = false).semantics { contentDescription = "$title. Chat options" }) {
-                    Text(
-                        title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 18.dp),
-                    )
+                val name: @Composable (Modifier) -> Unit = { room ->
+                    KrewdPill(onClick = onTitle, enabled = onTitle != null, modifier = room.semantics { contentDescription = "$title. Chat options" }) {
+                        Text(
+                            title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 18.dp),
+                        )
+                    }
+                }
+                // [end] (a card's stage) stands at the far end; the title takes what is left.
+                if (end == null) name(Modifier.weight(1f, fill = false)) else {
+                    Box(Modifier.weight(1f)) { name(Modifier) }
+                    end()
                 }
             }
             if (parent != null) KrewdPill(

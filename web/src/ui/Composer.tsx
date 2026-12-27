@@ -105,6 +105,13 @@ export function Composer(props: {
   sheet?: boolean
   below?: ReactNode
   lead?: ReactNode
+  /** In place of Send: more than one way to send (a new card's Assign and Backlog; a card's changes now or when free).
+   *  A click tells [onSend] its id as the delivery; Enter is the main one. */
+  choices?: { id: string; label: string; main?: boolean; hint?: string }[]
+  /** Said over the row once there is something to send (why there are [choices]); without it they always show. */
+  choiceNote?: string
+  /** No @ suggestions: a card's idea takes files only. */
+  noChats?: boolean
   /** Right before Send. */
   aside?: ReactNode
   /** The caret went into one of its texts. */
@@ -215,7 +222,7 @@ export function Composer(props: {
     if (!suggest) return []
     if (suggest.kind === 'chat') {
       return sessions
-        .filter((s) => s.id !== props.excludeChat && !placed.has(`chat:${s.id}`))
+        .filter((s) => !s.manager && s.id !== props.excludeChat && !placed.has(`chat:${s.id}`))
         .filter((s) => !suggest.query || s.title.toLowerCase().includes(suggest.query))
         .slice(0, 8)
         .map((s) => ({ key: s.id, session: s }))
@@ -226,9 +233,10 @@ export function Composer(props: {
       .map((c) => ({ key: c.name, command: c }))
   }, [suggest, sessions, props.commands, placed, props.excludeChat])
 
+  const suggestHere = () => { const s = suggestAt(area.current?.before() ?? ''); return s?.kind === 'chat' && props.noChats ? null : s }
   const onText = (text: string) => {
     setDraft((d) => ({ ...d, text }))
-    setSuggest(suggestAt(area.current?.before() ?? ''))
+    setSuggest(suggestHere())
     setPick(0)
   }
 
@@ -261,7 +269,8 @@ export function Composer(props: {
   const stop = busy && !hasDraft && !props.canSendEmpty && !!props.onStop
   const canSend = stop || ((hasDraft || props.canSendEmpty) && !uploading && !refused && !sending && (changed || !!edit?.passed))
 
-  const send = async () => {
+  const choices = props.choices && (hasDraft || props.canSendEmpty || !props.choiceNote) ? props.choices : null
+  const send = async (choice = choices?.find((c) => c.main)?.id) => {
     // On a phone the keyboard stays open only if it was.
     const typing = !isTouch() || !!(document.activeElement as HTMLElement | null)?.isContentEditable
     if (stop) return props.onStop?.()
@@ -269,7 +278,7 @@ export function Composer(props: {
     setSending(true)
     try {
       const out = outgoing(draft.text, draft.uploads, draft.chats, notes)
-      const ok = await props.onSend(out.text, out.uploads.map(({ key: _k, ...u }) => u), out.chats, busy ? delivery : null, out.notes)
+      const ok = await props.onSend(out.text, out.uploads.map(({ key: _k, ...u }) => u), out.chats, choice ?? (busy ? delivery : null), out.notes)
       if (ok !== false) {
         setDraft({ text: '', uploads: [], chats: [] })
         clearDraft(draftId)
@@ -371,13 +380,14 @@ export function Composer(props: {
         placeholder={props.placeholder}
         onChange={onText}
         onKeyDown={onKey}
-        onCaret={(key) => { if (!key || ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) setSuggest(suggestAt(area.current?.before() ?? '')) }}
+        onCaret={(key) => { if (!key || ['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) setSuggest(suggestHere()) }}
         onFocus={() => { field.current = null }}
         onFiles={(files) => addFiles(files, area.current)}
         renderRef={(kind, key) => renderRef(kind, key, () => removeRef(kind, key))}
         onLines={setLines}
       />
       {props.below}
+      {choices && props.choiceNote && <p className="choice-note small muted">{props.choiceNote}</p>}
       <div className="composer-row">
         {props.lead ?? <Popover open={addOpen} onClose={() => setAddOpen(false)} placement="up-start"
           trigger={<IconButton label="Add a photo or files" active={addOpen} className={addOpen ? 'turned' : ''} onClick={() => setAddOpen(!addOpen)}><Plus /></IconButton>}>
@@ -404,7 +414,9 @@ export function Composer(props: {
         )}
         {edit && !edit.passed && !isTouch() && <span className="keys small muted nowrap"><kbd>Esc</kbd> cancel · <kbd>{ENTER}</kbd> save</span>}
         {props.aside}
-        {edit ? (
+        {choices ? choices.map((c) => (
+          <button key={c.id} className={cx('send wide choice', c.main && canSend && 'on')} disabled={!canSend} onMouseDown={(e) => e.preventDefault()} onClick={() => void send(c.id)} title={uploading ? 'Waiting for the upload' : c.hint}>{c.label}</button>
+        )) : edit ? (
           <button className={`send wide${canSend ? ' on' : ''}`} disabled={!canSend} onMouseDown={(e) => e.preventDefault()} onClick={() => void send()}
             title={refused ? 'Remove the file that could not be uploaded' : uploading ? 'Waiting for the upload' : !changed && !edit.passed ? 'Nothing changed yet' : undefined}>
             {edit.passed ? <><ArrowUp weight="bold" /> Send</> : <><Check weight="bold" /> Save</>}

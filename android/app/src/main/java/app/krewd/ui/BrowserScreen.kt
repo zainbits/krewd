@@ -549,7 +549,7 @@ private fun AllTabs(state: UiState, actions: TabActions, onNew: () -> Unit, onDi
 @Composable
 private fun ChatPicker(state: UiState, title: String, onDismiss: () -> Unit, onPick: (String) -> Unit) {
     val current = state.sessions.firstOrNull { it.id == state.lastSessionId }
-    val others = state.sessions.filter { it.id != current?.id }.take(8)
+    val others = state.sessions.filter { it.id != current?.id && !it.manager }.take(8)
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp))
         if (current == null && others.isEmpty()) {

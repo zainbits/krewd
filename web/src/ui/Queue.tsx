@@ -110,7 +110,7 @@ export function Queue({ chatId, rows, busy }: { chatId: string; rows: Waiting[];
   if (undoRow) list.splice(Math.min(removed!.at, list.length), 0, undoRow)
   return (
     <div className="queue">
-      <div className="queue-head"><Hourglass /> {rows.length === 0 ? 'Nothing waits' : `${count(rows.length, 'message')} ${rows.length === 1 ? 'waits' : 'wait'} · ${busy ? 'sent when this turn ends' : 'sending'}`}</div>
+      <div className="queue-head"><Hourglass /> {rows.length === 0 ? 'Nothing waits' : `${count(rows.length, 'message')} ${rows.length === 1 ? 'waits' : 'wait'} · ${rows.some((r) => r.item?.parked) ? 'sent when its card goes on' : busy ? 'sent when this turn ends' : 'sending'}`}</div>
       <div className="queue-list">{list}</div>
     </div>
   )

@@ -252,7 +252,7 @@ private fun ReminderEditor(state: UiState, viewModel: KrewdViewModel, existing: 
                                 Text("Attach chat")
                             }
                             DropdownMenu(expanded = pickChat, onDismissRequest = { pickChat = false }) {
-                                state.sessions.filter { s -> chats.none { it.id == s.id } }.take(30).forEach { s ->
+                                state.sessions.filter { s -> !s.manager && chats.none { it.id == s.id } }.take(30).forEach { s ->
                                     DropdownMenuItem(
                                         text = { Text(s.title.ifBlank { "Untitled" }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                         onClick = { pickChat = false; chats.add(Reminder.ChatChip(s.id, s.title.ifBlank { "Untitled" })) },
@@ -344,10 +344,19 @@ private fun ReminderResult(r: Reminder, viewModel: KrewdViewModel, online: Boole
 /** The message Krewd starts a reminder's agent with, in its chat: "Reminder: <text>", the whole prompt on a tap. */
 @Composable
 fun ReminderRunRow(item: UserItem) {
-    var open by remember { mutableStateOf(false) }
     val lines = item.text.lines()
     val start = lines.indexOfFirst { it.trim() == "Reminder:" }
     val what = if (start >= 0) lines.drop(start + 1).takeWhile { it.isNotBlank() }.joinToString(" ") else ""
+    FoldedPrompt(item, R.drawable.ic_bell_24, "Reminder" + if (what.isNotEmpty()) ": $what" else "")
+}
+
+/** What Krewd itself says to a card's agent or the board's manager, in their chats: one line, the whole prompt on a tap. */
+@Composable
+fun BoardPromptRow(item: UserItem) = FoldedPrompt(item, R.drawable.ic_nav_board_24, item.routineTitle ?: "From the board")
+
+@Composable
+private fun FoldedPrompt(item: UserItem, icon: Int, title: String) {
+    var open by remember { mutableStateOf(false) }
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.secondaryContainer,
@@ -356,9 +365,9 @@ fun ReminderRunRow(item: UserItem) {
     ) {
         Column(Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(painterResource(R.drawable.ic_bell_24), contentDescription = null, tint = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.size(18.dp))
+                Icon(painterResource(icon), contentDescription = null, tint = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.size(18.dp))
                 Text(
-                    "Reminder" + if (what.isNotEmpty()) ": $what" else "",
+                    title,
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                     maxLines = if (open) Int.MAX_VALUE else 2,

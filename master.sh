@@ -103,6 +103,11 @@ doctor() {
   [[ -n "$(conf KREWD_DATABASE_URL '')" ]] && ok "KREWD_DATABASE_URL is set" || bad "KREWD_DATABASE_URL is not set" "./master.sh setup"
 
   say "${B}Server code${N}"
+  local services; services="$(conf KREWD_SERVICES_FILE '')"; services="${services/#\~/$HOME}"
+  if [[ -n "$services" ]]; then
+    if uvrun python -c 'import sys; from pathlib import Path; from krewd_server.resources import load_services; s = load_services(Path(sys.argv[1])); sys.exit(not (s.sessions or s.ports))' "$services" 2>/dev/null; then ok "services the task board never closes ($services)"
+    else bad "KREWD_SERVICES_FILE cannot be read, or names no service: $services" "fix the file or the path in $ENV_FILE (deploy/krewd.env.example)"; fi
+  fi
   if [[ -n "$(find_uv)" ]] && uvrun python -c "import krewd_server" 2>/dev/null; then ok "Python environment"; else bad "server environment is not installed" "cd server && uv sync"; fi
   if [[ -f "$CONFIG_DIR/engines.toml" ]] && [[ -n "$(find_uv)" ]]; then
     while IFS=$'\t' read -r id status cmd; do
@@ -290,6 +295,8 @@ PY
     || warn "$workdir/AGENTS.md has an older Krewd section (no reminders)" "add the Reminders rules from deploy/agents-section.md"
   grep -qs "krewd phone" "$workdir/AGENTS.md" && ok "Krewd's agent instructions cover phone control" \
     || warn "$workdir/AGENTS.md has an older Krewd section (no phone control)" "add the Phone control rule from deploy/agents-section.md"
+  grep -qs "krewd card" "$workdir/AGENTS.md" && ok "Krewd's agent instructions cover the task board" \
+    || warn "$workdir/AGENTS.md has an older Krewd section (no task board; agents no longer write handovers)" "replace the 'One chat, several agents' rule with the ones in deploy/agents-section.md"
   [[ "$(readlink -f "$HOME/.local/bin/krewd" 2>/dev/null)" == "$(readlink -f "$REPO/deploy/krewd-cli.sh")" ]] && ok "krewd command (~/.local/bin/krewd)" \
     || warn "the krewd command is not installed" "./master.sh setup (links ~/.local/bin/krewd to deploy/krewd-cli.sh)"
   [[ -e "$HOME/.agents/skills/browser-harness" ]] && ok "browser-harness skill is installed" \

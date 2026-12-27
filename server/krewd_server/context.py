@@ -57,3 +57,14 @@ def shown(usage: dict[str, Any] | None, limit: int | None) -> dict[str, Any] | N
     if limit is None or not isinstance(size, (int, float)) or size <= limit:
         return usage
     return {**usage, "size": limit}  # type: ignore[dict-item]
+
+
+def codex_env(env: dict[str, str], limit: int) -> dict[str, str]:
+    """The environment of a Codex process that compacts at `limit`: Codex has no limit per chat, only one for the whole
+    process (codex-acp 2.16 reads CODEX_CONFIG at start), so the board's manager runs in a process of its own."""
+    try:
+        config = json.loads(env.get("CODEX_CONFIG") or "{}")
+    except ValueError:
+        config = {}
+    return {"CODEX_CONFIG": json.dumps({**(config if isinstance(config, dict) else {}),
+                                        "model_auto_compact_token_limit": limit})}

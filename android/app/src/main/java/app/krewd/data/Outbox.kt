@@ -28,6 +28,8 @@ data class OutgoingMessage(
     val voice: Boolean = false,
     /** The queued message this saves an edit of. */
     val edits: String? = null,
+    /** In a card's chat: "free" (first in line while a heavy card runs) or "now"; null: the server decides. */
+    val whenSent: String? = null,
 ) {
     val ready: Boolean get() = files.all { it.uploadId != null }
 }
@@ -90,6 +92,7 @@ class OutboxStore(private val context: Context) {
         .put("delivery", m.delivery ?: JSONObject.NULL).put("failed", m.failed)
         .put("chats", JSONArray(m.chats.map { it.toJson() })).put("notes", JSONArray(m.notes.map { it.toJson() }))
         .put("voice", m.voice).put("edits", m.edits ?: JSONObject.NULL)
+        .put("when", m.whenSent ?: JSONObject.NULL)
 
     private fun messageFrom(o: JSONObject) = OutgoingMessage(
         clientId = o.getString("client_id"),
@@ -103,6 +106,7 @@ class OutboxStore(private val context: Context) {
         notes = ReplyNote.list(o.optJSONArray("notes")),
         voice = o.optBoolean("voice"),
         edits = o.optStringOrNull("edits"),
+        whenSent = o.optStringOrNull("when"),
     )
 
     private fun fileJson(f: PendingFile) = JSONObject().put("local_id", f.localId).put("name", f.name)

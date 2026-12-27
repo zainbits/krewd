@@ -195,6 +195,10 @@ data class SessionInfo(
     val unread: Boolean = false,
     /** When the chat began (ISO time); null from an older server. */
     val createdAt: String? = null,
+    /** The card this is the chat of (the task board), or null. */
+    val cardId: String? = null,
+    /** The board manager's own chat: opened from the board, never listed. */
+    val manager: Boolean = false,
 ) {
     val isSide: Boolean get() = parentId != null
 
@@ -248,6 +252,8 @@ data class SessionInfo(
                 waitingOn = o.optJSONArray("waiting_on").strings(),
                 unread = o.optBoolean("unread"),
                 createdAt = o.optStringOrNull("created_at"),
+                cardId = o.optStringOrNull("card_id"),
+                manager = o.optBoolean("manager"),
             )
         }
     }
@@ -686,6 +692,9 @@ data class Snapshot(
     val routines: List<Routine>,
     val reminders: List<Reminder>,
     val needs: List<NeedItem>,
+    /** The task board and its cards; null from a server without one. */
+    val board: Board?,
+    val cards: List<BoardCard>,
     val prefs: JSONObject,
 )
 

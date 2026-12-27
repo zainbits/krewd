@@ -21,6 +21,8 @@ data class UserItem(
     val state: String? = null,
     /** It waits above the composer for the running turn (queued while one ran), not in the chat. */
     val waits: Boolean = false,
+    /** In a card's chat: it waits for the card's turn on the board, not for this chat's turn. */
+    val parked: Boolean = false,
     val how: String? = null,
     /** Set when Krewd sent it, not the owner: "routine" (a run of a routine) or "compact". */
     val purpose: String? = null,
@@ -67,7 +69,7 @@ data class ProposalItem(override val key: String, val proposal: Proposal) : Chat
 /** A question an agent asked the owner (`krewd ask`); later events for it (the answer) replace the row. */
 data class AskItem(override val key: String, val ask: AgentAsk) : ChatItem
 
-/** The chat moved to another agent; [summary] is the handover the previous agent wrote. */
+/** The chat moved to another agent; [summary]: before 0.66 the previous agent wrote a handover. */
 data class SwitchItem(override val key: String, val fromName: String, val toName: String, val summary: String?) : ChatItem
 
 data class TextItem(
@@ -275,6 +277,7 @@ class Timeline {
                     delivery = p.optStringOrNull("delivery") ?: item.delivery,
                     // Queued again (a steer that came too late): it now waits for the next turn.
                     waits = state == "queued" || item.waits,
+                    parked = p.optBoolean("parked"),
                 )
                 when {
                     // A message that waited joins the chat where it was sent to the agent (or stopped), not where

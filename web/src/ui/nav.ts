@@ -1,8 +1,9 @@
-/** The app's pages as addresses (/, /new, /chat/<id>, /routines[/<id>], /browser[/<tab id>], /settings[/chats|/usage]), with the browser's history. */
+/** The app's pages as addresses (/, /new, /chat/<id>, /board[/<card id>], /routines[/<id>], /browser[/<tab id>], /settings[/chats|/usage]), with the browser's history. */
 import { useSyncExternalStore } from 'react'
 
 export type Route =
   | { page: 'home'; chat: string | null; compose?: boolean } // compose: the new task, a page of its own on a phone
+  | { page: 'board'; card: string | null }
   | { page: 'routines'; routine: string | null }
   | { page: 'browser'; tab: string | null }
   | { page: 'settings'; sub: 'chats' | 'usage' | null }
@@ -10,6 +11,8 @@ export type Route =
 export function parse(path: string): Route {
   const chat = /^\/chat\/([0-9a-f-]{36})\/?$/i.exec(path)
   if (chat) return { page: 'home', chat: chat[1].toLowerCase() }
+  const board = /^\/board(?:\/([0-9a-f-]{36}))?\/?$/i.exec(path)
+  if (board) return { page: 'board', card: board[1]?.toLowerCase() ?? null }
   const routine = /^\/routines(?:\/([0-9a-f-]{36}))?\/?$/i.exec(path)
   if (routine) return { page: 'routines', routine: routine[1]?.toLowerCase() ?? null }
   const browser = /^\/browser(?:\/([0-9A-Za-z_-]{1,64}))?\/?$/.exec(path)

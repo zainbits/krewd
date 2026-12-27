@@ -141,7 +141,7 @@ private fun ColumnScope.AgentTab(state: UiState, viewModel: KrewdViewModel, sess
             onDismissRequest = { switchTo = null },
             title = { Text("Switch to $next?") },
             text = {
-                Text("$current writes a short handover, then $next continues in this chat. Each agent keeps its own session: switching back resumes it and briefs it on what it missed.")
+                Text("$next continues in this chat. It reads what was said and done here from Krewd, so $current does not have to be working. Switching back later resumes its own session.")
             },
             confirmButton = { TextButton(onClick = { switchTo = null; viewModel.switchEngine(session.id, target) }) { Text("Switch") } },
             dismissButton = { TextButton(onClick = { switchTo = null }) { Text("Cancel") } },

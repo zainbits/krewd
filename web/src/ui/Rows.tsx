@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowsClockwise, BellSimpleRinging, CalendarBlank, Check, Checks, ChatsCircle, DownloadSimple, File as FileIcon, Globe, Microphone, Quotes, ArrowsLeftRight, Eye,
-  ArrowBendDownRight, CaretRight,
+  ArrowBendDownRight, CaretRight, Kanban,
 } from '@phosphor-icons/react'
 import type { ChatItem } from '../lib/timeline'
 import type { ChatRef, EngineInfo, FileRef } from '../lib/models'
@@ -58,7 +58,7 @@ function ChatChips({ chats }: { chats: ChatRef[] }) {
 
 /** The owner's text as Markdown, with its files and chats where they placed them: pictures, file and chat chips in the
  *  line. */
-function OwnText({ text, files, chats }: { text: string; files: FileRef[]; chats: ChatRef[] }) {
+export function OwnText({ text, files, chats }: { text: string; files: FileRef[]; chats: ChatRef[] }) {
   const refs = useMemo((): TypedRefs => {
     const pics = files.filter((f) => f.path && isPicture(f))
     const all = pics.map((f) => ({ path: `/api/attachments/${encodeURIComponent(baseName(f.path))}`, name: f.name }))
@@ -170,6 +170,17 @@ function ReminderRun({ item }: { item: Extract<ChatItem, { type: 'user' }> }) {
   )
 }
 
+/** What Krewd itself says to a card's agent or the board's manager: folded to one line, the whole prompt on a click. */
+function BoardPrompt({ item }: { item: Extract<ChatItem, { type: 'user' }> }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <button className="routine-run" onClick={() => setOpen(!open)}>
+      <div className="row-head"><Kanban /> <span className="grow">{item.meta?.title ?? 'From the board'}</span><span className="muted small">{item.state === 'queued' ? 'Queued' : item.state === 'cancelled' ? 'Not run' : open ? 'Hide' : 'Details'}</span></div>
+      {open && <div className="run-text">{item.text}</div>}
+    </button>
+  )
+}
+
 function FromChat({ item }: { item: Extract<ChatItem, { type: 'user' }> }) {
   const m = item.meta ?? {}
   const sessions = useStore((s) => s.sessions)
@@ -222,6 +233,7 @@ function Files({ itemKey, files: given }: { itemKey: string; files: FileRef[] })
   )
 }
 
+/** The chat moved to another agent. Before 0.66 the agent that left wrote a handover (`summary`): behind a click. */
 function SwitchRow({ item }: { item: Extract<ChatItem, { type: 'switch' }> }) {
   const [open, setOpen] = useState(false)
   return (
@@ -246,10 +258,11 @@ export function ChatRow({ item, busy, engines, live, local, awaiting }: { item: 
     case 'user':
       if (item.purpose === 'routine') return <RoutineRun item={item} />
       if (item.purpose === 'reminder') return <ReminderRun item={item} />
+      if (item.purpose === 'board' || item.purpose === 'manager') return <BoardPrompt item={item} />
       if (item.purpose === 'compact') return <div className="center-note"><ArrowsClockwise /> {item.state === 'queued' ? 'Compact queued: after this turn' : item.state === 'cancelled' ? 'Compact not run (stopped)' : 'Compacting the context'}</div>
       if (item.purpose === 'switch') {
         const to = engines.find((e) => e.id === item.meta?.to)?.name ?? item.meta?.to ?? 'another agent'
-        return <div className="center-note"><ArrowsLeftRight /> {item.state === 'queued' ? `Moving to ${to} after this turn` : item.state === 'cancelled' ? `Move to ${to} cancelled (stopped)` : `Handing over to ${to}`}</div>
+        return <div className="center-note"><ArrowsLeftRight /> {item.state === 'queued' ? `Moving to ${to} after this turn` : item.state === 'cancelled' ? `Move to ${to} cancelled (stopped)` : `Moving to ${to}`}</div>
       }
       if (item.purpose === 'result' || item.purpose === 'prompt') return <FromChat item={item} />
       return <UserBubble item={item} busy={busy} local={local} />

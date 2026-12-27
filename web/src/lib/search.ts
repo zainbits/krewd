@@ -6,7 +6,7 @@ import { plainPreview } from './format.ts'
 export function findChats(typed: string, chats: Session[]): Session[] {
   const words = typed.toLowerCase().split(/\s+/).filter(Boolean)
   const has = (text: string) => { const t = text.toLowerCase(); return (w: string) => t.includes(w) }
-  const newest = [...chats].sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))
+  const newest = chats.filter((s) => !s.manager).sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))
   const byTitle = newest.filter((s) => words.every(has(s.title)))
   const titled = new Set(byTitle)
   // The preview as the row shows it, so a link's hidden address does not match.

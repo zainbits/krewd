@@ -15,6 +15,8 @@ export type ChatItem =
       clientId?: string; delivery?: string; state?: string
       /** It waits above the composer for the running turn (queued while one ran), not in the chat. */
       waits?: boolean
+      /** In a card's chat: it waits for the card's turn on the board, not for this chat's turn. */
+      parked?: boolean
       /** The owner edits it (state `editing`) and the turn it waited for has ended: it is held for them. */
       passed?: boolean
       /** Changed by the owner while it waited. */
@@ -120,7 +122,7 @@ export class Timeline {
         const waits = (s?: string) => s === 'queued' || s === 'steering' || s === 'editing' || s === 'withdrawn'
         const c = p.content // an edit: the message as it is now
         const changed = c ? { text: c.text ?? '', attachments: c.attachments ?? [], tabs: c.tabs ?? [], chats: c.chats ?? [], notes: c.notes ?? [], edited: true } : {}
-        const updated = { ...item, ...changed, passed: p.state === 'editing' ? item.passed : undefined, state: p.state, how: p.delivered_how ?? undefined, delivery: p.delivery ?? item.delivery,
+        const updated = { ...item, ...changed, passed: p.state === 'editing' ? item.passed : undefined, state: p.state, parked: !!p.parked, how: p.delivered_how ?? undefined, delivery: p.delivery ?? item.delivery,
           // Queued again (a steer that came too late): it now waits for the next turn.
           waits: p.state === 'queued' ? true : item.waits }
         // Taken back (`withdrawn`), it is out of the chat (snapshot) but keeps its place, for Undo.

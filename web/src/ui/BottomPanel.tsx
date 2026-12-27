@@ -182,7 +182,7 @@ function AgentTab({ session }: { session: Session }) {
       {moveTo && (
         <div className="notice panel-notice">
           <b>Switch to {nameOf(moveTo)}?</b>
-          {nameOf(session.engine)} writes a short handover, then {nameOf(moveTo)} continues in this chat. Each agent keeps its own session: switching back resumes it and briefs it on what it missed.
+          {nameOf(moveTo)} continues in this chat. It reads what was said and done here from Krewd, so {nameOf(session.engine)} does not have to be working. Switching back later resumes its own session.
           <div className="actions">
             <Button variant="text" onClick={() => setMoveTo(null)}>Cancel</Button>
             <Button variant="primary" disabled={!online} onClick={() => { void store.switchEngine(session.id, moveTo); setMoveTo(null) }}>Switch</Button>

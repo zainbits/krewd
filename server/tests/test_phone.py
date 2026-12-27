@@ -54,7 +54,7 @@ async def hub(tmp_path, monkeypatch):
     monkeypatch.setattr(browsers_module, "Browser", FakeBrowser)
     pool = await db.connect(DATABASE_URL)
     await pool.execute(
-        "drop table if exists reminders, alerts, needs_items, push_tokens, browser_tabs, proposals, session_agents, routine_triggers, routine_runs, routine_versions, routine_notes_history, routines, messages, events,"
+        "drop table if exists board, board_cards, board_history, reminders, alerts, needs_items, push_tokens, browser_tabs, proposals, session_agents, routine_triggers, routine_runs, routine_versions, routine_notes_history, routines, messages, events,"
         " approvals, sessions, engines, devices, app_prefs, schema_version cascade"
     )
     cert, key = tmp_path / "tls.crt", tmp_path / "tls.key"

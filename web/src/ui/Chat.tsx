@@ -8,10 +8,12 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown } from '@phosphor-icons/react'
 import type { Session } from '../lib/models'
 import { isBusy, settingsSummary } from '../lib/models'
+import { cardTime, heavyBefore } from '../lib/board'
 import { linkedChats, linkedSummary } from '../lib/linked'
 import { editKey, pipTabOf, store, useStore } from '../lib/store'
 import { groupWork, type ChatItem } from '../lib/timeline'
 import { BottomPanel, ChatPanel, useBottomSlot } from './BottomPanel'
+import { StagePill } from './BoardDialogs'
 import { ChatTop, useChatTop } from './ChatTop'
 import { Composer, draftSignature, type ComposerHandle } from './Composer'
 import { AgentPill, LinkedPill, pillWords, type BoxSize } from './MessageBox'
@@ -55,6 +57,11 @@ export function Chat({ id }: { id: string }) {
   const editTexts = useMemo(() => editNotes.map((n) => n.note ?? ''), [editNotes])
   const secrets = useStore((s) => s.secrets)
   const pipTab = useStore((s) => pipTabOf(s, s.sessions.find((x) => x.id === id)))
+  // On the board: the card this is the chat of, and the heavy card that changes to it would wait for.
+  const card = useStore((s) => s.cards.find((c) => c.session_id === id))
+  const board = useStore((s) => s.board)
+  const heavyRef = heavyBefore(board, card)
+  const heavyCard = useStore((s) => s.cards.find((c) => c.id === heavyRef?.id))
   const column = useRef<HTMLDivElement>(null)
   const phone = usePhone()
   const leave = () => { if (phone) goBack('/'); else navigate('/') }
@@ -96,6 +103,8 @@ export function Chat({ id }: { id: string }) {
   const items = useMemo(() => (waiting.length ? all.filter((it) => !waiting.includes(it as any)) : all), [all, waiting])
   const [inject, setInject] = useState<{ text: string; n: number } | null>(null)
   const busy = session ? isBusy(session) : false
+  const parks = !!heavyRef && !busy
+  const left = parks && heavyCard ? cardTime(heavyCard, board?.times) : null
   const saving = useMemo(() => outbox.filter((m) => m.sessionId === id && m.edits), [outbox, id])
   const mine = useMemo(() => outbox.filter((m) => m.sessionId === id && !m.edits &&
     (m.state !== 'stored' || !all.some((it) => it.type === 'user' && it.clientId === m.clientId))), [outbox, id, all])
@@ -226,7 +235,7 @@ export function Chat({ id }: { id: string }) {
 
   return (
     <div className={cx('chat', full && 'box-full', slot.inUse && 'in-use')} ref={frame}>
-      <ChatTop shown={chatTop.shown && !full} title={session?.title ?? 'Chat'} parent={parent} phone={phone} panelOpen={!!slot.panel} onBack={leave}
+      <ChatTop shown={chatTop.shown && !full} title={session?.title ?? 'Chat'} parent={parent} end={card && <StagePill card={card} page />} phone={phone} panelOpen={!!slot.panel} onBack={leave}
         onTitle={session ? () => slot.open('chat') : undefined} onParent={() => navigate(`/chat/${session!.parent_id}`)} />
       <div className="timeline" ref={scroller} onScroll={onScroll} data-parent={parent ? '' : undefined}>
         <div className="timeline-inner" ref={column}>
@@ -302,9 +311,13 @@ export function Chat({ id }: { id: string }) {
           commands={session?.commands}
           excludeChat={id}
           onStop={() => store.stop(id)}
+          choices={parks ? [{ id: 'now', label: 'Now', hint: 'Start it beside the running card' }, { id: 'free', label: 'When free', main: true, hint: 'First in line' }] : undefined}
+          choiceNote={parks ? `“${heavyRef!.title}” is running${left ? ` for ${left} more` : ''}. This goes first in line after it, or start it now beside it.` : undefined}
           onSend={(text, uploads, chats, delivery, said) => {
             sent()
-            store.send(id, text, uploads, chats, delivery, notes.map((n, i) => ({ ...n, note: said[i] ?? n.note })))
+            // Two ways to send ([choices]): what was picked is when it goes, not how it reaches a running turn.
+            const when = delivery === 'now' || delivery === 'free' ? delivery : null
+            store.send(id, text, uploads, chats, when ? null : delivery, notes.map((n, i) => ({ ...n, note: said[i] ?? n.note })), when)
             store.setNotes(id, [])
           }}
         /></div>

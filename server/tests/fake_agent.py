@@ -78,6 +78,9 @@ async def prompt(request_id: int, params: dict) -> None:
     text = " ".join(block.get("text", "") for block in params["prompt"])
     # Krewd tells a new agent session its chat id first; tests look at what follows.
     text = re.sub(r"\s*\(This is Krewd chat [0-9a-f-]+\.\)$", "", text)
+    # The task board's rules (and its cards' titles) come in front of a prompt: only the prompt itself steers this fake.
+    text = re.sub(r"(You are the manager of the owner's Krewd|This chat works on a card of the owner's).*\n\n---\n\n", "", text,
+                  flags=re.S)
     running[sid] = []
     try:
         await run_prompt(request_id, sid, text, params)
