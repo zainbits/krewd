@@ -10,7 +10,8 @@ import type { Session } from '../lib/models'
 import { isBusy, settingsSummary } from '../lib/models'
 import { cardTime, heavyBefore } from '../lib/board'
 import { linkedChats, linkedSummary } from '../lib/linked'
-import { editKey, pipTabOf, store, useStore } from '../lib/store'
+import { editKey, store, useStore } from '../lib/store'
+import { pipOf } from '../lib/pip'
 import { groupWork, type ChatItem } from '../lib/timeline'
 import { BottomPanel, ChatPanel, useBottomSlot } from './BottomPanel'
 import { StagePill } from './BoardDialogs'
@@ -57,7 +58,8 @@ export function Chat({ id }: { id: string }) {
   const editNotes = useMemo(() => noteMap[editKey(id)] ?? [], [noteMap, id])
   const editTexts = useMemo(() => editNotes.map((n) => n.note ?? ''), [editNotes])
   const secrets = useStore((s) => s.secrets)
-  const pipTab = useStore((s) => pipTabOf(s, s.sessions.find((x) => x.id === id)))
+  const pipFold = useStore((s) => s.pipFolds[id])
+  const goneTabs = useStore((s) => s.goneTabs)
   // On the board: the card this is the chat of, and the heavy card that changes to it would wait for.
   const card = useStore((s) => s.cards.find((c) => c.session_id === id))
   const board = useStore((s) => s.board)
@@ -201,6 +203,7 @@ export function Chat({ id }: { id: string }) {
   const options = session?.config_options ?? []
   const linked = session ? linkedChats(session, sessions) : []
   const linkedNow = linkedSummary(linked)
+  const pip = pipOf(session?.browser_view, pipFold, goneTabs)
   const parent = session?.parent_id ? sessions.find((s) => s.id === session.parent_id)?.title ?? session.parent_title ?? 'Parent chat' : null
   const openLinked = () => { if (linkedNow?.single) navigate(`/chat/${linkedNow.single.session.id}`); else slot.open('chat') }
 
@@ -260,8 +263,8 @@ export function Chat({ id }: { id: string }) {
           {busy && live && <div className="working-line" title={live.activity}><span className="ellipsis shimmer">{live.activity}</span></div>}
         </div>
       </div>
-      {pipTab && session && (
-        <BrowserPip key={pipTab} chatId={id} tabId={pipTab} top={parent ? 104 : 64} bottom={pipBottom} live={!!session.browser_view?.live}
+      {pip && session && (
+        <BrowserPip key={id} chatId={id} pip={pip} top={parent ? 104 : 64} bottom={pipBottom} live={!!session.browser_view?.live}
           label={[engine?.name ?? session.engine, hostOf(session.browser_view?.url ?? '')].filter(Boolean).join(' · ')} />
       )}
       {showDown && !full && <button className="down-btn" onClick={toBottom} title="Latest"><ArrowDown weight="bold" /></button>}

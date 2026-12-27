@@ -97,6 +97,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.krewd.Connection
 import kotlinx.coroutines.launch
+import androidx.lifecycle.compose.LifecycleStartEffect
+import app.krewd.data.Pip
 import app.krewd.KrewdViewModel
 import app.krewd.LiveInfo
 import app.krewd.R
@@ -185,17 +187,36 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel, boardUi: BoardUi = rem
     // Follow the newest output while you are at the bottom; leave the list alone once you scroll up to read.
     // Only your own scrolling (drag, fling, a jump) decides it: rows and text arriving never do, so a reply that
     // streams in below you does not pull you back down. Scroll to the bottom again and it follows again.
-    var follow by remember(listState) { mutableStateOf(true) }
+    // Back from the browser: the chat opens where the owner left it, once that row is loaded.
+    var returning by remember(listState) { mutableStateOf(viewModel.chatPlace(state.openSessionId)) }
+    var follow by remember(listState) { mutableStateOf(returning == null) }
+    DisposableEffect(listState) {
+        val read = {
+            if (follow) null
+            else listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == listState.firstVisibleItemIndex }
+                ?.let { KrewdViewModel.ChatPlace(it.key, listState.firstVisibleItemScrollOffset) }
+        }
+        viewModel.readChatPlace = read
+        onDispose { if (viewModel.readChatPlace === read) viewModel.readChatPlace = null }
+    }
     LaunchedEffect(listState) {
         snapshotFlow { listState.isScrollInProgress to !listState.canScrollBackward }
             .collect { (scrolling, atBottom) -> if (scrolling) follow = atBottom }
     }
     // Sending a message takes you down to it.
     val lastKey = items.lastOrNull()?.key
-    LaunchedEffect(lastKey) { if (items.lastOrNull() is UserItem) follow = true }
+    LaunchedEffect(lastKey) { if (returning == null && items.lastOrNull() is UserItem) follow = true }
     LaunchedEffect(rowCount, lastLength) {
         if (rowCount == 0 || state.chatFocus != null) return@LaunchedEffect
         if (follow) listState.scrollToItem(0)
+    }
+    LaunchedEffect(returning, rows.size, state.timelineLoading) {
+        val place = returning ?: return@LaunchedEffect
+        val row = rows.indexOfFirst { it.key == place.row }
+        if (row >= 0) listState.requestScrollToItem(state.secrets.count { it.pending && it.sessionId == session?.id } + row, place.offset)
+        else if (state.timelineLoading || rows.isEmpty()) return@LaunchedEffect
+        else follow = true
+        returning = null
     }
     // The reply streaming in now. While you are scrolled up, replies hold back new text (nothing grows, so nothing
     // you read moves) and go on from there once you are back at the bottom.
@@ -332,7 +353,8 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel, boardUi: BoardUi = rem
     val floatBackdrop = rememberGlassBackdrop()
     val composerBackdrop = rememberGlassBackdrop()
     val glassOn = LocalKrewdGlass.current.on
-    val pipTab = state.pipTab(session)
+    val pip = state.pip(session)
+    val pipTab = pip?.tab
     val pipOnTop = !deliveryOpen && !addOpen && peek == null && !sideOpen && reviewing == null
     val pipUnder = glassOn && session != null && pipTab != null && !pipOnTop
     // What the floating layer's glass shows: the chat, plus the picture-in-picture while it is under the glass.
@@ -381,23 +403,30 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel, boardUi: BoardUi = rem
         // video would otherwise redraw the glass every frame), so nothing glass sits over it. While the
         // Queue/Steer card, the + card, a file card or a sheet is open it drops back under them, and then
         // it is recorded in its own layer over the chat ([pipBackdrop]), so that glass shows it through.
-        if (session != null && pipTab != null && !full) {
-            val view = session.browserView?.takeIf { it.tab == pipTab }
-            val host = view?.host ?: (state.browser?.tabs?.firstOrNull { it.id == pipTab } ?: session.browserTab?.takeIf { it.id == pipTab })?.host
+        if (session != null && pip != null && !full) {
+            val view = session.browserView?.takeIf { it.tab == pip.tab }
+            val host = view?.host ?: (state.browser?.tabs?.firstOrNull { it.id == pip.tab } ?: session.browserTab?.takeIf { it.id == pip.tab })?.host
             Box(
                 Modifier.fillMaxSize().zIndex(if (pipOnTop) 1f else 0f)
                     .then(if (pipUnder) Modifier.glassSource(pipBackdrop, under = backdrop) else Modifier),
             ) {
             PipOverChat(
                 room = room,
-                tabId = pipTab,
+                pip = pip,
                 label = listOfNotNull(state.engine(session.engine)?.name, host?.ifBlank { null }).joinToString(" · "),
                 live = state.pipLive(session),
                 viewModel = viewModel,
                 top = topRoom,
-                onClose = { viewModel.hidePip(session.id, pipTab) },
-                onOpen = { viewModel.openBrowserAt(pipTab) },
+                onFold = { right, y -> viewModel.foldPip(session.id, right, y) },
+                // With the keyboard or the panel open and no room for the view, those go.
+                onShow = { room -> if (!room) slot.clear(); viewModel.unfoldPip(session.id) },
+                onOpen = { viewModel.openBrowserAt(pip.tab) },
             )
+            }
+            // A picked tab that closes while it is folded: its live view, which would notice, is not there.
+            if (pip.folded != null && state.pipTabs[session.id] != null) LifecycleStartEffect(pip.tab) {
+                val check = scope.launch { while (true) { viewModel.checkPickedTabs(); delay(PICKED_TAB_CHECK_MS) } }
+                onStopOrDispose { check.cancel() }
             }
         }
 
@@ -721,18 +750,21 @@ private fun chatPill(state: UiState, session: SessionInfo, live: LiveInfo?, busy
     )
 }
 
-/** The picture-in-picture between the title and the message box, away while they leave it no room. */
+/** The picture-in-picture between the title and the message box; while they leave it no room, only its edge tab shows. */
 @Composable
 private fun PipOverChat(
-    room: BoxRoom, tabId: String, label: String, live: Boolean, viewModel: KrewdViewModel, top: Dp, onClose: () -> Unit, onOpen: () -> Unit,
+    room: BoxRoom, pip: Pip, label: String, live: Boolean, viewModel: KrewdViewModel, top: Dp,
+    onFold: (right: Boolean, y: Float) -> Unit, onShow: (room: Boolean) -> Unit, onOpen: () -> Unit,
 ) {
     val density = LocalDensity.current
     val bottom = with(density) { room.given.toDp() }
     val screen = with(density) { LocalWindowInfo.current.containerSize.height.toDp() }
-    if (screen - top - bottom < PIP_LEAST_ROOM) return
-    BrowserPip(tabId = tabId, label = label, live = live, viewModel = viewModel, top = top, bottom = bottom, onClose = onClose, onOpen = onOpen)
+    val fits = screen - top - bottom >= PIP_LEAST_ROOM
+    BrowserPip(pip = pip, label = label, live = live, viewModel = viewModel, top = top, bottom = bottom, fits = fits, onFold = onFold, onShow = { onShow(fits) }, onOpen = onOpen)
 }
 
+/** How often a folded view of a tab picked by hand looks whether that tab is still open. */
+private const val PICKED_TAB_CHECK_MS = 10_000L
 private val PIP_LEAST_ROOM = 140.dp
 
 /** How a message goes while a turn runs: steer into it, queue after it, or stop it and send. */

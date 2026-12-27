@@ -21,7 +21,10 @@ import android.net.Uri
 import android.provider.MediaStore
 import androidx.compose.ui.graphics.asImageBitmap
 import app.krewd.constants.Timing
-import app.krewd.data.pipTabOf
+import app.krewd.data.Pip
+import app.krewd.data.PipFold
+import app.krewd.data.foldOver
+import app.krewd.data.pipOf
 import app.krewd.data.PlanUsage
 import app.krewd.data.Project
 import app.krewd.data.projectOf
@@ -203,13 +206,13 @@ data class UiState(
     val planUsageLoading: Boolean = false,
     val planUsageError: String? = null,
     val outbox: List<OutgoingMessage> = emptyList(),
-    /** Picture-in-picture picked by hand from the Browser screen, per session: stays until closed or the tab closes. */
+    /** Picture-in-picture picked by hand from the Browser screen, per session: stays until its tab closes, or a later turn browses while it is folded. */
     val pipTabs: Map<String, String> = emptyMap(),
     /**
-     * The [BrowserView.key] whose picture-in-picture the owner closed, per session: hidden for the rest of that
-     * turn and after it; the next turn that browses comes with a new key and shows it again.
+     * The picture-in-picture the owner folded into a tab at the chat's edge, per session: for that turn and after it;
+     * the next turn that browses comes with a new [BrowserView.key] and opens it again.
      */
-    val pipHidden: Map<String, String> = emptyMap(),
+    val pipFolds: Map<String, PipFold> = emptyMap(),
     /** Tabs the live view found closed (404): never shown as picture-in-picture again. */
     val goneTabs: Set<String> = emptySet(),
     /** Failed tries of the live view in a row (after 3 it says "No connection" instead of "Reconnecting…"). */
@@ -288,19 +291,22 @@ data class UiState(
     val openSession: SessionInfo? get() = sessions.firstOrNull { it.id == openSessionId }
     fun engine(id: String?): EngineInfo? = engines.firstOrNull { it.id == id }
 
-    /**
-     * The tab to show as picture-in-picture on a chat: picked by hand, else the server's [SessionInfo.browserView]
-     * (the tab its agent uses, live or paused after the turn) unless the owner closed it for that turn.
-     */
-    fun pipTab(session: SessionInfo?): String? {
+    /** What a chat shows as picture-in-picture: picked by hand, else the server's [SessionInfo.browserView] (live or paused), open or folded. */
+    fun pip(session: SessionInfo?): Pip? {
         session ?: return null
-        return pipTabOf(session.browserView, pipTabs[session.id], pipHidden[session.id], goneTabs)
+        return pipOf(session.browserView, pipTabs[session.id], pipFolds[session.id], goneTabs)
+    }
+
+    /** Folds a later turn has ended (with the tab picked by hand under them) are dropped, so they cannot come back. */
+    fun settlePips(): UiState {
+        val over = pipFolds.filter { (id, fold) -> foldOver(session(id)?.browserView, fold) }.keys
+        return if (over.isEmpty()) this else copy(pipFolds = pipFolds - over, pipTabs = pipTabs - over)
     }
 
     /** The chat's agent is using the picture-in-picture's tab right now (the red dot). */
     fun pipLive(session: SessionInfo?): Boolean {
         val view = session?.browserView ?: return false
-        return view.live && view.tab == pipTab(session)
+        return view.live && view.tab == pip(session)?.tab
     }
 }
 
@@ -832,7 +838,7 @@ class KrewdViewModel(private val app: Application) {
                 asks = snap.asks, proposals = snap.proposals, archived = null, routines = snap.routines,
                 reminders = snap.reminders, needs = snap.needs, board = snap.board, cards = snap.cards, projects = snap.projects,
                 openCardId = it.openCardId?.takeIf { id -> snap.cards.any { c -> c.id == id } },
-            )
+            ).settlePips()
         }
         afterLoad(client, sessions)
         scope.launch(Dispatchers.IO) { saveCache() }
@@ -856,7 +862,7 @@ class KrewdViewModel(private val app: Application) {
             it.copy(
                 engines = server.engines, sessions = sessions, approvals = approvals, secrets = secrets, asks = asks,
                 proposals = proposals, archived = null, routines = routines, reminders = reminders, needs = needs,
-            )
+            ).settlePips()
         }
         afterLoad(client, sessions)
         return version
@@ -1094,7 +1100,7 @@ class KrewdViewModel(private val app: Application) {
                 _state.update { s ->
                     // Archived on another device: the archived list follows, so the Archived link and page stay right.
                     val archived = s.archived?.filterNot { it.id == session.id }?.let { if (session.archived) listOf(session) + it else it }
-                    s.copy(sessions = upsert(s.sessions, session), archived = archived)
+                    s.copy(sessions = upsert(s.sessions, session), archived = archived).settlePips()
                 }
                 if (session.isBusy) liveTask(session).also { it.title = session.title } else live.remove(sid)
                 pushLive()
@@ -1500,6 +1506,8 @@ class KrewdViewModel(private val app: Application) {
     }
 
     fun navigate(tab: Int) {
+        // Any way to another tab, or to the browser from one: its Back goes Home.
+        if (tab != NavTab.BROWSER || _state.value.navTab != NavTab.BROWSER) browserFrom = null
         if (tab == NavTab.BOARD) AlertCenter.clearBoard(app, null)
         _state.update { it.copy(navTab = tab, openCardId = null, settingsPage = it.settingsPage.takeIf { _ -> tab == NavTab.SETTINGS }) }
     }
@@ -2049,7 +2057,7 @@ class KrewdViewModel(private val app: Application) {
         val s = _state.value
         while (chatTrail.isNotEmpty()) {
             val id = chatTrail.removeAt(chatTrail.lastIndex)
-            if (id != s.openSessionId && (s.session(id) != null || s.archived.orEmpty().any { it.id == id })) {
+            if (id != s.openSessionId && knows(id)) {
                 showSession(id)
                 return
             }
@@ -2057,7 +2065,8 @@ class KrewdViewModel(private val app: Application) {
         closeSession()
     }
 
-    private fun showSession(id: String) {
+    private fun showSession(id: String, place: ChatPlace? = null) {
+        chatPlace = place?.let { id to it }
         synchronized(pendingLive) {
             timeline = null
             chatFresh = false
@@ -3696,17 +3705,62 @@ class KrewdViewModel(private val app: Application) {
         val ordered = synchronized(tabOrder) { tabOrder.mapNotNull { byId[it] } }
         _state.update { s ->
             val selected = s.browserTabId?.takeIf { it in byId } ?: ordered.firstOrNull()?.id
-            s.copy(browser = tabs.copy(tabs = ordered), browserTabId = selected)
+            // A tab picked for a chat goes with its page, folded too (then no live view is there to notice).
+            val closed = if (tabs.available) s.pipTabs.filterValues { it !in byId }.keys else emptySet()
+            s.copy(browser = tabs.copy(tabs = ordered), browserTabId = selected, pipTabs = s.pipTabs - closed, pipFolds = s.pipFolds - closed)
         }
     }
 
     fun selectTab(id: String) = _state.update { it.copy(browserTabId = id) }
 
-    /** Opens the Browser screen on a tab (from a chat's picture-in-picture or menu). */
+    /**
+     * The chat the Browser screen was opened from: where the owner was in it, its own Back trail, and the page under it.
+     * Null when the browser was opened from the nav bar.
+     */
+    private class BrowserFrom(
+        val chat: String, val place: ChatPlace?, val trail: List<String>, val tab: Int,
+        val card: String?, val routine: String?, val routineDetail: Routine?,
+    )
+    private var browserFrom: BrowserFrom? = null
+
+    /** A place in a chat: the lowest row on the screen, and how far it is scrolled (px). */
+    class ChatPlace(val row: Any, val offset: Int)
+
+    /** Where the owner is in the chat on the screen, null at its end; the chat's screen sets it. */
+    var readChatPlace: (() -> ChatPlace?)? = null
+    private var chatPlace: Pair<String, ChatPlace>? = null
+
+    /** Where to open the chat [id]: set by Back from the browser, else null (its end). */
+    fun chatPlace(id: String?): ChatPlace? = chatPlace?.takeIf { it.first == id }?.second
+
+    /** Opens the Browser screen on a tab from the open chat (its picture-in-picture or menu): Back returns to that chat. */
     fun openBrowserAt(tabId: String?) {
-        _state.update { it.copy(navTab = NavTab.BROWSER, browserTabId = tabId ?: it.browserTabId) }
+        val s = _state.value
+        browserFrom = s.openSessionId?.let {
+            BrowserFrom(it, readChatPlace?.invoke(), chatTrail.toList(), s.navTab, s.openCardId, s.openRoutineId, s.routineDetail)
+        }
+        // The page the chat was opened from (a routine's, a card's) would be over the browser.
+        _state.update {
+            it.copy(navTab = NavTab.BROWSER, browserTabId = tabId ?: it.browserTabId, openCardId = null, openRoutineId = null, routineDetail = null)
+        }
         closeSession()
     }
+
+    /** Back from a tab of the nav bar: from the browser to the chat it was opened from (as it was), else Home. */
+    fun backFromTab() {
+        val from = browserFrom?.takeIf { _state.value.navTab == NavTab.BROWSER }
+        browserFrom = null
+        if (from == null) return navigate(NavTab.TASKS)
+        _state.update {
+            it.copy(navTab = from.tab, openCardId = from.card?.takeIf { id -> it.card(id) != null }, openRoutineId = from.routine, routineDetail = from.routineDetail)
+        }
+        chatTrail.clear()
+        chatTrail.addAll(from.trail)
+        // Deleted meanwhile: the chat before it, else the page it was opened from.
+        if (knows(from.chat)) showSession(from.chat, from.place) else backFromChat()
+    }
+
+    private fun knows(chat: String): Boolean = _state.value.let { s -> s.session(chat) != null || s.archived.orEmpty().any { it.id == chat } }
 
     fun newTab(url: String? = null, done: (BrowserTab) -> Unit = {}) = act { client ->
         val tab = client.newTab(url)
@@ -3759,6 +3813,8 @@ class KrewdViewModel(private val app: Application) {
 
     /** Opens the chat of the agent using a tab (from the view-only bar). */
     fun openChatOf(sessionId: String) {
+        // The chat this screen was opened from: the same as Back.
+        if (browserFrom?.chat == sessionId) return backFromTab()
         navigate(NavTab.TASKS)
         openSession(sessionId)
     }
@@ -3793,17 +3849,25 @@ class KrewdViewModel(private val app: Application) {
     }
 
     fun showPip(sessionId: String, tabId: String) {
-        _state.update { s -> s.copy(pipTabs = s.pipTabs + (sessionId to tabId), goneTabs = s.goneTabs - tabId) }
+        _state.update { s -> s.copy(pipTabs = s.pipTabs + (sessionId to tabId), pipFolds = s.pipFolds - sessionId, goneTabs = s.goneTabs - tabId) }
         openSession(sessionId)
     }
 
-    /**
-     * Hides a chat's picture-in-picture. The task keeps running. The agent's view stays hidden for the rest of the
-     * turn (its key); a later turn that browses shows it again.
-     */
-    fun hidePip(sessionId: String, tabId: String) = _state.update { s ->
-        val key = s.session(sessionId)?.browserView?.takeIf { it.tab == tabId }?.key
-        s.copy(pipTabs = s.pipTabs - sessionId, pipHidden = if (key != null) s.pipHidden + (sessionId to key) else s.pipHidden)
+    /** Folds a chat's picture-in-picture into a tab at its edge ([y]: how high it was on the screen, px). The task keeps running. */
+    fun foldPip(sessionId: String, right: Boolean, y: Float) = _state.update { s ->
+        s.copy(pipFolds = s.pipFolds + (sessionId to PipFold(s.session(sessionId)?.browserView?.key, right, y)))
+    }
+
+    /** A tap on that tab: the live view is back. */
+    fun unfoldPip(sessionId: String) = _state.update { it.copy(pipFolds = it.pipFolds - sessionId) }
+
+    /** The corner the picture-in-picture rests in (right, bottom), the same in every chat while the app runs. */
+    var pipCorner: Pair<Boolean, Boolean> = true to false
+
+    /** Drops picked tabs that have closed: while one is folded no live view notices. Quiet: it runs by itself. */
+    suspend fun checkPickedTabs() {
+        val client = api ?: return
+        withContext(Dispatchers.IO) { runCatching { setTabs(client.browserTabs()) }.onFailure { android.util.Log.w("Krewd", "checking a picked tab failed", it) } }
     }
 
     /**
@@ -3954,7 +4018,7 @@ class KrewdViewModel(private val app: Application) {
                     if (gone) {
                         // A closed tab has nothing more to show: its picture-in-picture goes (the server clears the
                         // chat's view too), instead of a frozen last frame.
-                        _state.update { s -> s.copy(pipTabs = s.pipTabs.filterValues { it != tabId }, goneTabs = s.goneTabs + tabId) }
+                        _state.update { s -> s.copy(pipTabs = s.pipTabs.filterValues { it != tabId }, pipFolds = s.pipFolds - s.pipTabs.filterValues { it == tabId }.keys, goneTabs = s.goneTabs + tabId) }
                         refreshTabs()
                         break
                     }

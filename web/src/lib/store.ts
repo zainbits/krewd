@@ -13,6 +13,7 @@ import { isBusy } from './models'
 import { positionIn, type Board, type BoardCard, type BoardResources, type Stage, type StartAnswer, type StopList } from './board'
 import { Timeline, type ChatItem, type Note } from './timeline'
 import { projectOf, type Project } from './projects'
+import type { Fold, Side } from './pip'
 import { clearAll as clearCache, forgetChat, readChat, readState, saveChat, saveState } from './cache'
 import { connLog, sendConnLog } from './connlog'
 import { clearDraft, saveDraft } from './draft'
@@ -122,10 +123,10 @@ export interface State {
   /** Margin notes on parts of agent replies, waiting for the chat's next message (kept in this browser). */
   notes: Record<string, Note[]>
   /**
-   * The `browser_view.key` whose picture-in-picture the owner closed, per chat: hidden for the rest of that turn and
-   * after it; the next turn that browses comes with a new key and shows it again.
+   * The picture-in-picture the owner folded into a tab at the chat's edge, per chat: for the `browser_view.key` it was
+   * folded at (that turn and after it); the next turn that browses comes with a new key and opens it again.
    */
-  pipHidden: Record<string, string>
+  pipFolds: Record<string, Fold>
   /** Tabs the live view found closed: never shown as picture-in-picture again. */
   goneTabs: string[]
   /** Archived chats, newest first (Settings > Chats & storage, the list's Archived link); null until loaded. */
@@ -138,13 +139,6 @@ function followArchived(list: Session[] | null, s: Session): Session[] | null {
   if (!list) return list
   const rest = list.filter((x) => x.id !== s.id)
   return s.archived ? [s, ...rest] : rest
-}
-
-/** The tab a chat's picture-in-picture shows: the server's view, unless the owner closed it for this turn. */
-export function pipTabOf(st: Pick<State, 'pipHidden' | 'goneTabs'>, s: Session | undefined): string | undefined {
-  const view = s?.browser_view
-  if (!s || !view || st.pipHidden[s.id] === view.key || st.goneTabs.includes(view.tab)) return undefined
-  return view.tab
 }
 
 const OUTBOX_KEY = 'krewd.outbox'
@@ -196,7 +190,7 @@ const faceKind = (kind?: string): LiveInfo['kind'] =>
 export class Store {
   state: State = {
     phase: 'loading', device: null, connection: { kind: 'connecting' }, engines: [], sessions: [], approvals: [], needs: [],
-    proposals: [], secrets: [], asks: [], routines: [], reminders: [], prefs: {}, board: null, cards: [], projects: null, folds: {}, flash: null, boardResources: null, workdir: '', version: '', live: {}, chat: null, outbox: readOutbox(), notes: readMap<Note[]>(NOTES_KEY), edits: readMap<MessageEdit>(EDITS_KEY), pipHidden: {}, goneTabs: [], archived: null, toasts: [],
+    proposals: [], secrets: [], asks: [], routines: [], reminders: [], prefs: {}, board: null, cards: [], projects: null, folds: {}, flash: null, boardResources: null, workdir: '', version: '', live: {}, chat: null, outbox: readOutbox(), notes: readMap<Note[]>(NOTES_KEY), edits: readMap<MessageEdit>(EDITS_KEY), pipFolds: {}, goneTabs: [], archived: null, toasts: [],
   }
   api = new Api(null)
   private listeners = new Set<() => void>()
@@ -870,11 +864,20 @@ export class Store {
     this.setNotes(sessionId, (this.state.notes[sessionId] ?? []).map((n, i) => (i === index ? { ...n, note } : n)))
   }
 
-  /** Closes a chat's picture-in-picture for the rest of the turn. The task keeps running. */
-  hidePip(sessionId: string, tabId: string) {
+  /** Folds a chat's picture-in-picture into a tab at its edge. The task keeps running. */
+  foldPip(sessionId: string, side: Side, y: number) {
     this.set((st) => {
       const view = st.sessions.find((x) => x.id === sessionId)?.browser_view
-      return view?.tab === tabId ? { pipHidden: { ...st.pipHidden, [sessionId]: view.key } } : {}
+      return view ? { pipFolds: { ...st.pipFolds, [sessionId]: { key: view.key, side, y } } } : {}
+    })
+  }
+
+  /** A tap on that tab: the live view is back. */
+  unfoldPip(sessionId: string) {
+    this.set((st) => {
+      const pipFolds = { ...st.pipFolds }
+      delete pipFolds[sessionId]
+      return { pipFolds }
     })
   }
 

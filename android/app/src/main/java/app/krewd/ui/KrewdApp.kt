@@ -104,7 +104,7 @@ fun KrewdApp(viewModel: KrewdViewModel) {
     LaunchedEffect(state.connection) {
         if (state.connection == Connection.NotSetUp) viewModel.navigate(NavTab.SETTINGS)
     }
-    BackHandler(enabled = state.openSessionId == null && state.openRoutineId == null && state.openCardId == null && tabIndex != NavTab.TASKS) { viewModel.navigate(NavTab.TASKS) }
+    BackHandler(enabled = state.openSessionId == null && state.openRoutineId == null && state.openCardId == null && tabIndex != NavTab.TASKS) { viewModel.backFromTab() }
     BackHandler(enabled = state.openSessionId == null && state.openRoutineId != null) { viewModel.closeRoutine() }
     BackHandler(enabled = state.openSessionId == null && state.openCardId != null) { viewModel.closeCard() }
     BackHandler(enabled = state.openSessionId != null) { viewModel.backFromChat() }
