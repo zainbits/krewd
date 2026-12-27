@@ -33,7 +33,7 @@ async def hub(tmp_path):
         pytest.skip("KREWD_TEST_DATABASE_URL is not set")
     pool = await db.connect(DATABASE_URL)
     await pool.execute(
-        "drop table if exists board, board_cards, board_history, reminders, alerts, needs_items, push_tokens, browser_tabs, proposals, session_agents, routine_triggers, routine_runs, routine_versions, routine_notes_history, routines, messages, events, approvals, sessions,"
+        "drop table if exists projects, board, board_cards, board_history, reminders, alerts, needs_items, push_tokens, browser_tabs, proposals, session_agents, routine_triggers, routine_runs, routine_versions, routine_notes_history, routines, messages, events, approvals, sessions,"
         " engines, devices, app_prefs, browser_locations, schema_version cascade"
     )
     deletes = tmp_path / "deleted.txt"

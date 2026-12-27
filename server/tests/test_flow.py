@@ -33,7 +33,7 @@ TOKEN = "test-token"
 async def hub(tmp_path):
     pool = await db.connect(DATABASE_URL)
     await pool.execute(
-        "drop table if exists board, board_cards, board_history, reminders, alerts, needs_items, push_tokens, browser_tabs, proposals, session_agents, routine_triggers, routine_runs, routine_versions, routine_notes_history, routines, messages, events, approvals, sessions,"
+        "drop table if exists projects, board, board_cards, board_history, reminders, alerts, needs_items, push_tokens, browser_tabs, proposals, session_agents, routine_triggers, routine_runs, routine_versions, routine_notes_history, routines, messages, events, approvals, sessions,"
         " engines, devices, app_prefs, browser_locations, schema_version cascade"
     )
     settings = Settings(
@@ -267,7 +267,8 @@ async def test_engines_are_probed_for_their_options(hub):
     assert listing[0]["id"] == "fake" and listing[0]["config_options"] == []
     for _ in range(100):
         listing = hub.engines()
-        if listing[0]["config_options"]:
+        # The row is written just after the list has them.
+        if listing[0]["config_options"] and await hub.pool.fetchval("select config_options from engines where id = 'fake'"):
             break
         await asyncio.sleep(0.05)
     assert [o["id"] for o in listing[0]["config_options"]] == ["model", "effort"]

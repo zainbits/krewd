@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import app.krewd.R
 import app.krewd.constants.ShellDimensions
 import io.github.zainbits.cohesion.GlassMode
 import io.github.zainbits.cohesion.GlassPullSpec
@@ -105,12 +106,13 @@ internal class SwipeAction(
     val onClick: (close: () -> Unit) -> Unit,
 )
 
-/** Task rows: Delete (or Stop) at the right edge, then Pin; [startActions] come out of the left end on a swipe right. See [LiquidSwipeActions]. */
+/** Task rows: Delete (or Stop) at the right edge, then Pin and, with [onProject], Project; [startActions] come out of the left end on a swipe right. See [LiquidSwipeActions]. */
 @Composable
 internal fun LiquidSwipeReveal(
     pinned: Boolean,
     onPin: (close: () -> Unit) -> Unit,
     onDelete: (close: () -> Unit) -> Unit,
+    onProject: ((close: () -> Unit) -> Unit)?,
     @DrawableRes pinIcon: Int,
     @DrawableRes deleteIcon: Int,
     deleteLabel: String = "Delete",
@@ -121,10 +123,12 @@ internal fun LiquidSwipeReveal(
 ) {
     val colors = MaterialTheme.colorScheme
     LiquidSwipeActions(
-        actions = listOf(
+        actions = listOfNotNull(
             SwipeAction(deleteLabel, deleteIcon, colors.error, onDelete),
             SwipeAction(if (pinned) "Unpin" else "Pin", pinIcon, colors.primary, onPin),
+            onProject?.let { SwipeAction("Project", R.drawable.ic_ph_folder_24, colors.primary, it) },
         ),
+        showLabels = true,
         startActions = startActions,
         cardColor = cardColor,
         cardCorner = cardCorner,

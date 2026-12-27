@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyListState
@@ -44,6 +45,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -134,11 +136,12 @@ fun KrewdApp(viewModel: KrewdViewModel) {
     val tabsBackdrop = rememberGlassBackdrop()
     val homeAsk = rememberHomeAsk()
     val boardUi = remember { BoardUi() }
+    val projectUi = remember { ProjectUi() }
     // The card last open, so its page stays drawn while it slides away.
     val lastCard = remember { arrayOfNulls<app.krewd.data.BoardCard>(1) }
     state.card(state.openCardId)?.let { lastCard[0] = it }
     // A sheet belongs to the screen it was opened on.
-    LaunchedEffect(state.openSessionId, state.openCardId, tabIndex) { boardUi.sheet = null }
+    LaunchedEffect(state.openSessionId, state.openCardId, tabIndex) { boardUi.sheet = null; projectUi.sheet = null }
     val homeSearch = rememberHomeSearch()
     LaunchedEffect(tabIndex) { if (tabIndex != NavTab.TASKS) homeSearch.close() }
     // A share sent to New chat: the Ask Krewd sheet opens with it attached.
@@ -158,6 +161,7 @@ fun KrewdApp(viewModel: KrewdViewModel) {
         LocalKrewdGlass provides glass,
         LocalKrewdBackdrop provides if (glass.on) tabsBackdrop else null,
         LocalGlassMenuHost provides menuHost,
+        LocalProjectUi provides projectUi,
     ) {
     ProvideGlass(
         clarity = state.glassClarity,
@@ -300,6 +304,28 @@ fun KrewdApp(viewModel: KrewdViewModel) {
         )
     }
     GlassMenuLayer(menuHost)
+    // A project change can be made on Home, in its search or in a chat: its Undo and its sheets are over all of them.
+    val projectUndo = state.projectUndo?.takeIf { state.pendingDelete == null }
+    AnimatedVisibility(
+        visible = projectUndo != null,
+        enter = fadeIn(),
+        exit = fadeOut(),
+        // In a chat the message box is at the bottom, so there it comes at the top.
+        modifier = Modifier
+            .align(if (depth == 0) Alignment.BottomCenter else Alignment.TopCenter)
+            .windowInsetsPadding(if (depth == 0) WindowInsets.navigationBars.union(WindowInsets.ime) else WindowInsets.statusBars)
+            .padding(
+                start = 16.dp, end = 16.dp,
+                top = if (depth == 0) 0.dp else ShellDimensions.TITLE_PILL_TOP_GAP + ShellDimensions.TITLE_PILL_HEIGHT + 8.dp,
+                bottom = if (depth == 0) MeniscusNavBarDefaults.BottomGap + MeniscusNavBarDefaults.Height + ASK_BAR_GAP + ASK_BAR_HEIGHT + 10.dp else 0.dp,
+            ),
+    ) {
+        var shown by remember { mutableStateOf(projectUndo) }
+        projectUndo?.let { shown = it }
+        shown?.let { UndoBar(it.text, onUndo = viewModel::undoProject, lines = 2) }
+    }
+    // The glass shows the tab screens, so over a chat's page the sheets are plain.
+    ProjectSheets(state, viewModel, projectUi, if (glass.on && depth == 0) tabsBackdrop else null)
     // Something shared from another app waits for a chat (also after Krewd was closed and opened again).
     if (state.sharePending) ShareSheet(state, viewModel)
     }

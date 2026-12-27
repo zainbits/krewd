@@ -35,6 +35,7 @@ from . import board_prompts as say
 from . import context, refs, resources
 from . import routines as rtn
 from .acp import AcpError
+from .projects import squash
 from .routines import Invalid
 
 if TYPE_CHECKING:
@@ -45,6 +46,7 @@ if TYPE_CHECKING:
 log = logging.getLogger("krewd.board")
 
 STAGES = ("backlog", "assigned", "progress", "paused", "review", "done")
+FINISHED = ("review", "done")
 GB = 1024**3
 MB = 1024**2
 RAM_MARGIN = 1 * GB  # left free next to what a card needs: the machine itself, and a wrong estimate
@@ -65,9 +67,19 @@ LINE_MAX = 200
 THREAD_MAX = 60
 FILES_MAX = 20
 
-CARD_SQL = """select c.*, s.engine as chat_engine, s.status as chat_status,
+CARD_SQL = """select c.*, s.engine as chat_engine, s.status as chat_status, p.name as project,
        exists(select 1 from messages m where m.session_id = c.session_id and m.state = 'parked') as parked
-   from board_cards c left join sessions s on s.id = c.session_id"""
+   from board_cards c left join sessions s on s.id = c.session_id
+        left join projects p on p.id = c.project_id and p.deleted_at is null"""
+
+
+@dataclass
+class Back:
+    """Where a finished card was before the owner wrote in its chat again."""
+
+    stage: str
+    line: str
+    since: int = 0  # when the turn that answers began, in clock ticks after boot (as `resources.Proc.start`)
 
 
 @dataclass
@@ -80,6 +92,7 @@ class CardChat:
     keep: bool = False  # ... and that its programs stay
     question: str | None = None  # what only the owner can answer
     waits: str | None = None  # the program it left working in the background
+    back: Back | None = None  # it was finished: a turn that only answers takes it back there
 
     def new_turn(self) -> None:
         self.done = self.question = self.waits = None
@@ -136,10 +149,6 @@ def measure(chats: dict[str, uuid.UUID], roots: list[int]) -> Use:
 def one_line(text: str | None, limit: int = LINE_MAX) -> str:
     line = " ".join((text or "").split())
     return line if len(line) <= limit else line[: limit - 1].rstrip() + "…"
-
-
-def squash(text: str) -> str:
-    return re.sub(r"[^a-z0-9]", "", text.lower())
 
 
 def match_project(text: str, projects: list[str]) -> str | None:
@@ -278,7 +287,9 @@ class BoardMixin:
 
         return {
             "id": str(c["id"]), "title": c["title"], "idea": c["idea"], "files": c["files"] or [], "prompt": c["prompt"],
-            "prompt_state": c["prompt_state"], "guessed": c["guessed"], "project": c["project"], "stage": c["stage"],
+            "prompt_state": c["prompt_state"], "guessed": c["guessed"], "project": c["project"],
+            "project_id": str(c["project_id"]) if c["project"] else None, "project_locked": c["project_locked"],
+            "stage": c["stage"],
             "state": self._state(c), "line": c["line"], "position": c["position"], "by_owner": c["by_owner"],
             "urgent": c["urgent"], "need_ram": c["need_ram"], "need_vram": c["need_vram"], "minutes": c["minutes"],
             "heavy": heavy(c) if c["heavy"] is not None or c["planned_at"] else None,
@@ -289,13 +300,6 @@ class BoardMixin:
             "running_at": iso(c["running_at"]), "created_by": c["created_by"], "stage_at": iso(c["stage_at"]),
             "created_at": iso(c["created_at"]), "updated_at": iso(c["updated_at"]),
         }
-
-    async def board_projects(self) -> list[str]:
-        """Known project names, the ones used last first."""
-        return [r["project"] for r in await self.pool.fetch(
-            """select project, max(at) as at from (select project, updated_at as at from board_cards
-                   union all select project, at from board_history) p
-               where project is not null group by project order by at desc limit 40""")]
 
     async def board_view(self) -> dict[str, Any]:
         """The board and its cards, as the apps load it."""
@@ -329,7 +333,7 @@ class BoardMixin:
             # A heavy card that runs: changes to a finished card wait for it, unless the owner sends them now.
             "heavy": {"id": str(big["id"]), "title": big["title"]} if big else None,
             "times": {str(k): v.isoformat() for k, v in times.items()},
-            "projects": await self.board_projects(),
+            "projects": [p["name"] for p in await self.list_projects()],  # for apps before 0.68
             "suggest": self.board_suggest, "thinking": sorted(self.board_thinking),
         }
 
@@ -543,17 +547,23 @@ class BoardMixin:
             raise Invalid("a card needs some words or a file")
         given = one_line(title, TITLE_MAX)
         name = given or title_of(text) or f"File: {files[0]['name']}"
-        project = one_line(project, 60) or match_project(f"{given} {refs.strip(text)}", await self.board_projects())
+        picked = one_line(project)
+        if picked:
+            project_id = await (self._project_named(picked) if by == "owner" else self._project_meant(picked))
+        else:
+            known = {p["name"]: uuid.UUID(p["id"]) for p in await self.list_projects()}
+            project_id = known.get(match_project(f"{given} {refs.strip(text)}", list(known)))
         stage = "assigned" if assign else "backlog"
         row = await self.pool.fetchrow(
-            """insert into board_cards (id, client_id, title, title_locked, idea, files, project, stage, urgent, created_by,
-                   position) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+            """insert into board_cards (id, client_id, title, title_locked, idea, files, project_id, project_locked, stage,
+                   urgent, created_by, position) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
                on conflict (client_id) do nothing returning id""",
-            card_id, client_id, name, bool(given), text, files, project, stage, urgent, by,
+            card_id, client_id, name, bool(given), text, files, project_id, bool(picked) and by == "owner", stage, urgent, by,
             await self._place(stage, first=urgent or stage == "backlog"),
         )
         if row is None:  # the same card sent twice at once
             return self.card_json(await self.pool.fetchrow(f"{CARD_SQL} where c.client_id = $1", client_id))
+        await self.projects_changed()
         await self.card_changed(card_id)
         return self.card_json(await self._card_row(card_id))
 
@@ -573,8 +583,6 @@ class BoardMixin:
         sets: dict[str, Any] = {}
         if "title" in changes:
             sets["title"], sets["title_locked"] = one_line(changes["title"], TITLE_MAX) or c["title"], True
-        if "project" in changes:
-            sets["project"] = one_line(changes["project"], 60) or None
         if "urgent" in changes:
             sets["urgent"] = changes["urgent"]
             if changes["urgent"] and c["stage"] == "assigned":
@@ -601,6 +609,9 @@ class BoardMixin:
             if c["prompt_state"] in ("none", "own"):
                 sets["prompt_state"] = "ok"
         await self._card_set(card_id, **sets)
+        if "project" in changes:
+            name = one_line(changes["project"])
+            await self._give_project(await self._project_named(name) if name else None, card_id=card_id, by_owner=True)
         if c["session_id"] and "title" in sets:
             await self.update_session(c["session_id"], {"title": sets["title"]})
             rt = self.runtimes.get(c["session_id"])
@@ -750,6 +761,7 @@ class BoardMixin:
         """Put a card in progress and its agent to work (board_lock is held)."""
         card_id = c["id"]
         await self._tidied(card_id)
+        self._note_back(c)
         await self._to_stage(card_id, "progress", state="starting", line="Starting", said_done=False, keep_running=False,
                              asks=False)
         self.board_suggest.pop(str(card_id), None)
@@ -771,7 +783,11 @@ class BoardMixin:
         written = c["prompt"] is not None and c["prompt_state"] in ("check", "ok")
         await self._insert_session(c["title"], self.board["engine"], picks["mode"], picks["auto_approve"], picks["config"],
                                    title_locked=True, session_id=c["id"])
-        await self._card_set(c["id"], session_id=c["id"])
+        # The chat takes the card's project as it is in this moment: the owner may be changing it.
+        await self.pool.execute(
+            """with card as (update board_cards set session_id = id, updated_at = now() where id = $1 returning id, project_id)
+               update sessions s set project_id = card.project_id from card where s.id = card.id""", c["id"])
+        await self.emit_session(c["id"])
         self.runtimes.pop(c["id"], None)  # made before the chat had its card
         await self.send(c["id"], c["prompt"] if written else c["idea"], [f["path"] for f in files], files=files,
                         client_id=f"card-{c['id']}")
@@ -829,6 +845,7 @@ class BoardMixin:
             busy = any(heavy(r) for r in await self._rows("progress"))
             if busy and when != "now" and c["heavy"] is not False:
                 if c["stage"] != "assigned":
+                    self._note_back(c)
                     await self._to_stage(c["id"], "assigned", first=True, by_owner=True, came_from=c["stage"],
                                          line="Your changes go first in line")
                     await self.pool.execute("update board_cards set planned_at = coalesce(planned_at, now()) where id = $1", c["id"])
@@ -836,6 +853,7 @@ class BoardMixin:
                 return True
             await self._tidied(c["id"])
             await self._to_board_agent(rt.id)
+            self._note_back(c)
             await self._to_stage(c["id"], "progress", state="starting", line="Working on your message")
             await self.pool.execute("update messages set state = 'queued' where session_id = $1 and state = 'parked'", rt.id)
             await self.card_changed(c["id"])
@@ -852,6 +870,42 @@ class BoardMixin:
         if c["stage"] == "assigned" and c["came_from"] and not left:
             await self._to_stage(c["id"], c["came_from"], first=True, line="", came_from=None)
             await self.card_changed(c["id"])
+
+    def _note_back(self, c: Any) -> None:
+        """A card goes in progress: remember where it was if it was finished (also while its message waited in line)."""
+        rt = self.runtimes.get(c["session_id"])
+        if rt is None or rt.card is None:
+            return
+        if c["stage"] in FINISHED:
+            rt.card.back = Back(c["stage"], c["line"])
+        elif c["came_from"] not in FINISHED:
+            rt.card.back = None
+
+    async def _only_answered(self, rt: Runtime) -> bool | None:
+        """Whether the turn of a finished card that ends now, without a word to the board, was only an answer: None if
+        not, else whether programs from before it still run. A program the turn itself left working makes it more than
+        an answer: the owner should look."""
+        card = rt.card
+        if card is None or card.back is None or not (card.done is card.question is card.waits is None):
+            return None
+        since = card.back.since
+        try:
+            use = await self.board_use()
+            mine = await self._working(use.chats.get(rt.id, Taken()).pids, use)
+        except Exception:
+            log.exception("could not see what chat %s left running", rt.id)
+            return None
+        if use.snap and any(use.snap.procs[p].start >= since for p in mine):
+            return None
+        return bool(mine)
+
+    async def _working(self, mine: set[int], use: Use) -> set[int]:
+        """Of a chat's programs, those that do its work: no services, and no build daemon, which idles for hours."""
+        if not mine or not use.snap:
+            return mine
+        services = await asyncio.to_thread(resources.load_services, self.settings.services_file)
+        mine = resources.split(use.snap, mine, services, use.agents)[0]
+        return {p for p in mine if not resources.shared_name(use.snap.procs[p])}
 
     # stopping, and closing what a card left running
 
@@ -932,8 +986,9 @@ class BoardMixin:
         if task and task is not asyncio.current_task():
             await asyncio.gather(task, return_exceptions=True)
 
-    def _tidy_later(self, card_id: uuid.UUID, session_id: uuid.UUID, keep: bool) -> None:
-        """After a finished card's last turn: close what it left, note what it used, then see what is next."""
+    def _tidy_later(self, card_id: uuid.UUID, session_id: uuid.UUID, keep: bool, finished: bool = True) -> None:
+        """After a finished card's last turn: close what it left, note what it used, then see what is next. The manager
+        is asked for that only when work was `finished`, not after an answer."""
         async def tidy() -> None:
             try:
                 if not keep:
@@ -944,7 +999,10 @@ class BoardMixin:
             finally:
                 self.board_tidying.pop(card_id, None)
             await self.card_changed(card_id)
-            await self._card_ended(card_id)
+            if finished:
+                await self._card_ended(card_id)
+            else:
+                self._look()
 
         self.board_tidying[card_id] = self._board_task(tidy())
 
@@ -1066,10 +1124,12 @@ class BoardMixin:
         ram, vram = self._room(use, running)
         room = (f"Free for one more card: {say.size(ram)} of {say.size(use.ram_total)} RAM, {say.size(vram)} of "
                 f"{say.size(use.gpu_total)} GPU (what running cards still need is taken off).")
-        history = await self.pool.fetch("select * from board_history order by at desc limit 25")
+        history = await self.pool.fetch(
+            """select h.*, p.name as project from board_history h
+               left join projects p on p.id = h.project_id and p.deleted_at is null order by h.at desc limit 25""")
         now = datetime.now(rtn.zone(self.default_timezone))
         return say.board_text([self.card_json(c) for c in rows if c["stage"] != "done"], [dict(h) for h in history],
-                              room, await self.board_projects(), now)
+                              room, [p["name"] for p in await self.list_projects()], now)
 
     async def _board_turn_started(self, rt: Runtime, purpose: str | None) -> None:
         if rt.manager:
@@ -1081,10 +1141,13 @@ class BoardMixin:
         if c["state"] == "stopping":
             return
         if c["stage"] != "progress":  # its agent woke by itself, or another chat wrote to it
+            self._note_back(c)
             await self._to_stage(c["id"], "progress", state="running", line="Working")
         else:
             line = {"starting": "Working", "needs": "Going on after your answer"}.get(c["state"])
             await self._card_set(c["id"], state="running", **({"line": line} if line else {}))
+        if rt.card.back and not rt.card.back.since:
+            rt.card.back.since = int(time.clock_gettime(time.CLOCK_BOOTTIME) * os.sysconf("SC_CLK_TCK"))
         self.board_quiet.pop(c["id"], None)
         await self.card_changed(c["id"])
 
@@ -1093,7 +1156,11 @@ class BoardMixin:
         if rt.manager:
             await self._manager_done(rt, stop_reason)
             return purpose == "manager"
-        if rt.card is None or purpose == "compact":
+        if purpose == "compact":
+            return False
+        # Measured first: it takes a moment, in which the owner can write again, pause the card or delete it.
+        answered = await self._only_answered(rt) if stop_reason not in ("error", "cancelled") else None
+        if rt.card is None:
             return False
         c = await self.pool.fetchrow(f"{CARD_SQL} where c.id = $1", rt.card.id)
         if c is None or c["stage"] != "progress":
@@ -1103,6 +1170,7 @@ class BoardMixin:
         if stop_reason != "error" and await self.pool.fetchval(
                 "select 1 from messages where session_id = $1 and state = 'queued' limit 1", rt.id):
             return True  # the next message goes on with it at once
+        back, rt.card.back = rt.card.back, None
         if stop_reason == "cancelled":
             self._board_task(self._stop_card(c["id"], "paused", "You stopped it"))
             return True
@@ -1126,6 +1194,12 @@ class BoardMixin:
             await self._card_set(c["id"], state="background", line=one_line(rt.card.waits))
             await self.card_changed(c["id"])
             return True
+        if back and answered is not None:
+            await self._to_stage(c["id"], back.stage, first=True, line=back.line)
+            # What ran before the question stays: the agent had left it for the owner.
+            self._tidy_later(c["id"], rt.id, keep=answered, finished=False)
+            await self.card_changed(c["id"])
+            return False  # the ordinary alert of a reply
         line = one_line(rt.card.question or preview or "It stopped without saying it is done")
         await self._card_set(c["id"], state="needs", line=line)
         await self.card_changed(c["id"])
@@ -1135,9 +1209,9 @@ class BoardMixin:
     async def _note_use(self, card_id: uuid.UUID) -> None:
         """What a finished card really used, for the next estimates."""
         await self.pool.execute(
-            """insert into board_history (card_id, title, project, ram, vram, seconds, est_ram, est_vram, minutes)
-               select id, title, project, peak_ram, peak_vram, seconds, need_ram, need_vram, minutes from board_cards where id = $1
-               on conflict (card_id) do update set title = excluded.title, project = excluded.project, ram = excluded.ram,
+            """insert into board_history (card_id, title, project_id, ram, vram, seconds, est_ram, est_vram, minutes)
+               select id, title, project_id, peak_ram, peak_vram, seconds, need_ram, need_vram, minutes from board_cards where id = $1
+               on conflict (card_id) do update set title = excluded.title, project_id = excluded.project_id, ram = excluded.ram,
                    vram = excluded.vram, seconds = excluded.seconds, at = now()""", card_id)
         await self.pool.execute(
             "delete from board_history where id not in (select id from board_history order by at desc limit $1)", KEEP_HISTORY)
@@ -1381,10 +1455,6 @@ class BoardMixin:
         sets: dict[str, Any] = {}
         if a.get("title") and not c["title_locked"]:
             sets["title"] = one_line(a["title"], TITLE_MAX)
-        if a.get("project"):
-            known = {squash(p): p for p in await self.board_projects()}
-            name = one_line(a["project"], 60)
-            sets["project"] = known.get(squash(name), name)
         if a.get("why"):
             sets["line"] = one_line(a["why"])
         if a.get("ask"):
@@ -1415,10 +1485,16 @@ class BoardMixin:
                 raise Invalid("say --full (the idea is a full prompt) or give your prompt with --prompt-file")
             sets["planned_at"] = datetime.now(UTC)
         await self._card_set(c["id"], **sets)
+        kept = ""
+        if name := one_line(a.get("project")):
+            meant = None if c["project_locked"] else await self._project_meant(name)
+            # Checked again as it is written: the owner may pick one in this moment.
+            if meant is None or not await self._give_project(meant, card_id=c["id"]):
+                kept = " Its project stays as it is: the owner picked it."
         await self.card_changed(c["id"])
         c = await self._card_row(c["id"])
         told = "it waits for the owner's answer" if c["asks"] else "it waits for the owner's OK" if state == "check" else "it can start"
-        return {"text": f"Planned “{c['title']}”: {told}."}
+        return {"text": f"Planned “{c['title']}”: {told}.{kept}"}
 
     async def _say_order(self, a: dict[str, Any]) -> dict[str, Any]:
         wanted = [(await self._named_card(p))["id"] for p in a.get("cards") or []]
@@ -1511,6 +1587,7 @@ class BoardMixin:
             self.board_poke.set()  # it did not fit before; memory may be free now
         if time.monotonic() - self._board_cleaned > 3600 or not self._board_cleaned:
             self._board_cleaned = time.monotonic()
+            await self._projects_clean()
             for r in await self.pool.fetch("delete from board_cards where stage = 'done' and stage_at < $1 returning id, session_id",
                                            datetime.now(UTC) - KEEP_DONE):
                 rt = self.runtimes.get(r["session_id"])
@@ -1527,12 +1604,7 @@ class BoardMixin:
                    where id = $1""", c["id"], taken.ram, taken.vram)
         if c["state"] != "background" or not c["session_id"]:
             return
-        mine = taken.pids
-        if mine and use.snap:
-            services = await asyncio.to_thread(resources.load_services, self.settings.services_file)
-            mine = resources.split(use.snap, mine, services, use.agents)[0]
-            mine = {p for p in mine if not resources.shared_name(use.snap.procs[p])}  # a build daemon idles for hours
-        if mine:
+        if await self._working(taken.pids, use):
             self.board_quiet.pop(c["id"], None)
         elif time.monotonic() - self.board_quiet.setdefault(c["id"], time.monotonic()) >= QUIET:
             self.board_quiet.pop(c["id"], None)

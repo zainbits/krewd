@@ -15,6 +15,7 @@ from krewd_server import board as board_module
 from krewd_server.api import create_app
 from krewd_server.board import GB, Taken, Use, krewd_command, match_project, merge_order, title_of
 from krewd_server.hub import Conflict
+from krewd_server.resources import Proc, Snapshot, Tmux
 from krewd_server.routines import Invalid
 
 pytestmark = pytest.mark.skipif(not DATABASE_URL, reason="KREWD_TEST_DATABASE_URL is not set")
@@ -224,6 +225,101 @@ async def test_changes_to_a_finished_card_wait_for_the_heavy_one_or_go_now(hub, 
     async def went():
         return await hub.pool.fetchval("select count(*) from messages where session_id = $1 and state = 'delivered'", sid) == 3
     await until(went)
+
+
+async def finished(hub, text="pause it", **more):  # noqa: F811
+    card = await planned(hub, text, **more)
+    await stage(hub, card, "progress", "running")
+    await says(hub, card, "done", text="The clip is ready")
+    await stage(hub, card, "review")
+    sid = uuid.UUID(card["id"])
+    async def tidied():
+        told = await hub.pool.fetchval("select 1 from alerts where session_id = $1", sid)
+        return told and sid not in hub.board_tidying
+    await until(tidied)  # its programs are closed and the next card was looked for
+    return card, sid
+
+
+async def test_an_answer_about_a_finished_card_takes_it_back_to_where_it_was(hub, machine):  # noqa: F811
+    card, sid = await finished(hub)
+    await planned(hub, "hold", heavy=True)
+    await until(lambda: hub.pool.fetchval("select count(*) from board_cards where stage = 'progress'"))
+    asked = "select count(*) from messages where purpose = 'manager'"
+    before = await hub.pool.fetchval(asked)
+    for where in ("review", "done"):
+        await hub.board_move(sid, where)
+        await hub.send(sid, "pause: is it safe?", when="now")
+        await stage(hub, card, "progress", "running")
+        back = await stage(hub, card, where)
+        assert back["line"] == "The clip is ready" and back["state"] is None
+    await until(lambda: hub.pool.fetchval("select count(*) = 2 from alerts where title = 'Pause it'"))
+    assert not await hub.pool.fetchval("select count(*) from alerts where title like 'Needs you%'")
+    assert await hub.pool.fetchval(asked) == before
+
+
+async def test_a_message_sent_while_the_answer_ends_goes_on_with_the_card(hub, machine):  # noqa: F811
+    card, sid = await finished(hub)
+    real, sent, closed = hub._only_answered, [], []
+
+    async def slow(rt):
+        answered = await real(rt)
+        if not sent:
+            sent.append(await hub.send(sid, "hold: and red"))
+        return answered
+
+    async def close(session_id):
+        closed.append(session_id)
+        return []
+    hub._only_answered, hub._close_programs = slow, close
+    await hub.send(sid, "pause: is it safe?")
+    async def went():
+        return await hub.pool.fetchval("select state from messages where id = $1", uuid.UUID(sent[0]["id"])) == "delivered" if sent else False
+    await until(went)
+    await stage(hub, card, "progress", "running")
+    assert not closed  # nothing of the new turn is closed
+
+
+async def test_a_question_that_waited_in_line_takes_the_card_back_too(hub, machine):  # noqa: F811
+    card, sid = await finished(hub, heavy=True)
+    big = await planned(hub, "hold", heavy=True)
+    await stage(hub, big, "progress", "running")
+    assert (await hub.send(sid, "pause: is it safe?"))["parked"]
+    await hub.board_move(uuid.UUID(big["id"]), "paused")
+    await stage(hub, card, "progress", "running")
+    assert (await stage(hub, card, "review"))["line"] == "The clip is ready"
+
+
+async def test_after_a_question_a_finished_card_still_needs_the_owner_when_it_should(hub, machine):  # noqa: F811
+    card, sid = await finished(hub)
+    # The agent asks something: that is never lost.
+    await hub.send(sid, "pause: make it blue")
+    await stage(hub, card, "progress", "running")
+    await says(hub, card, "needs", text="Which blue?")
+    assert (await stage(hub, card, "progress", "needs"))["line"] == "Which blue?"
+    # From here on it is work again: an end without a word needs the owner.
+    await hub.send(sid, "pause: dark blue")
+    await stage(hub, card, "progress", "running")
+    await stage(hub, card, "progress", "needs")
+
+
+@pytest.mark.parametrize("new", [True, False])
+async def test_a_program_the_answer_started_keeps_the_card_with_the_owner(hub, machine, new):  # noqa: F811
+    card, sid = await finished(hub)
+    start = 2**60 if new else 1
+    proc = Proc(4_000_000, 1, start, "blender", "blender -b", GB)
+    snap = Snapshot(16 * GB, 12 * GB, 0, 0, None, {proc.pid: proc}, Tmux())
+    closed = []
+
+    async def close(session_id):
+        closed.append(session_id)
+        return []
+    hub._close_programs = close
+    hub.measure_use = lambda _chats, _roots: Use(16 * GB, 12 * GB, 0, 0, {sid: Taken(GB, 0, {proc.pid})}, snap)
+    await hub.send(sid, "pause: render it again")
+    await stage(hub, card, "progress", "running")
+    await (stage(hub, card, "progress", "needs") if new else stage(hub, card, "review"))
+    await asyncio.sleep(0.2)
+    assert not closed  # what the agent had left running for the owner stays
 
 
 async def test_the_manager_is_asked_when_a_card_ends_and_its_answer_counts(hub, machine):  # noqa: F811

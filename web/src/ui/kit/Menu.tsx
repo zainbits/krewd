@@ -6,18 +6,21 @@ import type { ReactNode } from 'react'
 import { Check } from '@phosphor-icons/react'
 import { cx } from './cx'
 
-export function Menu({ label, children, wide }: { label?: string; children: ReactNode; wide?: boolean }) {
+export function Menu({ label, about, children, wide }: { label?: string; about?: string; children: ReactNode; wide?: boolean }) {
   return (
     <div className={cx('menu', wide && 'wide')} role="menu">
-      {label && <div className="menu-label">{label}</div>}
+      {label && <div className="menu-label">{about ? <b>{label}</b> : label}</div>}
+      {about && <div className="menu-label about">{about}</div>}
       {children}
     </div>
   )
 }
 
-export function MenuItem({ icon, hint, checked, danger, onClick, children }: {
+export function MenuItem({ icon, hint, aside, checked, danger, onClick, children }: {
   icon?: ReactNode
   hint?: string
+  /** Small, at the end of the line (a count). */
+  aside?: ReactNode
   /** Set (true or false) for a choice among several: the current one shows a check. */
   checked?: boolean
   danger?: boolean
@@ -29,7 +32,8 @@ export function MenuItem({ icon, hint, checked, danger, onClick, children }: {
       className={cx(danger && 'danger')} onClick={onClick}>
       {checked !== undefined && <span className="check">{checked && <Check />}</span>}
       {icon}
-      {hint ? <span><b>{children}</b><br /><span className="muted">{hint}</span></span> : <span>{children}</span>}
+      {hint ? <span><b>{children}</b><br /><span className="muted">{hint}</span></span> : <span className="menu-text">{children}</span>}
+      {aside !== undefined && <span className="menu-aside">{aside}</span>}
     </button>
   )
 }

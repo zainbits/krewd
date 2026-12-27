@@ -3,7 +3,7 @@
  * running with what each agent is doing, what runs next, and the rest of the chats.
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Archive, EnvelopeSimple, MagnifyingGlass, PushPin, PushPinSlash, Trash, Stop, X, CalendarBlank, CaretDown, CaretRight } from '@phosphor-icons/react'
+import { Archive, EnvelopeSimple, MagnifyingGlass, PushPin, PushPinSlash, Trash, Stop, X, CalendarBlank, CaretDown, CaretRight, Folder } from '@phosphor-icons/react'
 import type { Session } from '../lib/models'
 import { isBusy, needSnoozed, sideLabel, sortNeeds } from '../lib/models'
 import { store, useStore, type LiveInfo } from '../lib/store'
@@ -16,6 +16,8 @@ import { askWith, reviewProposal } from './NewTask'
 import { ConnectionPill } from './Rail'
 import { ActionSheet, Button, IconButton, MenuItem, useLongPress } from './kit'
 import { usePhone } from '../lib/device'
+import { canHaveProject, homeGroups, projectOf } from '../lib/projects'
+import { PinnedRow, ProjectRow, ProjectTag, openProjects } from './Projects'
 
 export function useNow(ms: number) {
   const [now, setNow] = useState(Date.now())
@@ -56,37 +58,31 @@ function Overview({ openChat }: { openChat: string | null }) {
   const routines = useStore((s) => s.routines)
   const engines = useStore((s) => s.engines)
   const live = useStore((s) => s.live)
+  const projects = useStore((s) => s.projects)
   const now = useNow(30_000)
   const [showEarlier, setShowEarlier] = useState(false)
   const archivedCount = useStore((s) => s.archived?.length ?? 0)
   const [showSnoozed, setShowSnoozed] = useState(false)
 
   const v = useMemo(() => {
-    const active = sessions.filter((s) => !s.archived && !s.manager)
     const pending = approvals.filter((a) => a.status === 'pending')
-    const running = active.filter((s) => isBusy(s) && !pending.some((a) => a.session_id === s.id))
-    const others = active.filter((s) => !running.includes(s) && !pending.some((a) => a.session_id === s.id))
-    // Unread chats (pinned ones too) have their own section on top, above Pinned, as on the phone.
-    const unread = others.filter((s) => s.unread)
-    const rest = others.filter((s) => !s.unread)
     const sorted = sortNeeds(needs)
     return {
-      pending, running, unread,
-      pinned: rest.filter((s) => s.pinned),
-      today: rest.filter((s) => !s.pinned && isToday(s.updated_at)),
-      earlier: rest.filter((s) => !s.pinned && !isToday(s.updated_at)),
+      pending,
+      ...homeGroups(sessions, new Set(pending.map((a) => a.session_id)), projects, isToday),
       cards: sorted.filter((n) => !needSnoozed(n, now)),
       snoozed: sorted.filter((n) => needSnoozed(n, now)),
       upcoming: routines.filter((r) => r.enabled && r.next_live_at).sort((a, b) => Date.parse(a.next_live_at!) - Date.parse(b.next_live_at!)).slice(0, 4),
     }
-  }, [sessions, approvals, needs, routines, now])
+  }, [sessions, approvals, needs, routines, projects, now])
 
   const needCount = v.pending.length + secrets.length + asks.length + proposals.length + v.cards.length
   const next = v.upcoming[0]
+  const row = (s: Session) => <TaskRow key={s.id} s={s} open={s.id === openChat} />
   const sub = [
-    needCount > 0 && v.running.length > 0 ? `${v.running.length} working` : null,
-    needCount === 0 && v.running.length > 0 ? 'Nothing needs you' : null,
-    needCount === 0 && v.running.length === 0 ? 'Nothing running' : null,
+    needCount > 0 && v.working.length > 0 ? `${v.working.length} working` : null,
+    needCount === 0 && v.working.length > 0 ? 'Nothing needs you' : null,
+    needCount === 0 && v.working.length === 0 ? 'Nothing running' : null,
     v.snoozed.length > 0 ? `${v.snoozed.length} snoozed` : null,
     next ? `${capitalize(next.title.toLowerCase())} at ${shortTime(next.next_live_at)}` : null,
   ].filter(Boolean).join(' · ')
@@ -95,7 +91,7 @@ function Overview({ openChat }: { openChat: string | null }) {
     <>
       <div className="hero">
         <h1>
-          {needCount > 0 ? <><span className="needs-ink">{needCount}</span> need you</> : v.running.length > 0 ? <><span className="primary-ink">{v.running.length}</span> working</> : 'All clear'}
+          {needCount > 0 ? <><span className="needs-ink">{needCount}</span> need you</> : v.working.length > 0 ? <><span className="primary-ink">{v.working.length}</span> working</> : 'All clear'}
         </h1>
         {sub && <p className="muted">{sub}</p>}
       </div>
@@ -135,10 +131,10 @@ function Overview({ openChat }: { openChat: string | null }) {
         </>
       )}
 
-      {v.running.length > 0 && (
+      {v.working.length > 0 && (
         <>
-          <SectionTitle text="Working" count={v.running.length} />
-          <div className="group">{v.running.map((s) => <WorkingCard key={s.id} session={s} live={live[s.id]} open={s.id === openChat} />)}</div>
+          <SectionTitle text="Working" count={v.working.length} />
+          <div className="group">{v.working.map((s) => <WorkingCard key={s.id} session={s} live={live[s.id]} open={s.id === openChat} project />)}</div>
         </>
       )}
 
@@ -158,8 +154,13 @@ function Overview({ openChat }: { openChat: string | null }) {
       )}
 
       {sessions.length === 0 && <p className="muted empty">No tasks yet. {phone ? 'Tap an agent to give it one' : 'Write one in the middle'}: it runs on your server with its terminal and browser.</p>}
-      {v.unread.length > 0 && <><SectionTitle text="Unread" count={v.unread.length} /><div className="rows">{v.unread.map((s) => <TaskRow key={s.id} s={s} open={s.id === openChat} />)}</div></>}
-      {v.pinned.length > 0 && <><SectionTitle text="Pinned" /><div className="rows">{v.pinned.map((s) => <TaskRow key={s.id} s={s} open={s.id === openChat} />)}</div></>}
+      {v.unread.length > 0 && <><SectionTitle text="Unread" count={v.unread.length} /><div className="rows">{v.unread.map((s) => <TaskRow key={s.id} s={s} open={s.id === openChat} project />)}</div></>}
+      {(v.pinned.length > 0 || v.projects.length > 0) && (
+        <div className="rows projects">
+          {v.pinned.length > 0 && <PinnedRow chats={v.pinned} row={row} />}
+          {v.projects.map((p) => <ProjectRow key={p.id} project={p} row={row} />)}
+        </div>
+      )}
       {v.today.length > 0 && <><SectionTitle text="Today" /><div className="rows">{v.today.map((s) => <TaskRow key={s.id} s={s} open={s.id === openChat} />)}</div></>}
       {v.earlier.length > 0 && (showEarlier ? (
         <><SectionTitle text="Earlier" count={v.earlier.length} /><div className="rows">{v.earlier.map((s) => <TaskRow key={s.id} s={s} open={s.id === openChat} />)}</div></>
@@ -223,7 +224,7 @@ function Elapsed({ since }: { since: number }) {
   return <span className="mono">{elapsed(since, now)}</span>
 }
 
-function WorkingCard({ session, live, open }: { session: Session; live?: LiveInfo; open: boolean }) {
+function WorkingCard({ session, live, open, project }: { session: Session; live?: LiveInfo; open: boolean; project?: boolean }) {
   const engines = useStore((s) => s.engines)
   const engine = engines.find((e) => e.id === session.engine)
   const face = faceOf(session, live)
@@ -233,7 +234,7 @@ function WorkingCard({ session, live, open }: { session: Session; live?: LiveInf
   return (
     <>
     {held && <ChatSheet s={session} onClose={() => setHeld(false)} working />}
-    <div className={`card working-card${open ? ' open' : ''}`} onClick={() => navigate(`/chat/${session.id}`)} {...hold}>
+    <div className={`card working-card${open ? ' open' : ''}`} data-chat={session.id} onClick={() => navigate(`/chat/${session.id}`)} {...hold}>
       <div className="grow col min0">
         <div className="card-head">
           <CrewFace look={lookFor(session.engine, engines)} state={face} size={22} />
@@ -243,10 +244,12 @@ function WorkingCard({ session, live, open }: { session: Session; live?: LiveInf
         <div className="muted small meta">
           <span>{engine?.name ?? session.engine}</span>
           {live && <><span>·</span><Elapsed since={live.since} />{live.steps > 0 && <><span>·</span><span>{live.steps === 1 ? '1 step' : `${live.steps} steps`}</span></>}</>}
+          {project && <ProjectTag s={session} dot />}
         </div>
       </div>
       {session.browser_tab?.id && <TabStill tabId={session.browser_tab.id} url={session.browser_tab.url} />}
       <div className="row-actions" onClick={(e) => e.stopPropagation()}>
+        <ProjectButton s={session} />
         <IconButton size="s" label={session.pinned ? 'Unpin' : 'Pin'} onClick={() => store.setPinned(session.id, !session.pinned)}>{session.pinned ? <PushPinSlash /> : <PushPin />}</IconButton>
         <IconButton size="s" label="Stop" onClick={() => store.stop(session.id)}><Stop /></IconButton>
       </div>
@@ -287,8 +290,11 @@ function TabStill({ tabId, url }: { tabId: string; url?: string }) {
 
 /** What holding a finger on a chat's row (or a right click) offers; with a mouse the row's own buttons do Pin and Delete. */
 function ChatSheet({ s, onClose, onDelete, working }: { s: Session; onClose: () => void; onDelete?: () => void; working?: boolean }) {
+  const projects = useStore((st) => st.projects)
+  const project = projectOf(s, projects)
   return (
     <ActionSheet title={s.title} onClose={onClose}>
+      {canHaveProject(s, projects) && <MenuItem icon={<Folder />} aside={project?.name} onClick={() => openProjects({ what: 'pick', chat: s.id })}>{project ? 'Move to another project' : 'Add to a project'}</MenuItem>}
       <MenuItem icon={s.pinned ? <PushPinSlash /> : <PushPin />} onClick={() => store.setPinned(s.id, !s.pinned)}>{s.pinned ? 'Unpin' : 'Pin'}</MenuItem>
       {working && <MenuItem icon={<Stop />} onClick={() => store.stop(s.id)}>Stop</MenuItem>}
       {!working && !s.unread && <MenuItem icon={<EnvelopeSimple />} onClick={() => store.markUnread(s.id)}>Mark unread</MenuItem>}
@@ -298,7 +304,15 @@ function ChatSheet({ s, onClose, onDelete, working }: { s: Session; onClose: () 
   )
 }
 
-function TaskRow({ s, open }: { s: Session; open: boolean }) {
+/** With a mouse, on the row itself. */
+function ProjectButton({ s }: { s: Session }) {
+  const projects = useStore((st) => st.projects)
+  if (!canHaveProject(s, projects)) return null
+  return <IconButton size="s" label={projectOf(s, projects) ? 'Move to another project' : 'Add to a project'} onClick={() => openProjects({ what: 'pick', chat: s.id })}><Folder /></IconButton>
+}
+
+/** [project]: with its project's name, for a row outside it. */
+function TaskRow({ s, open, project }: { s: Session; open: boolean; project?: boolean }) {
   const engines = useStore((st) => st.engines)
   const sessions = useStore((st) => st.sessions)
   const [confirm, setConfirm] = useState(false)
@@ -309,7 +323,7 @@ function TaskRow({ s, open }: { s: Session; open: boolean }) {
   return (
     <>
     {held && <ChatSheet s={s} onClose={() => setHeld(false)} onDelete={() => setConfirm(true)} />}
-    <div className={`task-row${open ? ' open' : ''}${s.unread ? ' unread' : ''}`} onClick={() => navigate(`/chat/${s.id}`)} {...hold} role="link" tabIndex={0}
+    <div className={`task-row${open ? ' open' : ''}${s.unread ? ' unread' : ''}`} data-chat={s.id} onClick={() => navigate(`/chat/${s.id}`)} {...hold} role="link" tabIndex={0}
       onKeyDown={(e) => { if (e.key === 'Enter') navigate(`/chat/${s.id}`) }}>
       <CrewFace look={lookFor(s.engine, engines)} state={faceOf(s)} size={28} animate={false} />
       <div className="grow col min0">
@@ -321,13 +335,14 @@ function TaskRow({ s, open }: { s: Session; open: boolean }) {
           {(s.waiting_on?.length ?? 0) > 0 && <span className="tag">waiting on {s.waiting_on!.length}</span>}
         </div>
         {parent && <div className="small primary-ink ellipsis">↳ {parent}</div>}
-        {s.last_text && <div className="small preview ellipsis">{plainPreview(s.last_text)}</div>}
+        {(s.last_text || project) && <div className="small preview row-line">{project && <ProjectTag s={s} />}{s.last_text && <span className="ellipsis">{plainPreview(s.last_text)}</span>}</div>}
       </div>
       <div className="col end">
         <span className={`small ${s.unread ? 'primary-ink' : 'muted'}`}>{shortAge(s.updated_at)}</span>
         {s.unread && <span className="unread-dot" aria-label="Unread reply" />}
       </div>
       <div className="row-actions" onClick={(e) => e.stopPropagation()}>
+        <ProjectButton s={s} />
         <IconButton size="s" label={s.pinned ? 'Unpin' : 'Pin'} onClick={() => store.setPinned(s.id, !s.pinned)}>{s.pinned ? <PushPinSlash /> : <PushPin />}</IconButton>
         <IconButton size="s" label="Delete" onClick={() => setConfirm(true)}><Trash /></IconButton>
       </div>

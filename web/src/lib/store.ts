@@ -12,6 +12,7 @@ import type { Approval, Ask, BrowserTabRef, EngineInfo, KrewdEvent, NeedItem, Pr
 import { isBusy } from './models'
 import { positionIn, type Board, type BoardCard, type BoardResources, type Stage, type StartAnswer, type StopList } from './board'
 import { Timeline, type ChatItem, type Note } from './timeline'
+import { projectOf, type Project } from './projects'
 import { clearAll as clearCache, forgetChat, readChat, readState, saveChat, saveState } from './cache'
 import { connLog, sendConnLog } from './connlog'
 import { clearDraft, saveDraft } from './draft'
@@ -42,16 +43,18 @@ interface Snapshot {
   needs: NeedItem[]; proposals: Proposal[]; secrets: SecretAsk[]; asks: Ask[]; routines: Routine[]; reminders: Reminder[]
   prefs: Record<string, any>
   board?: { board: Board; cards: BoardCard[] } | null // from 0.66
+  projects?: Project[] // from 0.68
 }
 
 /** What is kept of the lists between loads (requests that need an answer now are not: they come fresh). */
 interface CachedState {
   device: string; saved: string; engines: EngineInfo[]; workdir: string; sessions: Session[]; needs: NeedItem[]
   routines: Routine[]; reminders: Reminder[]; prefs: Record<string, any>; version: string; board?: Board | null; cards?: BoardCard[]
+  projects?: Project[] | null
 }
 
 /** Which of State's fields are kept by [CachedState]: a change to one saves the copy again. */
-const CACHED_KEYS = ['sessions', 'needs', 'routines', 'reminders', 'prefs', 'engines', 'board', 'cards'] as const
+const CACHED_KEYS = ['sessions', 'needs', 'routines', 'reminders', 'prefs', 'engines', 'board', 'cards', 'projects'] as const
 
 export interface LiveInfo { activity: string; since: number; kind: 'think' | 'read' | 'write' | 'needs'; steps: number }
 /** online; connecting (the first time); reconnecting (was online, trying again); offline (OFFLINE_AFTER_MS of failing); nonetwork. */
@@ -101,6 +104,12 @@ export interface State {
   /** The task board (lib/board.ts); null from a server without one. */
   board: Board | null
   cards: BoardCard[]
+  /** Every project (lib/projects.ts), the one used last first; null from a server without them. */
+  projects: Project[] | null
+  /** Home's opened rows (Pinned, projects) by key, until the page is loaded again; `all`: past the first few chats. */
+  folds: Record<string, 'open' | 'all'>
+  /** The row on Home to point out for a moment: a project's id, or a chat's. */
+  flash: { id: string; seq: number } | null
   boardResources: BoardResources | null
   workdir: string
   version: string
@@ -187,7 +196,7 @@ const faceKind = (kind?: string): LiveInfo['kind'] =>
 export class Store {
   state: State = {
     phase: 'loading', device: null, connection: { kind: 'connecting' }, engines: [], sessions: [], approvals: [], needs: [],
-    proposals: [], secrets: [], asks: [], routines: [], reminders: [], prefs: {}, board: null, cards: [], boardResources: null, workdir: '', version: '', live: {}, chat: null, outbox: readOutbox(), notes: readMap<Note[]>(NOTES_KEY), edits: readMap<MessageEdit>(EDITS_KEY), pipHidden: {}, goneTabs: [], archived: null, toasts: [],
+    proposals: [], secrets: [], asks: [], routines: [], reminders: [], prefs: {}, board: null, cards: [], projects: null, folds: {}, flash: null, boardResources: null, workdir: '', version: '', live: {}, chat: null, outbox: readOutbox(), notes: readMap<Note[]>(NOTES_KEY), edits: readMap<MessageEdit>(EDITS_KEY), pipHidden: {}, goneTabs: [], archived: null, toasts: [],
   }
   api = new Api(null)
   private listeners = new Set<() => void>()
@@ -493,7 +502,7 @@ export class Store {
       engines: snap.engines, workdir: snap.workdir, sessions: sortSessions(snap.sessions), approvals: snap.approvals, needs: snap.needs,
       proposals: snap.proposals, secrets: snap.secrets.filter((x) => x.status === 'pending'), asks: snap.asks.filter((x) => x.status === 'pending'),
       routines: snap.routines, reminders: snap.reminders, prefs: snap.prefs, version: snap.version,
-      board: snap.board?.board ?? null, cards: snap.board?.cards ?? [],
+      board: snap.board?.board ?? null, cards: snap.board?.cards ?? [], projects: snap.projects ?? null,
     })
     this.pushLive()
     if (this.state.chat) await this.loadChat(this.state.chat.id)
@@ -524,7 +533,7 @@ export class Store {
     this.set({
       phase: 'ready', engines: kept.engines, workdir: kept.workdir, sessions: sortSessions(kept.sessions), needs: kept.needs,
       routines: kept.routines, reminders: kept.reminders, prefs: kept.prefs, version: kept.version,
-      board: kept.board ?? null, cards: kept.cards ?? [],
+      board: kept.board ?? null, cards: kept.cards ?? [], projects: kept.projects ?? null,
     })
     this.pushLive()
     connLog('restored', { sessions: kept.sessions.length, saved: kept.saved })
@@ -539,7 +548,7 @@ export class Store {
       if (s.phase !== 'ready' || !s.device) return
       const kept: CachedState = {
         device: s.device.id, saved: new Date().toISOString(), engines: s.engines, workdir: s.workdir, sessions: s.sessions,
-        needs: s.needs, routines: s.routines, reminders: s.reminders, prefs: s.prefs, version: s.version, board: s.board, cards: s.cards,
+        needs: s.needs, routines: s.routines, reminders: s.reminders, prefs: s.prefs, version: s.version, board: s.board, cards: s.cards, projects: s.projects,
       }
       void saveState(kept)
     }, 3000)
@@ -620,6 +629,9 @@ export class Store {
       case 'reminder':
         if (p.deleted) this.set((st) => ({ reminders: st.reminders.filter((r) => r.id !== p.id) }))
         else this.set((st) => ({ reminders: sortReminders(upsert(st.reminders, p as Reminder)) }))
+        break
+      case 'projects':
+        this.set({ projects: p.projects as Project[] })
         break
       case 'board':
         this.set({ board: p as Board })
@@ -1015,6 +1027,69 @@ export class Store {
 
   setPinned(id: string, pinned: boolean) {
     return this.patchSession(id, { pinned })
+  }
+
+  // projects (docs/api.md, Projects)
+
+  setFold(key: string, to: 'open' | 'all' | null) {
+    this.set((st) => { const { [key]: _, ...folds } = st.folds; return { folds: to ? { ...folds, [key]: to } : folds } })
+  }
+
+  /** Points out a row on Home: a project's or a chat's. */
+  flash(id: string) {
+    const seq = (this.state.flash?.seq ?? 0) + 1
+    this.set({ flash: { id, seq } })
+    setTimeout(() => this.set((st) => (st.flash?.seq === seq ? { flash: null } : {})), 1500)
+  }
+
+  /** Puts a chat in a project, a known one or a new one by its name, or takes it out (null). With Undo. */
+  async moveToProject(id: string, to: Project | string | null) {
+    const chat = [...this.state.sessions, ...(this.state.archived ?? [])].find((s) => s.id === id)
+    if (!chat) return
+    const known = this.state.projects ?? []
+    const before = projectOf(chat, known)
+    const change = (body: Record<string, unknown>) =>
+      this.act('Moving the chat', () => this.api.call<Session>('PATCH', `/api/sessions/${id}`, { body })).then(this.gotSession)
+    const moved = await change(typeof to === 'string' ? { project: to } : { project_id: to?.id ?? null })
+    if (!moved) return
+    const now = moved.project_id ?? null
+    const made = !!now && !known.some((p) => p.id === now)
+    const name = typeof to === 'string' ? known.find((p) => p.id === now)?.name ?? to : to?.name
+    // The list comes with an event of its own, maybe after this answer.
+    if (made) this.set((st) => (st.projects?.some((p) => p.id === now) ? {} : { projects: [{ id: now, name: name! }, ...(st.projects ?? [])] }))
+    if (now) this.flash(now)
+    this.toast(now ? `Moved to ${name}` : before ? `Taken out of ${before.name}` : 'Taken out', {
+      action: {
+        label: 'Undo',
+        run: async () => {
+          if (await change({ project_id: before?.id ?? null }) && made) {
+            await this.act('Undo', () => this.api.call('DELETE', `/api/projects/${now}?unused=true`))
+          }
+        },
+      },
+    })
+  }
+
+  async renameProject(project: Project, name: string) {
+    const rename = async (to: string) => {
+      const p = await this.act('Renaming the project', () => this.api.call<Project>('PATCH', `/api/projects/${project.id}`, { body: { name: to } }))
+      if (p) this.set((st) => ({ projects: st.projects?.map((x) => (x.id === p.id ? p : x)) ?? null }))
+      return p
+    }
+    const p = await rename(name)
+    if (!p) return
+    this.flash(p.id)
+    this.toast(`Renamed to ${p.name}`, { action: { label: 'Undo', run: () => void rename(project.name) } })
+  }
+
+  /** Its chats stay and go back to the normal list; Undo puts them in it again. */
+  async deleteProject(project: Project) {
+    const gone = await this.act('Deleting the project', () => this.api.call('DELETE', `/api/projects/${project.id}`))
+    if (!gone) return
+    this.set((st) => ({ projects: st.projects?.filter((p) => p.id !== project.id) ?? null }))
+    this.toast(`${project.name} deleted, its chats are back in the list`, {
+      action: { label: 'Undo', run: () => void this.act('Undo', () => this.api.call('POST', `/api/projects/${project.id}/restore`, { body: {} })) },
+    })
   }
 
   /** Deleted after a short Undo; the server deletes it for good. */

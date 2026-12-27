@@ -514,6 +514,7 @@ class KrewdApi(
         needs = o.optJSONArray("needs").objects().map(NeedItem::from),
         board = o.optJSONObject("board")?.optJSONObject("board")?.let(Board::from),
         cards = o.optJSONObject("board")?.optJSONArray("cards").objects().map(BoardCard::from),
+        projects = o.optJSONArray("projects")?.objects()?.map(Project::from),
         prefs = o.optJSONObject("prefs") ?: JSONObject(),
     )
 
@@ -753,6 +754,15 @@ class KrewdApi(
     fun compact(id: String) {
         obj("POST", "/api/sessions/$id/compact", JSONObject())
     }
+
+    // projects (projects.py on the server): one list for chats and the board's cards
+
+    fun renameProject(id: String, name: String): Project = Project.from(obj("PATCH", "/api/projects/$id", JSONObject().put("name", name)))
+
+    /** Its chats and cards stay. [unused]: only when nothing is in it (Undo of a new one). */
+    fun deleteProject(id: String, unused: Boolean = false) { call("DELETE", "/api/projects/$id?unused=$unused", null) }
+
+    fun restoreProject(id: String) { call("POST", "/api/projects/$id/restore", JSONObject()) }
 
     // the task board (board.py on the server)
 

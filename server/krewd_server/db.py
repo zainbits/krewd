@@ -14,7 +14,7 @@ MIGRATIONS = {1: "schema.sql", 2: "schema_v2.sql", 3: "schema_v3.sql", 4: "schem
               9: "schema_v9.sql", 10: "schema_v10.sql", 11: "schema_v11.sql",
               12: "schema_v12.sql", 13: "schema_v13.sql", 14: "schema_v14.sql", 15: "schema_v15.sql",
               16: "schema_v16.sql", 17: "schema_v17.sql", 18: "schema_v18.sql",
-              19: "schema_v19.sql", 20: "schema_v20.sql", 21: "schema_v21.sql"}
+              19: "schema_v19.sql", 20: "schema_v20.sql", 21: "schema_v21.sql", 22: "schema_v22.sql"}
 
 
 async def _init_connection(conn: asyncpg.Connection) -> None:
@@ -46,7 +46,7 @@ SESSION_COLUMNS = (
     "id, engine, title, status, mode, modes, auto_approve, usage, last_text, pinned, archived, created_at, updated_at,"
     " agent, config_options, config_wanted, model_used, browser_tab, commands, reply_seq, read_seq,"
     f" {ROUTINE_OF} as routine_id, run_chat,"
-    " parent_id, returns, (select p.title from sessions p where p.id = s.parent_id) as parent_title,"
+    " parent_id, returns, project_id, (select p.title from sessions p where p.id = s.parent_id) as parent_title,"
     # The chats this one waits on: each owes it a reply (a sub-agent's or a prompted chat's) not sent yet.
     " array(select distinct m.session_id from messages m where m.return_to = s.id and m.returned_at is null"
     " and m.state <> 'cancelled') as waiting_on,"
@@ -121,6 +121,8 @@ def session_json(row: asyncpg.Record, pending_approvals: int = 0) -> dict[str, A
         "waiting_on": [str(i) for i in row["waiting_on"] or []],
         "card_id": str(row["card_id"]) if row["card_id"] else None,
         "manager": row["manager"],
+        # Its project (projects.py), an id of the `projects` list; one that is not in the list was deleted: no project.
+        "project_id": str(row["project_id"]) if row["project_id"] else None,
         "created_at": row["created_at"].isoformat(),
         "updated_at": row["updated_at"].isoformat(),
     }

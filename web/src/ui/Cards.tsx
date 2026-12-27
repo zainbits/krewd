@@ -18,7 +18,7 @@ export function ApprovalCard({ approval, session, engines, compact }: { approval
   const options = [...approval.options].sort((a, b) => Number(approvalAllows(a)) - Number(approvalAllows(b)))
   const pending = approval.status === 'pending'
   return (
-    <div className={`card needs-card${compact ? ' compact' : ''}`} onClick={() => !compact && navigate(`/chat/${approval.session_id}`)}>
+    <div className={`card needs-card${compact ? ' compact' : ''}`} data-chat={compact ? undefined : approval.session_id} onClick={() => !compact && navigate(`/chat/${approval.session_id}`)}>
       {!compact && (
         <div className="card-head">
           <CrewFace look={lookFor(session?.engine, engines)} state="needs" size={22} />

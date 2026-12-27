@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -149,7 +150,7 @@ fun NeedItemCard(
         onPeeked = swipe::peeked,
         onOpenChange = { open -> swipe.opened(item.id, open) },
     ) { open, close ->
-        NeedSurface(shape, fill, if (item.level == AlertLevel.CRITICAL || item.level == AlertLevel.URGENT) BorderStroke(1.dp, accent.copy(alpha = 0.6f)) else null,
+        HoldSurface(shape, fill, if (item.level == AlertLevel.CRITICAL || item.level == AlertLevel.URGENT) BorderStroke(1.dp, accent.copy(alpha = 0.6f)) else null,
             onClick = { if (open) close() else handlers.open(item) },
             onLongClick = { close(); sheet = NeedSheet.ACTIONS },
         ) {
@@ -204,7 +205,7 @@ fun SnoozedNeedRow(item: NeedItem, now: Instant, shape: RoundedCornerShape, corn
         shut = swipe.shouldShut(item.id),
         onOpenChange = { open -> swipe.opened(item.id, open) },
     ) { open, close ->
-        NeedSurface(shape, colors.surfaceContainerLow, null,
+        HoldSurface(shape, colors.surfaceContainerLow, null,
             onClick = { if (open) close() else handlers.open(item) },
             onLongClick = { close(); sheet = NeedSheet.ACTIONS },
         ) {
@@ -239,26 +240,28 @@ fun SnoozedFold(count: Int, expanded: Boolean, onToggle: () -> Unit) {
     }
 }
 
-/** The surface of a card: a tap and a long press (with a haptic), the ripple clipped to its shape. */
+/** The surface of a card or row: a tap and a long press (with a haptic), the ripple clipped to its shape. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun NeedSurface(
+internal fun HoldSurface(
     shape: RoundedCornerShape,
     color: Color,
     border: BorderStroke?,
     onClick: () -> Unit,
-    onLongClick: () -> Unit,
+    onLongClick: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    holdLabel: String = "More actions",
     content: @Composable () -> Unit,
 ) {
     val haptics = LocalHapticFeedback.current
-    Surface(shape = shape, color = color, border = border, modifier = Modifier.fillMaxWidth()) {
+    Surface(shape = shape, color = color, border = border, modifier = modifier.fillMaxWidth()) {
         Box(
             Modifier
                 .clip(shape)
                 .combinedClickable(
                     onClick = onClick,
-                    onLongClick = { haptics.performHapticFeedback(HapticFeedbackType.LongPress); onLongClick() },
-                    onLongClickLabel = "More actions",
+                    onLongClick = onLongClick?.let { { haptics.performHapticFeedback(HapticFeedbackType.LongPress); it() } },
+                    onLongClickLabel = holdLabel.takeIf { onLongClick != null },
                 ),
         ) { content() }
     }
@@ -320,11 +323,19 @@ private fun NeedActionsSheet(item: NeedItem, start: NeedSheet, now: Instant, sno
 }
 
 @Composable
-private fun SheetRow(@DrawableRes icon: Int, label: String, tint: Color = MaterialTheme.colorScheme.onSurface, onClick: () -> Unit) {
+internal fun SheetRow(
+    @DrawableRes icon: Int, label: String, tint: Color = MaterialTheme.colorScheme.onSurface,
+    /** Small, at the end of the line: a count, a name. */
+    end: String? = null,
+    checked: Boolean = false,
+    onClick: () -> Unit,
+) {
     Surface(onClick = onClick, shape = RoundedCornerShape(14.dp), color = Color.Transparent, modifier = Modifier.fillMaxWidth()) {
         Row(Modifier.padding(horizontal = 12.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             Icon(painterResource(icon), contentDescription = null, tint = tint, modifier = Modifier.size(22.dp))
-            Text(label, style = MaterialTheme.typography.bodyLarge, color = tint)
+            Text(label, style = MaterialTheme.typography.bodyLarge, color = tint, modifier = Modifier.weight(1f))
+            end?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 140.dp)) }
+            if (checked) Icon(painterResource(R.drawable.ic_ph_check_24), contentDescription = "Chosen", tint = tint, modifier = Modifier.size(20.dp))
         }
     }
 }
@@ -374,15 +385,20 @@ fun rememberNeedSwipe(): NeedSwipe {
 
 /** The bar after Done or Dismiss: "Marked done · Undo". */
 @Composable
-fun NeedUndoBar(title: String, action: String, onUndo: () -> Unit, modifier: Modifier = Modifier) {
+fun NeedUndoBar(title: String, action: String, onUndo: () -> Unit, modifier: Modifier = Modifier) =
+    UndoBar((if (action == "done") "Marked done: " else "Dismissed: ") + title, onUndo, modifier)
+
+/** What was just done, with Undo; [lines]: how much of it may show. */
+@Composable
+fun UndoBar(text: String, onUndo: () -> Unit, modifier: Modifier = Modifier, lines: Int = 1) {
     val colors = MaterialTheme.colorScheme
     Surface(shape = RoundedCornerShape(18.dp), color = colors.inverseSurface, shadowElevation = 6.dp, modifier = modifier.fillMaxWidth()) {
         Row(Modifier.padding(start = 18.dp, end = 6.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                (if (action == "done") "Marked done: " else "Dismissed: ") + title,
+                text,
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.inverseOnSurface,
-                maxLines = 1,
+                maxLines = lines,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )

@@ -24,6 +24,7 @@ import { ChatsStorage } from './ChatsStorage'
 import { Board } from './Board'
 import { BoardDialogs } from './BoardDialogs'
 import { CardPage } from './CardPage'
+import { ProjectDialogs } from './Projects'
 import { PlanUsage } from './PlanUsage'
 import { useRoute } from './nav'
 import { CrewFace } from './CrewFace'
@@ -121,6 +122,7 @@ export function App() {
       </main>}
       {palette && <Palette onClose={() => setPalette(false)} />}
       <BoardDialogs />
+      <ProjectDialogs />
       <Lightbox />
       <DiffViewerHost />
       <PreviewHost />

@@ -181,6 +181,10 @@ class CardEdit(BaseModel):
     prompt: str | None = Field(default=None, max_length=100_000)
 
 
+class ProjectName(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+
+
 class CardMove(BaseModel):
     stage: Literal["backlog", "assigned", "paused", "review", "done"]
     placed: bool = False  # the owner picked its place: in front of `before`, or at the end
@@ -254,6 +258,8 @@ class SessionChanges(BaseModel):
     mode: str | None = None
     config: dict[str, str] | None = None
     returns: bool | None = None  # a side session: send its finished replies back to the parent (sub-agent) or not
+    project: str | None = Field(default=None, min_length=1, max_length=60)  # its project by name, made when it is new
+    project_id: uuid.UUID | None = None  # ... or a known one by id; null takes the chat out
 
     @field_validator("title")
     @classmethod
@@ -1450,7 +1456,8 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
 
     @app.patch("/api/sessions/{session_id}", dependencies=auth)
     async def change_session(session_id: uuid.UUID, body: SessionChanges) -> dict[str, Any]:
-        return await hub.update_session(session_id, body.model_dump(exclude_none=True))
+        changes = body.model_dump(exclude_unset=True)
+        return await hub.update_session(session_id, {k: v for k, v in changes.items() if v is not None or k == "project_id"})
 
     @app.post("/api/sessions/{session_id}/read", dependencies=auth)
     async def read_session(session_id: uuid.UUID, body: ReadMark) -> dict[str, Any]:
@@ -1753,10 +1760,10 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
         """Everything a client loads when it connects, in one call. `last_seq` is read first, so the events after it
         (on /api/live or /api/events) cover anything that changed while the lists were read."""
         last = hub.last_seq
-        (sessions_, approvals_, proposals_, routines_, reminders_, needs_, prefs_, board_) = await asyncio.gather(
+        (sessions_, approvals_, proposals_, routines_, reminders_, needs_, prefs_, board_, projects_) = await asyncio.gather(
             hub.list_sessions(False), hub.approvals("pending"), hub.list_proposals("pending", None), hub.list_routines(),
             hub.list_reminders(), hub.alerts.needs(False, 100), hub.pool.fetch("select key, value from app_prefs"),
-            hub.board_view(),
+            hub.board_view(), hub.list_projects(),
         )
         for req in secrets_.expire():
             await emit_secret(req)
@@ -1767,8 +1774,27 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
             "sessions": sessions_, "approvals": approvals_, "proposals": proposals_, "routines": routines_,
             "reminders": reminders_, "needs": needs_, "prefs": {r["key"]: r["value"] for r in prefs_},
             "secrets": [r.json() for r in secrets_.pending()], "asks": [a.json() for a in asks_.pending()],
-            "board": board_,
+            "board": board_, "projects": projects_,
         }
+
+    # projects (projects.py): of the chats on Home and of the board's cards
+
+    @app.get("/api/projects", dependencies=auth)
+    async def projects() -> list[dict[str, str]]:
+        return await hub.list_projects()
+
+    @app.patch("/api/projects/{project_id}", dependencies=auth)
+    async def project_rename(project_id: uuid.UUID, body: ProjectName) -> dict[str, str]:
+        return await hub.rename_project(project_id, body.name)
+
+    @app.delete("/api/projects/{project_id}", dependencies=auth)
+    async def project_delete(project_id: uuid.UUID, unused: bool = False) -> dict[str, bool]:
+        """`unused`: only when no chat or card is in it."""
+        return {"deleted": await hub.delete_project(project_id, unused)}
+
+    @app.post("/api/projects/{project_id}/restore", dependencies=auth)
+    async def project_restore(project_id: uuid.UUID) -> dict[str, str]:
+        return await hub.restore_project(project_id)
 
     # the task board (board.py)
 

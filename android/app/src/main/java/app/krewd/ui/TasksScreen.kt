@@ -31,7 +31,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.TextAutoSize
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -48,6 +47,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.foundation.layout.BoxScope
@@ -84,9 +84,19 @@ import app.krewd.constants.ShellDimensions
 import app.krewd.data.Approval
 import app.krewd.data.NeedItem
 import app.krewd.NavTab
+import app.krewd.data.HomeProject
+import app.krewd.data.PINNED_ROW
+import app.krewd.data.PROJECT_SHOWN
+import app.krewd.data.Project
 import app.krewd.data.Routine
 import app.krewd.data.SessionInfo
+import app.krewd.data.canHaveProject
+import app.krewd.data.homeGroups
+import app.krewd.data.projectOf
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
 import java.time.OffsetDateTime
@@ -136,16 +146,16 @@ fun TasksScreen(
     val questions = state.asks.filter { it.pending }
     val proposals = state.proposals.filter { it.pending }
     var filling by remember { mutableStateOf<String?>(null) }
-    val running = sessions.filter { it.status == "running" || it.status == "waiting" }
-        .filter { s -> pending.none { it.sessionId == s.id } }
-    // Unread chats (pinned ones too) have their own section on top, above Pinned; the rest are newest first.
-    val rest = sessions.filter { s -> s !in running && pending.none { it.sessionId == s.id } }
-    val unread = rest.filter { it.unread }
-    val read = rest.filter { !it.unread }
-    val pinned = read.filter { it.pinned }
     val today = LocalDate.now()
-    val todays = read.filter { !it.pinned && localDate(it.updatedAt) == today }
-    val earlier = read.filter { !it.pinned && localDate(it.updatedAt) != today }
+    val asking = pending.mapTo(HashSet()) { it.sessionId }
+    // Which chat goes where, one place for each (data/Projects.kt).
+    val groups = remember(state.sessions, asking, state.projects, today) {
+        homeGroups(state.sessions, asking, state.projects) { localDate(it) == today }
+    }
+    val running = groups.working
+    val unread = groups.unread
+    val earlier = groups.earlier
+    val projectUi = LocalProjectUi.current
     val upcoming = state.routines.filter { it.enabled && it.nextLiveAt != null }.sortedBy { it.nextLiveAt }.take(4)
     val members = crewMembers(state)
     // Needs you cards with a live countdown (a tick every 30 s); what is due soon comes first.
@@ -209,6 +219,31 @@ fun TasksScreen(
         flashNeed = id
         kotlinx.coroutines.delay(1_800)
         if (flashNeed == id) flashNeed = null
+    }
+
+    // An open project's line for its chats further up: scrolls to the first of them and points it out.
+    val scope = rememberCoroutineScope()
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    fun jumpTo(chat: String) {
+        val needing = pending.indexOfFirst { it.sessionId == chat }
+        val busy = running.indexOfFirst { it.id == chat }
+        val new = unread.indexOfFirst { it.id == chat }
+        // header, [ringing alarm], hero, [setup banner], [roster], needs title and cards, Snoozed, then Working, Coming up and Unread
+        var at = 2 + (if (ringing != null) 1 else 0) + (if (!permissions.complete) 1 else 0) + (if (members.isNotEmpty()) 1 else 0)
+        val others = cards.size + proposals.size + signIns.size + questions.size
+        if (others + pending.size > 0 || snoozedCards.isNotEmpty()) at += 1
+        at += others
+        if (needing >= 0) at += needing else {
+            at += pending.size + (if (snoozedCards.isEmpty()) 0 else if (showSnoozed) 1 + snoozedCards.size else 1)
+            if (busy >= 0) at += 1 + busy else {
+                if (new < 0) return
+                at += (if (running.isEmpty()) 0 else 1 + running.size) + (if (upcoming.isEmpty()) 0 else 2) + 1 + new
+            }
+        }
+        scope.launch {
+            listState.animateScrollToItem(at, with(density) { -200.dp.roundToPx() })
+            viewModel.flashRow(chat)
+        }
     }
 
     signIns.firstOrNull { it.id == filling }?.let { ask ->
@@ -321,6 +356,7 @@ fun TasksScreen(
                         look = lookFor(session?.engine, state.engines),
                         engineName = state.engine(session?.engine)?.name ?: session?.engine ?: "Agent",
                         shape = groupShape(i, pending.size),
+                        flash = session != null && state.flashRow == session.id,
                         onDecide = { viewModel.decide(approval, it) },
                         onOpen = { viewModel.openSession(approval.sessionId) },
                     )
@@ -346,6 +382,8 @@ fun TasksScreen(
                         engineName = state.engine(session.engine)?.name ?: session.engine,
                         shape = groupShape(i, running.size),
                         corner = groupEndCorner(i, running.size),
+                        project = projectOf(session, state.projects),
+                        flash = state.flashRow == session.id,
                         viewModel = viewModel,
                     )
                 }
@@ -364,16 +402,55 @@ fun TasksScreen(
                     )
                 }
             }
-            listOf("Unread" to unread, "Pinned" to pinned, "Today" to todays).forEach { (title, list) ->
-                if (list.isNotEmpty()) {
-                    item(key = "title-$title") { SectionTitle(title, null) }
-                    items(list, key = { "row-" + it.id }) { TaskRowItem(it, state, viewModel) }
+            if (unread.isNotEmpty()) {
+                item(key = "title-Unread") { SectionTitle("Unread", null) }
+                items(unread, key = { "row-" + it.id }) { TaskRowItem(it, state, viewModel, project = projectOf(it, state.projects)) }
+            }
+            // Pinned and the projects: rows of one group that open to their chats; an opened one stands apart as its own.
+            val folds = buildList {
+                if (groups.pinned.isNotEmpty()) add(HomeProject(Project(PINNED_ROW, "Pinned"), groups.pinned, emptyList(), 0, 0))
+                addAll(groups.projects)
+            }
+            folds.forEachIndexed { i, fold ->
+                val id = fold.project.id
+                val open = id in state.folds
+                val first = i == 0
+                val afterOpen = !first && folds[i - 1].project.id in state.folds
+                val lastClosed = !open && (i == folds.lastIndex || folds[i + 1].project.id in state.folds)
+                val top = if (first || open || afterOpen) 28.dp else 8.dp
+                val bottom = if (lastClosed) 28.dp else 8.dp
+                item(key = "fold-$id") {
+                    FoldRow(
+                        icon = if (id == PINNED_ROW) R.drawable.ic_pin_24 else R.drawable.ic_ph_folder_24, name = fold.project.name,
+                        count = fold.count, working = fold.working, unread = fold.unread, open = open, flash = state.flashRow == id,
+                        shape = RoundedCornerShape(top, top, bottom, bottom),
+                        onToggle = { viewModel.setFold(id, if (open) null else false) },
+                        onHold = if (id == PINNED_ROW) null else ({ projectUi.sheet = ProjectSheet.Menu(id) }),
+                        modifier = Modifier.animateItem().padding(top = if (first) 22.dp else if (open || afterOpen) 9.dp else 0.dp),
+                    )
                 }
+                if (!open) return@forEachIndexed
+                val shown = if (state.folds[id] == true) fold.chats else fold.chats.take(PROJECT_SHOWN)
+                val hidden = fold.chats.size - shown.size
+                val lines = shown.size + (if (hidden > 0) 1 else 0) + (if (fold.above.isNotEmpty()) 1 else 0)
+                items(shown.size, key = { "row-" + shown[it].id }) { n ->
+                    TaskRowItem(shown[n], state, viewModel, shape = groupShape(n + 1, lines + 1), corner = groupEndCorner(n + 1, lines + 1), modifier = Modifier.animateItem())
+                }
+                if (hidden > 0) item(key = "more-$id") {
+                    FoldMore("Show $hidden more", groupShape(shown.size + 1, lines + 1), Modifier.animateItem()) { viewModel.setFold(id, true) }
+                }
+                if (fold.above.isNotEmpty()) item(key = "above-$id") {
+                    FoldMore("${fold.aboveWords}, shown above", groupShape(lines, lines + 1), Modifier.animateItem(), up = true) { jumpTo(fold.above.first().id) }
+                }
+            }
+            if (groups.today.isNotEmpty()) {
+                item(key = "title-Today") { SectionTitle("Today", null, Modifier.animateItem()) }
+                items(groups.today, key = { "row-" + it.id }) { TaskRowItem(it, state, viewModel, modifier = Modifier.animateItem()) }
             }
             if (earlier.isNotEmpty()) {
                 if (showEarlier) {
                     item(key = "title-Earlier") { SectionTitle("Earlier", earlier.size.toString()) }
-                    items(earlier, key = { "row-" + it.id }) { TaskRowItem(it, state, viewModel) }
+                    items(earlier, key = { "row-" + it.id }) { TaskRowItem(it, state, viewModel, modifier = Modifier.animateItem()) }
                 } else {
                     item(key = "more") {
                         Box(Modifier.fillMaxWidth().padding(top = 10.dp), contentAlignment = Alignment.Center) {
@@ -541,8 +618,8 @@ private fun Roster(members: List<CrewMember>, workingOf: (String) -> Int, onTap:
 }
 
 @Composable
-internal fun SectionTitle(text: String, count: String?) {
-    Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 22.dp, bottom = 7.dp)) {
+internal fun SectionTitle(text: String, count: String?, modifier: Modifier = Modifier) {
+    Row(modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 22.dp, bottom = 7.dp)) {
         Text(text, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f).semantics { heading() })
         if (count != null) Text(count, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.outline)
     }
@@ -557,11 +634,12 @@ private fun NeedsCard(
     look: KrewdLook,
     engineName: String,
     shape: RoundedCornerShape,
+    flash: Boolean,
     onDecide: (String) -> Unit,
     onOpen: () -> Unit,
 ) {
     val krewd = LocalKrewdColors.current
-    Surface(onClick = onOpen, shape = shape, color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+    Surface(onClick = onOpen, shape = shape, color = rowColor(flash), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(start = 18.dp, end = 16.dp, top = 15.dp, bottom = 13.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CrewFace(look, FaceState.NeedsYou, 22.dp)
@@ -606,10 +684,14 @@ private fun NeedsCard(
 
 /** A running task: the agent's face and what it is doing now, the time and steps so far, and its browser tab. */
 @Composable
-private fun WorkingCard(session: SessionInfo, live: LiveInfo?, look: KrewdLook, engineName: String, shape: RoundedCornerShape, corner: Dp, viewModel: KrewdViewModel) {
+private fun WorkingCard(
+    session: SessionInfo, live: LiveInfo?, look: KrewdLook, engineName: String, shape: RoundedCornerShape, corner: Dp,
+    project: Project?, flash: Boolean, viewModel: KrewdViewModel,
+) {
     val face = faceOf(session, live)
+    val ui = LocalProjectUi.current
     SwipeToPinOrDelete(session, viewModel, corner) {
-        Surface(onClick = { viewModel.openSession(session.id) }, shape = shape, color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+        HoldSurface(shape, rowColor(flash), null, onClick = { viewModel.openSession(session.id) }, onLongClick = { ui.sheet = ProjectSheet.Chat(session.id) }) {
             Row(Modifier.padding(start = 18.dp, end = 14.dp, top = 14.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -642,6 +724,10 @@ private fun WorkingCard(session: SessionInfo, live: LiveInfo?, look: KrewdLook, 
                                 Text("·", color = MaterialTheme.colorScheme.outline)
                                 Text(if (live.steps == 1) "1 step" else "${live.steps} steps", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
                             }
+                        }
+                        if (project != null) {
+                            Text("·", color = MaterialTheme.colorScheme.outline)
+                            ProjectTag(project, Modifier.weight(1f, fill = false))
                         }
                     }
                 }
@@ -821,21 +907,30 @@ fun BoxScope.HomeAskBar(state: UiState, viewModel: KrewdViewModel, home: HomeAsk
     }
 }
 
-/** A finished or idle task, with swipe left for Pin and Delete and swipe right for Mark read (or unread). */
+/**
+ * A finished or idle task, with swipe left for Project, Pin and Delete, swipe right for Mark read (or unread), and all
+ * of them on a hold. [project]: named on a row that shows outside it. [shape] and [corner]: as part of a group.
+ */
 @Composable
-internal fun TaskRowItem(session: SessionInfo, state: UiState, viewModel: KrewdViewModel, onOpen: (String) -> Unit = viewModel::openSession) {
-    Box(Modifier.padding(vertical = 2.dp)) {
-        SwipeToPinOrDelete(session, viewModel) {
+internal fun TaskRowItem(
+    session: SessionInfo, state: UiState, viewModel: KrewdViewModel, modifier: Modifier = Modifier, project: Project? = null,
+    shape: RoundedCornerShape? = null, corner: Dp = ShellDimensions.CARD_CORNER, onOpen: (String) -> Unit = viewModel::openSession,
+) {
+    val ui = LocalProjectUi.current
+    Box(if (shape != null) modifier else modifier.padding(vertical = 2.dp)) {
+        SwipeToPinOrDelete(session, viewModel, corner) {
             TaskRow(
                 session, lookFor(session.engine, state.engines), onClick = { onOpen(session.id) },
                 parentTitle = session.parentId?.let { state.session(it)?.title ?: session.parentTitle },
+                project = project, shape = shape ?: RoundedCornerShape(ShellDimensions.CARD_CORNER), flash = state.flashRow == session.id,
+                onHold = { ui.sheet = ProjectSheet.Chat(session.id) },
             )
         }
     }
 }
 
 /**
- * Swipe left for Pin and Delete on idle rows; on working cards the second drop is Stop instead (no confirm, the
+ * Swipe left for Project, Pin and Delete on idle rows; on working cards the last drop is Stop instead (no confirm, the
  * chat stays). A working task pinned now stays in Working while it runs and shows under Pinned once it stops.
  * Idle rows also swipe right for one drop: Mark read on an unread chat (it moves out of Unread), else Mark unread.
  */
@@ -843,6 +938,8 @@ internal fun TaskRowItem(session: SessionInfo, state: UiState, viewModel: KrewdV
 private fun SwipeToPinOrDelete(session: SessionInfo, viewModel: KrewdViewModel, corner: Dp = ShellDimensions.CARD_CORNER, content: @Composable () -> Unit) {
     var confirm by remember { mutableStateOf(false) }
     var close by remember { mutableStateOf<() -> Unit>({}) }
+    val ui = LocalProjectUi.current
+    val projects by remember(viewModel) { viewModel.state.map { it.projects }.distinctUntilChanged() }.collectAsStateWithLifecycle(viewModel.state.value.projects)
     val working = session.status == "running" || session.status == "waiting"
     LiquidSwipeReveal(
         pinned = session.pinned,
@@ -850,6 +947,7 @@ private fun SwipeToPinOrDelete(session: SessionInfo, viewModel: KrewdViewModel, 
         onDelete = { closeReveal ->
             if (working) { closeReveal(); viewModel.stopSession(session.id) } else { close = closeReveal; confirm = true }
         },
+        onProject = if (canHaveProject(session, projects)) ({ closeReveal -> closeReveal(); ui.sheet = ProjectSheet.Pick(session.id) }) else null,
         pinIcon = if (session.pinned) R.drawable.ic_unpin_24 else R.drawable.ic_pin_24,
         deleteIcon = if (working) R.drawable.ic_stop_24 else R.drawable.ic_delete_24,
         deleteLabel = if (working) "Stop" else "Delete",
@@ -866,31 +964,15 @@ private fun SwipeToPinOrDelete(session: SessionInfo, viewModel: KrewdViewModel, 
         ),
         content = content,
     )
-    if (confirm) {
-        AlertDialog(
-            onDismissRequest = { confirm = false; close() },
-            title = { Text("Delete this task?") },
-            text = { Text("“${session.title}” and its chat are deleted from the server. You can undo for 3 seconds.") },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirm = false
-                    viewModel.deleteSession(session.id)
-                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
-            },
-            dismissButton = { TextButton(onClick = { confirm = false; close() }) { Text("Cancel") } },
-        )
-    }
+    if (confirm) DeleteChatDialog(session, onDismiss = { confirm = false; close() }) { confirm = false; viewModel.deleteSession(session.id) }
 }
 
 @Composable
-internal fun TaskRow(session: SessionInfo, look: KrewdLook, onClick: () -> Unit, parentTitle: String? = null) {
-    // Surface's own onClick clips the press ripple to the card's rounded shape.
-    Surface(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(ShellDimensions.CARD_CORNER),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-    ) {
+internal fun TaskRow(
+    session: SessionInfo, look: KrewdLook, onClick: () -> Unit, parentTitle: String? = null, project: Project? = null,
+    shape: RoundedCornerShape = RoundedCornerShape(ShellDimensions.CARD_CORNER), flash: Boolean = false, onHold: (() -> Unit)? = null,
+) {
+    HoldSurface(shape, rowColor(flash), null, onClick = onClick, onLongClick = onHold) {
         Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             CrewFace(look, faceOf(session, null), 30.dp, animate = false)
             Column(Modifier.weight(1f)) {
@@ -913,15 +995,19 @@ internal fun TaskRow(session: SessionInfo, look: KrewdLook, onClick: () -> Unit,
                     if (session.waitingOn.isNotEmpty()) SideTag("waiting on ${session.waitingOn.size}")
                 }
                 if (parentTitle != null) ParentLine(parentTitle)
-                if (session.lastText.isNotBlank()) {
-                    Text(
-                        plainPreview(session.lastText),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (session.unread) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 2.dp),
-                    )
+                if (session.lastText.isNotBlank() || project != null) {
+                    Row(Modifier.padding(top = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (project != null) ProjectTag(project)
+                        if (project != null && session.lastText.isNotBlank()) Text("·", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
+                        Text(
+                            plainPreview(session.lastText),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (session.unread) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
                 }
             }
             Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(6.dp)) {

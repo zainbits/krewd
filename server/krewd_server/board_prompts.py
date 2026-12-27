@@ -32,7 +32,7 @@ Your commands (CARD is the first characters of a card's id)
 How to plan
 - --ram and --gpu: the most it will use at once, in GB. Use what finished cards really used (below) for the same kind of work; say so when you only guess. A plain research or writing task needs almost nothing: --ram 1 --gpu 0 --light. A build (Gradle), a render (Blender) or a local model is heavy.
 - --why is the line the owner reads on the card. Say what it waits for or why it has this place, in simple words, under 60 characters: "After the reel: Gradle needs 4 GB".
-- --project: use a known project's exact name; a new one only when none fits.
+- --project: pick it from what the task is about, by a known project's exact name whenever one fits; a new one only when none does. The card's chat goes under it on the owner's Home. Leave out what fits nowhere (a one-off), and any card marked "project picked by the owner".
 - Your prompt for a sketch: keep the owner's intent and words, add what the agent needs (the project and where it lives, what done looks like, what to show the owner). Do not add features. Look things up in the memory and the project's files only as far as it helps the prompt.
 - Order: what unblocks the owner or finishes something first, then short before long, and cards of one project together. A card whose changes the owner asked for goes first.
 - Write in simple, plain words. Never do a card's work yourself. End with one or two short lines; the owner reads the board, not this chat."""
@@ -42,7 +42,7 @@ CARD_RULES = """This chat works on a card of the owner's Krewd task board: "{tit
 - krewd card needs "your question in one line"   when only the owner can go on. Then ask in your reply and end your turn. Nothing else starts until they answer, so ask everything at once.
 - krewd card wait "Rendering frames"   before you end your turn while a program you started still works in the background (a render, a build). Krewd wakes you when it ends.
 - krewd card progress 212/360 "Rendering frames"   now and then in long work: the line and bar the owner sees.
-A turn that ends without one of these shows as "Needs you". The owner can pause the card at any time: Krewd then closes your programs, so save long work in steps that can go on later (frames, not one file at the end). Start programs yourself, in this chat's shell or a tmux session you open, so Krewd knows they are yours."""
+A turn that ends without one of these shows as "Needs you". Only when the owner asks something about finished work and you just answer, no command is needed: the card goes back to where it was. The owner can pause the card at any time: Krewd then closes your programs, so save long work in steps that can go on later (frames, not one file at the end). Start programs yourself, in this chat's shell or a tmux session you open, so Krewd knows they are yours."""
 
 CARD_REMINDER = """
 (It works on a card of the owner's task board. End finished work with `krewd card done --text "..."`, a question with `krewd card needs "..."`, and a turn that leaves a program working with `krewd card wait "..."`; `krewd card progress N/M "..."` shows how far it is.)"""
@@ -71,7 +71,7 @@ def minutes(value: float) -> str:
 
 def card_text(c: dict[str, Any], whole: bool = False) -> str:
     """One card as the manager reads it."""
-    marks = [c["project"] or "no project"]
+    marks = [(c["project"] or "no project") + (" (project picked by the owner)" if c["project_locked"] else "")]
     if c["urgent"]:
         marks.append("urgent")
     if c["by_owner"]:

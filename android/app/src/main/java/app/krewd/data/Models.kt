@@ -199,6 +199,10 @@ data class SessionInfo(
     val cardId: String? = null,
     /** The board manager's own chat: opened from the board, never listed. */
     val manager: Boolean = false,
+    /** Its project ([Project]); one that is not in the list was deleted. */
+    val projectId: String? = null,
+    /** The chat of one run of a routine. */
+    val runChat: Boolean = false,
 ) {
     val isSide: Boolean get() = parentId != null
 
@@ -246,6 +250,8 @@ data class SessionInfo(
                 routineId = o.optStringOrNull("routine_id"),
                 compact = o.optString("compact", "handover"),
                 commands = AgentCommand.list(o.optJSONArray("commands")),
+                projectId = o.optStringOrNull("project_id"),
+                runChat = o.optBoolean("run_chat"),
                 parentId = o.optStringOrNull("parent_id"),
                 parentTitle = o.optStringOrNull("parent_title"),
                 returns = o.optBoolean("returns"),
@@ -695,6 +701,8 @@ data class Snapshot(
     /** The task board and its cards; null from a server without one. */
     val board: Board?,
     val cards: List<BoardCard>,
+    /** Every project, the one used last first; null from a server without them. */
+    val projects: List<Project>?,
     val prefs: JSONObject,
 )
 

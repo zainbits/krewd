@@ -128,7 +128,10 @@ export function StagePill({ card, page }: { card: BoardCard; page: boolean }) {
 
 /** The projects used so far, [none], and a new one, typed. */
 export function ProjectPick({ project, none, onPick }: { project: string | null; none: string; onPick: (p: string | null) => void }) {
-  const known = useStore((s) => s.board?.projects) ?? []
+  // One list for chats and cards; the board's own names from a server without it.
+  const projects = useStore((s) => s.projects)
+  const names = useStore((s) => s.board?.projects)
+  const known = projects ? projects.map((p) => p.name) : names ?? []
   const [open, setOpen] = useState(false)
   const [naming, setNaming] = useState(false)
   const all = project && !known.includes(project) ? [project, ...known] : known
@@ -144,18 +147,18 @@ export function ProjectPick({ project, none, onPick }: { project: string | null;
           <MenuItem checked={false} onClick={() => { setOpen(false); setNaming(true) }}>New project…</MenuItem>
         </Menu>
       </Popover>
-      {naming && <TextDialog title="New project" label="Its name" initial="" onClose={() => setNaming(false)} onSave={(p) => { setNaming(false); onPick(p) }} />}
+      {naming && <TextDialog title="New project" label="Its name" initial="" max={60} onClose={() => setNaming(false)} onSave={(p) => { setNaming(false); onPick(p) }} />}
     </>
   )
 }
 
-export function TextDialog({ title, label, initial, rows, onClose, onSave }: { title: string; label: string; initial: string; rows?: number; onClose: () => void; onSave: (text: string) => void }) {
+export function TextDialog({ title, label, initial, rows, max = 200, onClose, onSave }: { title: string; label: string; initial: string; rows?: number; max?: number; onClose: () => void; onSave: (text: string) => void }) {
   const [value, setValue] = useState(initial)
   const ok = !!value.trim() && value.trim() !== initial.trim()
   return (
     <Dialog title={title} className={cx('board-dialog', rows ? 'prompt-dialog' : 'small-dialog')} onClose={onClose}>
       <form onSubmit={(e) => { e.preventDefault(); if (ok) onSave(value.trim()) }}>
-        <TextField label={label} value={value} rows={rows} maxLength={rows ? undefined : 200} autoFocus onFocus={rows ? undefined : (e) => e.currentTarget.select()} onChange={setValue} />
+        <TextField label={label} value={value} rows={rows} maxLength={rows ? undefined : max} autoFocus onFocus={rows ? undefined : (e) => e.currentTarget.select()} onChange={setValue} />
         <div className="actions"><Button variant="text" onClick={onClose}>Cancel</Button><Button variant="primary" submit disabled={!ok}>Save</Button></div>
       </form>
     </Dialog>

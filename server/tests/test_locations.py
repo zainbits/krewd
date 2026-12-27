@@ -45,10 +45,8 @@ class FakeBrowser:
 @pytest.fixture
 async def pool():
     pool = await db.connect(DATABASE_URL)
-    await pool.execute("drop table if exists browser_locations cascade")
-    if await pool.fetchval("select to_regclass('schema_version')"):
-        await pool.execute("delete from schema_version where version >= 8")  # so migrate makes the table again
     await db.migrate(pool)
+    await pool.execute("delete from browser_locations")
     yield pool
     await pool.close()
 

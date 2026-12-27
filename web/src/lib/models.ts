@@ -67,6 +67,8 @@ export interface Session {
   unread?: boolean
   /** The board card this chat belongs to (lib/board.ts). */
   card_id?: string | null
+  /** Its project (lib/projects.ts): an id of the store's `projects`; one that is not there was deleted. */
+  project_id?: string | null
   /** The board manager's own chat: opened from the board only, in no list. */
   manager?: boolean
   created_at: string

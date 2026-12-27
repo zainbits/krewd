@@ -119,7 +119,7 @@ fun CardScreen(state: UiState, viewModel: KrewdViewModel, card: BoardCard, ui: B
                     }
                     KrewdMenu(projects, onDismiss = { projects = false }, backdrop = if (glassOn) backdrop else null, width = 232.dp) {
                         ProjectChoices(
-                            board?.projects.orEmpty(), card.project, none = "No project",
+                            state.projectNames, card.project, none = "No project",
                             onPick = { projects = false; viewModel.editCard(card.id, JSONObject().put("project", it ?: JSONObject.NULL)) },
                             onNew = { projects = false; naming = true },
                         )

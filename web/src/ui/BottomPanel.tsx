@@ -6,12 +6,13 @@
  * keyboard takes room, it is a card over the box instead, which also closes on a click outside.
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Archive, CaretRight, Clock, EnvelopeSimple, Globe, Plus, PushPin, PushPinSlash, Trash } from '@phosphor-icons/react'
+import { Archive, CaretRight, Clock, EnvelopeSimple, Folder, Globe, Plus, PushPin, PushPinSlash, Trash } from '@phosphor-icons/react'
 import type { ConfigOption, EngineInfo, Session } from '../lib/models'
 import { sideLabel } from '../lib/models'
 import type { LinkedChat } from '../lib/linked'
 import { keyboardNow, useKeyboard, usePhone } from '../lib/device'
 import { ago, chatStarted, contextLine } from '../lib/format'
+import { canHaveProject, projectOf } from '../lib/projects'
 import { store, useStore, type LiveInfo } from '../lib/store'
 import { AgentOptions, CrewPicker } from './AgentOptions'
 import { CrewFace, faceOf, faceOfEngine, lookFor } from './CrewFace'
@@ -146,15 +147,15 @@ export function TaskPanel({ engines, engine, onEngine, options, selected, onPick
 }
 
 /** A chat's panel, in two tabs: the agent pill opens Agent, the chat's title This chat. [onLeave]: the chat is left for its list. */
-export function ChatPanel({ tab, onTab, session, linked, onRename, onSideSession, onLeave }: {
+export function ChatPanel({ tab, onTab, session, linked, onRename, onProject, onSideSession, onLeave }: {
   tab: PanelTab; onTab: (tab: PanelTab) => void; session: Session; linked: LinkedChat[]
-  onRename: () => void; onSideSession: () => void; onLeave: () => void
+  onRename: () => void; onProject: () => void; onSideSession: () => void; onLeave: () => void
 }) {
   return (
     <>
       <div className="panel-tabs"><Segments label="Settings of" options={[{ id: 'agent', label: 'Agent' }, { id: 'chat', label: 'This chat' }]} value={tab} onChange={onTab} /></div>
       <div className="panel-scroll" key={tab}>
-        {tab === 'agent' ? <AgentTab session={session} /> : <ChatTab session={session} linked={linked} onRename={onRename} onSideSession={onSideSession} onLeave={onLeave} />}
+        {tab === 'agent' ? <AgentTab session={session} /> : <ChatTab session={session} linked={linked} onRename={onRename} onProject={onProject} onSideSession={onSideSession} onLeave={onLeave} />}
       </div>
     </>
   )
@@ -230,13 +231,15 @@ function linkWords(l: LinkedChat, live?: LiveInfo): [words: string, ink: string]
 }
 
 /** The chat itself: its name, the chats linked to it, and what can be done with it. */
-function ChatTab({ session: s, linked, onRename, onSideSession, onLeave }: {
-  session: Session; linked: LinkedChat[]; onRename: () => void; onSideSession: () => void; onLeave: () => void
+function ChatTab({ session: s, linked, onRename, onProject, onSideSession, onLeave }: {
+  session: Session; linked: LinkedChat[]; onRename: () => void; onProject: () => void; onSideSession: () => void; onLeave: () => void
 }) {
   const engines = useStore((st) => st.engines)
   const live = useStore((st) => st.live)
   const parent = useStore((st) => st.sessions.find((x) => x.id === s.parent_id))
   const online = useOnline()
+  const projects = useStore((st) => st.projects)
+  const project = projectOf(s, projects)
   const started = chatStarted(s.created_at)
   const waits = s.waiting_on?.length ?? 0
   const row = (chat: Session | undefined, title: string, about: ReactNode) => (
@@ -255,6 +258,13 @@ function ChatTab({ session: s, linked, onRename, onSideSession, onLeave }: {
         <span className="grow min0 col"><span className="title-s two-lines">{s.title}</span>{started && <span className="small muted">{started}</span>}</span>
         <Button variant="text" onClick={onRename}>Rename</Button>
       </div>
+      {canHaveProject(s, projects) && (
+        <button type="button" className="panel-row" disabled={!online} onClick={onProject}>
+          <Folder className={project ? 'primary-ink' : 'muted'} size={20} />
+          <span className="grow min0 col"><span className="title-s ellipsis">{project?.name ?? 'No project'}</span><span className="small muted">Project</span></span>
+          <CaretRight className="muted" />
+        </button>
+      )}
 
       <div className="sheet-label split"><span className="grow">Linked chats</span>{waits > 0 && <span>Waiting on {waits}</span>}</div>
       {s.parent_id && row(parent, `↑ ${parent?.title ?? s.parent_title ?? 'Parent chat'}`,

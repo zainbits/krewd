@@ -57,6 +57,8 @@ import app.krewd.data.ConfigChoice
 import app.krewd.data.LinkState
 import app.krewd.data.LinkedChat
 import app.krewd.data.SessionInfo
+import app.krewd.data.canHaveProject
+import app.krewd.data.projectOf
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
@@ -164,6 +166,18 @@ private fun ChatTab(
             chatStarted(session.createdAt)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant) }
         }
         TextButton(onClick = onRename) { Text("Rename") }
+    }
+    if (canHaveProject(session, state.projects)) {
+        val project = projectOf(session, state.projects)
+        val ui = LocalProjectUi.current
+        PanelRow(Modifier.padding(top = 6.dp), onClick = { ui.sheet = ProjectSheet.Pick(session.id) }.takeIf { online }) {
+            Icon(painterResource(R.drawable.ic_ph_folder_24), contentDescription = null, tint = if (project != null) colors.primary else colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
+            Column(Modifier.weight(1f)) {
+                Text(project?.name ?: "No project", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("Project", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            }
+            Icon(painterResource(R.drawable.ic_chevron_right_24), contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
+        }
     }
 
     SheetLabel("Linked chats", compact = true, trailing = if (session.waitingOn.isNotEmpty()) "Waiting on ${session.waitingOn.size}" else null)

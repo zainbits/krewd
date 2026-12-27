@@ -17,6 +17,8 @@ export function useLongPress(open: () => void) {
     // After a hold, letting go is not a tap on the thing.
     onTouchEnd: (e: TouchEvent) => { stop(); if (s.held && e.cancelable) e.preventDefault() },
     onTouchCancel: stop,
+    // A mouse has no touch to clear the last hold: without this a second right click does nothing.
+    onMouseDown: () => { s.held = false },
     onContextMenu: (e: MouseEvent) => { e.preventDefault(); stop(); if (!s.held) { s.held = true; open() } },
   }
 }

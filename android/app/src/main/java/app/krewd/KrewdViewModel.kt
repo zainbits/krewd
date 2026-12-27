@@ -23,6 +23,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import app.krewd.constants.Timing
 import app.krewd.data.pipTabOf
 import app.krewd.data.PlanUsage
+import app.krewd.data.Project
+import app.krewd.data.projectOf
 import app.krewd.data.planUsage
 import app.krewd.data.deleteArchived
 import app.krewd.data.FileLoad
@@ -238,6 +240,14 @@ data class UiState(
     val focusNeed: String? = null,
     /** The card just marked Done or dismissed, for the Undo bar on the Krewd tab (a few seconds). */
     val needUndo: NeedUndo? = null,
+    /** Every project, the one used last first; null from a server without them (then nothing offers them). */
+    val projects: List<Project>? = null,
+    /** Home's opened rows ([app.krewd.data.PINNED_ROW] or a project's id) until the app starts again; true: past the first few chats. */
+    val folds: Map<String, Boolean> = emptyMap(),
+    /** The project change just made, for the Undo bar (a few seconds). */
+    val projectUndo: ProjectUndo? = null,
+    /** A row to point out for a moment on Home: a project's id or a chat's. */
+    val flashRow: String? = null,
     /** Queued messages being edited on this phone, by chat; a removed one that can still be put back. */
     val edits: Map<String, MessageEdit> = emptyMap(),
     val queueUndo: QueueUndo? = null,
@@ -260,6 +270,8 @@ data class UiState(
 ) {
     val openRoutine: Routine? get() = routineDetail?.takeIf { it.id == openRoutineId } ?: routines.firstOrNull { it.id == openRoutineId }
     fun card(id: String?): BoardCard? = if (id == null) null else cards.firstOrNull { it.id == id }
+    /** The names a card can take: the one list of projects, or the board's own from a server without it. */
+    val projectNames: List<String> get() = projects?.map { it.name } ?: board?.projects.orEmpty()
     /** The card this chat belongs to, or null. */
     fun cardOfChat(sessionId: String?): BoardCard? = if (sessionId == null) null else cards.firstOrNull { it.sessionId == sessionId }
     /** A running heavy card that changes to [card] would wait for, or null when they go at once. */
@@ -762,7 +774,7 @@ class KrewdViewModel(private val app: Application) {
         _state.update {
             it.copy(
                 engines = snap.state.engines, sessions = snap.sessions, routines = snap.routines,
-                reminders = snap.reminders, needs = snap.needs, board = snap.board, cards = snap.cards,
+                reminders = snap.reminders, needs = snap.needs, board = snap.board, cards = snap.cards, projects = snap.projects,
             )
         }
         keepBoard(kept)
@@ -795,6 +807,7 @@ class KrewdViewModel(private val app: Application) {
         rawBoard?.let { b ->
             copy.put("board", JSONObject().put("board", b).put("cards", org.json.JSONArray(_state.value.cards.mapNotNull { rawCards[it.id] })))
         }
+        _state.value.projects?.let { all -> copy.put("projects", org.json.JSONArray(all.map { JSONObject().put("id", it.id).put("name", it.name) })) }
         cache.saveState(copy)
     }
 
@@ -817,7 +830,7 @@ class KrewdViewModel(private val app: Application) {
             it.copy(
                 engines = snap.state.engines, sessions = sessions, approvals = snap.approvals, secrets = snap.secrets,
                 asks = snap.asks, proposals = snap.proposals, archived = null, routines = snap.routines,
-                reminders = snap.reminders, needs = snap.needs, board = snap.board, cards = snap.cards,
+                reminders = snap.reminders, needs = snap.needs, board = snap.board, cards = snap.cards, projects = snap.projects,
                 openCardId = it.openCardId?.takeIf { id -> snap.cards.any { c -> c.id == id } },
             )
         }
@@ -1132,6 +1145,10 @@ class KrewdViewModel(private val app: Application) {
                 val reminder = if (event.payload.optBoolean("deleted")) null else runCatching { Reminder.from(event.payload) }.getOrNull()
                 _state.update { s -> s.copy(reminders = Reminder.sorted(s.reminders.filterNot { it.id == id } + listOfNotNull(reminder))) }
             }
+            "projects" -> {
+                val all = event.payload.optJSONArray("projects").objects().map(Project::from)
+                _state.update { it.copy(projects = all) }
+            }
             "board" -> {
                 rawBoard = event.payload
                 _state.update { it.copy(board = Board.from(event.payload)) }
@@ -1437,7 +1454,7 @@ class KrewdViewModel(private val app: Application) {
                 else -> s.needs
             }
             val undo = if (action == "done" || action == "dismissed") NeedUndo(item, action, System.nanoTime()) else s.needUndo?.takeIf { it.item.id != item.id }
-            s.copy(needs = needs, needUndo = undo)
+            s.copy(needs = needs, needUndo = undo, projectUndo = s.projectUndo.takeIf { undo == null })
         }
         if (action == "done" || action == "dismissed") AlertCenter.clearNeeds(app, item.id)
         val client = api ?: run {
@@ -1784,6 +1801,83 @@ class KrewdViewModel(private val app: Application) {
     fun rename(id: String, title: String) = act { client ->
         val session = client.updateSession(id, JSONObject().put("title", title.trim()))
         _state.update { it.copy(sessions = upsert(it.sessions, session)) }
+    }
+
+    // projects: docs/api.md, Projects
+
+    /** Opens a row of Home ([PINNED_ROW] or a project's id), or closes it (null); true: with all its chats. */
+    fun setFold(key: String, all: Boolean?) = _state.update { it.copy(folds = if (all == null) it.folds - key else it.folds + (key to all)) }
+
+    private var flashJob: Job? = null
+
+    /** Points out a row of Home for a moment: a project's id, or a chat's. */
+    fun flashRow(id: String) {
+        flashJob?.cancel()
+        _state.update { it.copy(flashRow = id) }
+        flashJob = scope.launch { delay(1_200); _state.update { it.copy(flashRow = null) } }
+    }
+
+    private var projectUndoJob: Job? = null
+
+    private fun offerProjectUndo(text: String, undo: (KrewdApi) -> Unit) {
+        val offer = ProjectUndo(text, undo)
+        _state.update { it.copy(projectUndo = offer, needUndo = null) }
+        projectUndoJob?.cancel()
+        projectUndoJob = scope.launch { delay(6_000); _state.update { if (it.projectUndo === offer) it.copy(projectUndo = null) else it } }
+    }
+
+    fun undoProject() {
+        val offer = _state.value.projectUndo ?: return
+        _state.update { it.copy(projectUndo = null) }
+        act { offer.undo(it) }
+    }
+
+    private fun changeProject(client: KrewdApi, chat: String, change: JSONObject): SessionInfo {
+        val session = client.updateSession(chat, change)
+        _state.update { s ->
+            if (session.archived) s.copy(archived = s.archived?.map { if (it.id == session.id) session else it })
+            else s.copy(sessions = upsert(s.sessions, session))
+        }
+        return session
+    }
+
+    /** Puts a chat in [project], or takes it out (null). */
+    fun moveToProject(chat: String, project: Project?) = moveToProject(chat, project?.name, JSONObject().put("project_id", project?.id ?: JSONObject.NULL))
+
+    /** Puts a chat in the project of that name: a new one, unless there is one. */
+    fun moveToNewProject(chat: String, name: String) = moveToProject(chat, name, JSONObject().put("project", name))
+
+    private fun moveToProject(chat: String, name: String?, change: JSONObject) = act { client ->
+        val known = _state.value.projects.orEmpty()
+        val before = (_state.value.session(chat) ?: _state.value.archived?.firstOrNull { it.id == chat })?.let { projectOf(it, known) }
+        val now = changeProject(client, chat, change).projectId
+        val made = now != null && known.none { it.id == now }
+        // The list comes with an event of its own, maybe after this answer.
+        if (made) _state.update { s -> if (s.projects.orEmpty().any { it.id == now }) s else s.copy(projects = listOf(Project(now, name.orEmpty())) + s.projects.orEmpty()) }
+        val shown = _state.value.projects?.firstOrNull { it.id == now }?.name ?: name
+        now?.let(::flashRow)
+        offerProjectUndo(if (now != null) "Moved to $shown" else if (before != null) "Taken out of ${before.name}" else "Taken out") {
+            changeProject(it, chat, JSONObject().put("project_id", before?.id ?: JSONObject.NULL))
+            if (made) it.deleteProject(now, unused = true)
+        }
+    }
+
+    fun renameProject(project: Project, name: String) = act { client ->
+        fun rename(api: KrewdApi, to: String): Project {
+            val saved = api.renameProject(project.id, to)
+            _state.update { s -> s.copy(projects = s.projects?.map { if (it.id == saved.id) saved else it }) }
+            return saved
+        }
+        val saved = rename(client, name)
+        flashRow(saved.id)
+        offerProjectUndo("Renamed to ${saved.name}") { rename(it, project.name) }
+    }
+
+    /** Its chats stay and go back to the normal list; Undo puts them in it again. */
+    fun deleteProject(project: Project) = act { client ->
+        client.deleteProject(project.id)
+        _state.update { s -> s.copy(projects = s.projects?.filterNot { it.id == project.id }) }
+        offerProjectUndo("${project.name} deleted, its chats are back in the list") { it.restoreProject(project.id) }
     }
 
     fun switchEngine(id: String, engine: String) = act { client ->
@@ -4328,6 +4422,9 @@ internal fun findConnectLink(text: String): String? {
     }
     return link.toString().takeIf { "?" in it }
 }
+
+/** What the Undo bar says of a project change just made, and what takes it back. */
+class ProjectUndo(val text: String, val undo: (KrewdApi) -> Unit)
 
 /** A card just marked Done or dismissed, while its Undo bar shows; [seq] tells two in a row apart. */
 data class NeedUndo(val item: NeedItem, val action: String, val seq: Long)

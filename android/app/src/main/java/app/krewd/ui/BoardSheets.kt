@@ -239,7 +239,7 @@ private fun IdeaSheet(state: UiState, viewModel: KrewdViewModel, card: BoardCard
                 Box {
                     Toggle((project ?: "Project") + " ▾", project != null) { projects = true }
                     KrewdMenu(projects, onDismiss = { projects = false }, backdrop = backdrop, width = 232.dp) {
-                        ProjectChoices(state.board?.projects.orEmpty(), project, none = "From its words", onPick = { projects = false; project = it }, onNew = { projects = false; naming = true })
+                        ProjectChoices(state.projectNames, project, none = "From its words", onPick = { projects = false; project = it }, onNew = { projects = false; naming = true })
                     }
                 }
                 Toggle("Urgent", urgent) { urgent = !urgent }

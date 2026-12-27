@@ -18,6 +18,7 @@ import { ChatTop, useChatTop } from './ChatTop'
 import { Composer, draftSignature, type ComposerHandle } from './Composer'
 import { AgentPill, LinkedPill, pillWords, type BoxSize } from './MessageBox'
 import { askSide } from './NewTask'
+import { openProjects } from './Projects'
 import { incoming, outgoing, plainRefs } from '../lib/refs'
 import { readDraft } from '../lib/draft'
 import { EditHead, Queue, canEdit, waitingRows, type UserItem } from './Queue'
@@ -226,10 +227,12 @@ export function Chat({ id }: { id: string }) {
     return <AgentPill look={lookFor(session.engine, engines)} face={face} main={main} rest={rest} context={context} busy={busy && face !== 'needs'}
       open={!!slot.panel} label={about.filter(Boolean).join(', ')} onClick={() => slot.toggle('agent')} />
   }
+  // On a computer the panel is a card over everything, dialogs too: it closes before one opens.
+  const overPanel = () => { if (!phone) slot.close() }
   const panel = session && (
     <BottomPanel slot={slot}>
       {(tab) => <ChatPanel tab={tab} onTab={slot.open} session={session} linked={linked} onLeave={leave}
-        onRename={() => setRenaming(true)} onSideSession={() => askSide(session)} />}
+        onRename={() => { overPanel(); setRenaming(true) }} onProject={() => { overPanel(); openProjects({ what: 'pick', chat: id }) }} onSideSession={() => askSide(session)} />}
     </BottomPanel>
   )
 

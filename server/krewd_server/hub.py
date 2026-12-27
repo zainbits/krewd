@@ -42,6 +42,7 @@ from .profiles import (PRESETS, Gateways, ProfileError, check_gateway, set_key, 
 from .routines import Invalid
 from .reminders import RemindersMixin
 from .board import BoardMixin, CardChat, krewd_command
+from .projects import ProjectsMixin
 from .voice import RULES as VOICE_RULES, Voice
 
 log = logging.getLogger("krewd.hub")
@@ -396,7 +397,7 @@ def _tidy_notes(text: str) -> str:
     """Notes after a passage was replaced or removed: no runs of blank lines, no blank start or end."""
     return re.sub(r"\n{3,}", "\n\n", "\n".join(line.rstrip() for line in text.splitlines())).strip()
 
-class Hub(RemindersMixin, BoardMixin):
+class Hub(RemindersMixin, BoardMixin, ProjectsMixin):
     def __init__(self, settings: Settings, pool: asyncpg.Pool):
         self.settings = settings
         self.pool = pool
@@ -425,6 +426,7 @@ class Hub(RemindersMixin, BoardMixin):
         self.scheduler: asyncio.Task | None = None
         self.board_loop: asyncio.Task | None = None
         self._board_init()
+        self._projects_init()
         self.claude_cli_sync: asyncio.Task | None = None
         self.view_folder: asyncio.Task | None = None
         # Whether the owner has a question or secret of a chat to answer (api.py sets it): the fold clock waits.
@@ -1153,8 +1155,11 @@ class Hub(RemindersMixin, BoardMixin):
             engine, mode, auto_approve, config, title_locked=bool((title or "").strip()),
         )
         if parent_id:
+            # It starts in its parent's project.
             await self.pool.execute(
-                "update sessions set parent_id = $2, returns = $3 where id = $1", session_id, parent_id, returns
+                """update sessions set parent_id = $2, returns = $3, project_id = (
+                       select p.id from sessions s join projects p on p.id = s.project_id and p.deleted_at is null
+                       where s.id = $2) where id = $1""", session_id, parent_id, returns
             )
         await self.send(session_id, text, attachments, tabs=tabs, client_id=client_id, chats=chats)
         session = await self.get_session(session_id)
@@ -1211,6 +1216,8 @@ class Hub(RemindersMixin, BoardMixin):
 
     async def update_session(self, session_id: uuid.UUID, changes: dict[str, Any]) -> dict[str, Any]:
         await self.get_session(session_id)
+        if "project" in changes or "project_id" in changes:
+            await self.set_chat_project(session_id, changes.get("project_id"), changes.get("project"))
         if "title" in changes:
             await self.pool.execute(
                 "update sessions set title = $2, title_locked = true where id = $1", session_id, changes["title"]

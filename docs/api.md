@@ -68,7 +68,7 @@ Krewd's certificate is self-signed; clients trust it by its pin, `sha256/` + bas
 | `POST /api/sessions/old/delete` | `{days, scope, ids}` | `{deleted: [id], count, skipped}`; deletes each previewed chat in `ids` (as `DELETE /api/sessions/{id}`) that still matches the same preview, so one pinned, started or moved out of range since then stays (`skipped`). Files and transcripts go in one pass at the end. The app uses `older` (Settings > Delete old chats) |
 | `POST /api/sessions/archived/delete` | `{ids}` | `{deleted: [id], count, skipped}`; deletes each chat in `ids` (as `DELETE /api/sessions/{id}`) that is still archived and not working, files in one pass at the end. The apps' Delete all archived (Settings > Chats & storage) |
 | `POST /api/sessions/{id}/trim` | | `{repeats_bytes, tools_bytes, images_bytes, bytes}`; shrinks the chat's history in Krewd (see Storage); 409 while it works |
-| `PATCH /api/sessions/{id}` | `{title?, auto_approve?, pinned?, archived?, mode?, config?: {config_id: value}}` | session. `title` is the owner's rename (one line, trimmed, 422 when blank); from then on the agent's own title updates no longer change it |
+| `PATCH /api/sessions/{id}` | `{title?, auto_approve?, pinned?, archived?, mode?, config?: {config_id: value}, project_id?, project?}` | session. `project_id` puts the chat in that project (null takes it out), `project` in the one of that name, made when there is none (see Projects). `title` is the owner's rename (one line, trimmed, 422 when blank); from then on the agent's own title updates no longer change it |
 | `POST /api/sessions/{id}/read` | `{seq?, unread?}` | session. The owner has seen the chat up to event `seq` (all of it when left out); it never moves back or past the newest reply. `unread: true` marks the newest reply unread again. A session has `unread: true` while its newest finished reply (a `turn_end` that was not cancelled, compact or agent switch) is newer than what was seen |
 | `POST /api/sessions/{id}/messages` | `{text, attachments?, tabs?, chats?: [{id}], notes?: [{quote, note?, ref?}], delivery?: steer\|queue\|interrupt, client_id?}` | `{ok, message}` (see Messages below). `notes` (up to 20) are margin notes: the owner's replies to parts of earlier agent messages (`quote` the part, `note` what they say about it, `ref` where the app found it). They make a message on their own; the agent gets them in front of the text as quoted parts, each with its note, and the transcript shows them the same way. A note's `note` may place the message's files and chats like its `text` (`[[file:N]]`, see below) |
 | `POST /api/sessions/{id}/messages/{message_id}/withdraw` | | the message, now `state: withdrawn`: the owner takes back a queued message of theirs (or one they are editing) before it runs (Remove on the apps' queue); 409 once it has been sent or stopped. Clients hide a withdrawn message but keep its place, for `restore` |
@@ -88,7 +88,7 @@ Krewd's certificate is self-signed; clients trust it by its pin, `sha256/` + bas
 | `POST /api/admin/restart` | | `{ok}`; emergency: stops every agent process and exits, so systemd starts the server again (about 10 to 15 s). Interrupted turns end with an error; queued messages run after the restart. The browser is not touched. |
 | `GET /api/sessions/{id}/events?after=0` | | `{events, last_seq}`: the task's whole timeline |
 | `GET /api/events?after=N&wait=25` | | long-poll across all tasks: returns once there is an event after N |
-| `GET /api/snapshot` | | everything a client loads on connect in one call: `version`, `last_seq` (read first), `engines`, `workdir`, `sessions`, `approvals`, `proposals`, `routines`, `reminders`, `needs`, `prefs`, `secrets`, `asks`, `board` (`{board, cards}`) |
+| `GET /api/snapshot` | | everything a client loads on connect in one call: `version`, `last_seq` (read first), `engines`, `workdir`, `sessions`, `approvals`, `proposals`, `routines`, `reminders`, `needs`, `prefs`, `secrets`, `asks`, `board` (`{board, cards}`), `projects` (from 0.68) |
 | `WS /api/live` | | the live connection (see Live connection below); replaces the long poll for clients that have it |
 | `POST /api/client-log` | `{client, entries: [...]}` | temporary: a client's connection log, appended to `client-connection.log` in the state folder (kept under 2 MB) |
 | `GET /api/approvals?status=pending` | | approvals |
@@ -116,6 +116,7 @@ Event: `{seq, session_id, kind, payload, created_at}`. Kinds:
 - `alert` alert object, when Krewd raises one and when it is acknowledged; `needs` Needs you item, whenever it changes (see Alerts and push). Both may have no session (`session_id` `""`)
 - `session` session object, whenever it changes
 - `board` the board's state and `card` one card (`{id, deleted: true}` when it is gone), whenever they change; both have no session (`session_id` `""`), and only the newest copy of each is kept (see Task board)
+- `projects` `{projects: [{id, name}]}` the whole list, whenever it changes; also without a session, only the newest kept (see Projects)
 
 ## Messages and delivery
 
@@ -213,6 +214,24 @@ Routine: `{id, title, instructions, triggers: [{id, name, kind: cron|once, sched
 
 Agents manage routines with the `krewd` command on the Krewd machine (`deploy/krewd-cli.sh`, linked as `~/.local/bin/krewd` by `master.sh setup`): `krewd routines list|show|create|update|pause|resume|run|later|notes|delete|versions` and `krewd schedule '<cron>'`. It uses this API with the token in `~/.config/krewd/token`. Its help text carries the agents' rules (ask before creating a routine when an existing one may be the one to update).
 
+## Projects
+
+One list of projects for the chats on Home and the board's cards (`projects.py`, table `projects`). A project is `{id, name}`; the list comes in the snapshot (`projects`) and as the `projects` event, the one something was put in last first. A session and a card carry `project_id`; an id that is not in the list was deleted, so the client shows no project.
+
+- A name that differs only in capitals or spaces is the same project ("recipeapp" is "Recipe App"); signs count ("C" is not "C++"). At most 60 characters.
+- A card and its chat always have the same project: a change on either side changes the other, in one step.
+- What the owner picks is never changed by the board's manager (`project_locked` on the card). Any change through a chat or a card's `PATCH` counts as the owner's, taking it out too.
+- A side session starts in its parent's project. A routine's run chats and the manager's chat have none (409).
+
+| Method and path | Body | Returns |
+|---|---|---|
+| `GET /api/projects` | | `[{id, name}]` |
+| `PATCH /api/projects/{id}` | `{name}` | the project; 409 when another one has that name. Chats, cards and the board's history follow |
+| `DELETE /api/projects/{id}?unused=false` | | `{deleted}`. Its chats and cards stay, without a project. `unused=true` deletes it only when nothing is in it (Undo of a new one) |
+| `POST /api/projects/{id}/restore` | | the project: Undo of a delete, for a day. Its chats and cards are in it again, unless they were put elsewhere since |
+
+Clients group Home the same way, each chat in one place: Working, Unread, its project, Pinned, Today, Earlier (`web/src/lib/projects.ts`, `data/Projects.kt`).
+
 ## Task board
 
 Cards the owner adds, a manager agent that plans them, and rules for what runs when, so heavy work does not fight for the machine's memory (`board.py`, `resources.py`, `board_prompts.py`). Only cards added to the board are on it: chats started elsewhere start at once and never become cards, but what they use is counted, and they can be stopped to make room.
@@ -221,7 +240,7 @@ Cards the owner adds, a manager agent that plans them, and rules for what runs w
 - The manager is a chat of its own that is not always on. It runs when the owner taps Sweep, replies on a card or opens the list of what could stop, and, while `wakes` is on, when a card finishes or fails. There is no timer. Every prompt it gets starts with the board as it is, so it can start fresh at any time. It plans (memory, minutes, heavy or light, one line why), orders, writes a full prompt for a rough sketch (which waits for the owner's OK, `prompt_state: check`), and picks the next card. A card whose words are already a full prompt starts exactly as written (`own`).
 - What starts by itself: planned Assigned cards, in their order, one heavy card at a time with at most one light one beside it, only when they fit in the free memory (1 GB of RAM and 300 MB of GPU memory are kept free), and nothing at all while a card in progress needs the owner. The server decides with its own numbers; it never stops anything by itself.
 - The owner's order (`by_owner`) and `urgent` always win over the manager's.
-- A card goes to Review only when its agent said it is done (`krewd card done`). Any other end of a turn is `needs`, or `background` while a program it announced (`krewd card wait`) still runs; when that ends, Krewd wakes the agent.
+- A card goes to Review only when its agent said it is done (`krewd card done`). Any other end of a turn is `needs`, or `background` while a program it announced (`krewd card wait`) still runs; when that ends, Krewd wakes the agent. A message in the chat of a card in Review or Done puts it in progress too; when that turn ends without a word to the board and left no new program working, it was only an answer: the card goes back to the stage and line it had, the owner gets the ordinary alert of a reply, and the manager is not asked.
 - Stopping or pausing a card ends its turn, then closes the programs its chat started (found by the agent's session id in their environment, also in tmux) and the agent's process for that chat, and keeps the chat. Never closed: the services in `KREWD_SERVICES_FILE`, programs Krewd cannot trace to the chat (the list shows big ones), and a build daemon another chat is using.
 - One agent, model and effort for the whole board, picked by the owner only (`PATCH /api/board/settings`, `PUT /api/board/engine`); each agent keeps its own last picks. One chat's effort can still be changed in that chat.
 - Done cards leave the board after 30 days; their chats stay. What the newest 200 finished cards really used is kept for the manager's estimates.
@@ -232,7 +251,7 @@ Cards the owner adds, a manager agent that plans them, and rules for what runs w
 | `GET /api/board/resources` | | `{ram_total, ram_used, gpu_total, gpu_used, outside: {chats, ram, vram}}` in bytes; `outside` is what chats that are not cards take. The apps ask every 15 s while the board is on screen |
 | `POST /api/board/cards` | `{text, title?, project?, urgent?, assign?, attachments?, client_id?}` | the card (201). The same `client_id` again returns the same card (with the new words, when they changed before it had a chat) |
 | `GET /api/board/cards/{id}` | | the card |
-| `PATCH /api/board/cards/{id}` | any of `title`, `project`, `urgent`, `idea`, `attachments` (upload ids, or paths of files it keeps), `prompt` | the card; 409 for `idea` and `prompt` once it has a chat |
+| `PATCH /api/board/cards/{id}` | any of `title`, `project` (a name, null for none; see Projects), `urgent`, `idea`, `attachments` (upload ids, or paths of files it keeps), `prompt` | the card; 409 for `idea` and `prompt` once it has a chat |
 | `DELETE /api/board/cards/{id}` | | 204; its chat stays |
 | `POST /api/board/cards/{id}/move` | `{stage, before?, placed?}` | the card. `before` is the card it goes in front of. Not to `progress` (use start); `paused` and `review` need a chat |
 | `POST /api/board/cards/{id}/start` | `{how?: wait\|now}` | `{started, check?, card}`. Without `how` it starts only if it fits, else `started: false` and `check` `{reason, text, minutes, ahead_of, can_wait}` for the owner's three answers: wait in line (`wait`), pick what stops (below), or start anyway (`now`) |
@@ -247,7 +266,7 @@ Cards the owner adds, a manager agent that plans them, and rules for what runs w
 | `POST /api/board/manager/compact`, `.../fresh` | | `{ok}`: compact the manager's context, or drop it (it keeps the board) |
 | `POST /api/board/says/{action}` | | only for agents: what `krewd board` and `krewd card` send; which chat asks decides what it may do |
 
-Card: `{id, title, idea, files, prompt, prompt_state (none|own|check|ok), guessed, project, stage, state, line, position, by_owner, urgent, need_ram, need_vram, minutes, heavy (null: not planned), planned_at, thread [{by, text, at}], asks, progress, session_id, engine, parked, running_at, stage_at, updated_at}`. Board: `{engine, engine_name, picks, context_limit {value, default, min, max, supported}, wakes, wakes_today, session_id, status (working|asleep), sweeping, usage, swept_at, note, problem, blocked, heavy, times, projects, suggest, thinking}`; `times` are ISO times by card id: when a running card should end and a planned one start.
+Card: `{id, title, idea, files, prompt, prompt_state (none|own|check|ok), guessed, project (its name), project_id, project_locked, stage, state, line, position, by_owner, urgent, need_ram, need_vram, minutes, heavy (null: not planned), planned_at, thread [{by, text, at}], asks, progress, session_id, engine, parked, running_at, stage_at, updated_at}`. Board: `{engine, engine_name, picks, context_limit {value, default, min, max, supported}, wakes, wakes_today, session_id, status (working|asleep), sweeping, usage, swept_at, note, problem, blocked, heavy, times, projects (names, as in Projects), suggest, thinking}`; `times` are ISO times by card id: when a running card should end and a planned one start.
 
 An agent in a sandbox without network (Codex's default mode) cannot reach Krewd from inside it: `krewd` then says so and tells the agent to ask for the command to run outside the sandbox.
 
