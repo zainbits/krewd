@@ -63,6 +63,7 @@ import app.krewd.data.AgentAsk
 import app.krewd.data.Tls
 import app.krewd.data.objects
 import app.krewd.data.optStringOrNull
+import app.krewd.data.ChatFileList
 import app.krewd.data.ChatRef
 import app.krewd.data.Refs
 import app.krewd.data.Discovery
@@ -191,6 +192,8 @@ data class UiState(
     val autoShareLocation: Boolean = false,
     /** Code blocks open wrapped: the last pick of their Wrap button. */
     val codeWrap: Boolean = false,
+    /** A chat's Files show as a list, not a grid (synced). */
+    val filesAsList: Boolean = false,
     /** How see-through the chat's liquid glass is (Settings > Chat): 0 = ultra-clear, 1 = fully tinted. */
     val glassClarity: Float = Prefs.DEFAULT_GLASS_CLARITY,
     /** Liquid glass and its stretch are on (Settings > Chat); battery saver turns them off regardless. */
@@ -361,6 +364,7 @@ const val PREVIEW_KEEP = 30
 const val HANDED_IMAGE_KEEP = 200
 /** Handed-back pictures bigger than this stay a download chip instead of showing in the chat. */
 const val HANDED_IMAGE_MAX = 40L shl 20
+private const val CHAT_FILES_KEPT = 20
 private const val HANDED_UNSIZED_FRESH_MS = 5 * 60_000L
 
 /**
@@ -381,7 +385,7 @@ class KrewdViewModel(private val app: Application) {
             draftChats = prefs.chatDraftKeys().associateWith { prefs.chatDraft(it) }.filterValues { it.isNotEmpty() },
             draftNotes = prefs.noteDraftKeys().associateWith { prefs.noteDraft(it) }.filterValues { it.isNotEmpty() },
             edits = prefs.edits(),
-            swipeToNote = prefs.swipeToNote(), autoShareLocation = prefs.autoShareLocation(), codeWrap = prefs.codeWrap(), glassClarity = prefs.glassClarity(), glassEnabled = prefs.glassEnabled(),
+            swipeToNote = prefs.swipeToNote(), autoShareLocation = prefs.autoShareLocation(), codeWrap = prefs.codeWrap(), filesAsList = prefs.filesAsList(), glassClarity = prefs.glassClarity(), glassEnabled = prefs.glassEnabled(),
         ),
     )
     val state: StateFlow<UiState> = _state.asStateFlow()
@@ -2335,6 +2339,30 @@ class KrewdViewModel(private val app: Application) {
         _state.update { it.copy(codeWrap = on) }
     }
 
+    fun setFilesAsList(on: Boolean) {
+        if (_state.value.filesAsList == on) return
+        prefs.setFilesAsList(on)
+        _state.update { it.copy(filesAsList = on) }
+    }
+
+    // A chat's files (ui/ChatFilesScreen.kt): the lists of the last chats looked at, so the page opens with them.
+
+    private val _chatFiles = MutableStateFlow<Map<String, ChatFileList>>(emptyMap())
+    val chatFiles: StateFlow<Map<String, ChatFileList>> = _chatFiles.asStateFlow()
+
+    /** Asks for the files of chat [id]; [done] gets what went wrong, or null. */
+    fun loadChatFiles(id: String, done: (String?) -> Unit) = request({ client ->
+        try {
+            client.chatFiles(id)
+        } catch (e: ApiException) {
+            // The route itself is missing: the chat is one the server just listed.
+            if (e.code == 404 && _state.value.session(id) != null) error("Krewd on your computer is older than this app: update it there first") else throw e
+        }
+    }) { list, problem ->
+        if (list != null) _chatFiles.update { kept -> (kept - id + (id to list)).entries.toList().takeLast(CHAT_FILES_KEPT).associate { it.toPair() } }
+        done(problem)
+    }
+
     /** Archived chats for @, once per connection; older servers or errors leave it empty. */
     fun loadArchived() {
         if (_state.value.archived != null) return
@@ -3236,6 +3264,7 @@ class KrewdViewModel(private val app: Application) {
         val client = api ?: error("Not connected to Krewd")
         val bytes = when (ref) {
             is ImageRef.Tool -> client.toolImage(ref.file)
+            is ImageRef.Small -> client.smallPicture(ref.file.file.path, ref.file.version, ref.width)
             is ImageRef.Sent -> client.attachment(ref.file.path.substringAfterLast('/'))
             is ImageRef.Local, is ImageRef.Diagram, is ImageRef.Handed -> error("unreachable")
         }
@@ -3357,7 +3386,7 @@ class KrewdViewModel(private val app: Application) {
             is ImageRef.Local -> ref.mime
             is ImageRef.Sent -> ref.file.mime
             is ImageRef.Handed -> ref.file.mime
-            is ImageRef.Tool -> null
+            is ImageRef.Tool, is ImageRef.Small -> null
             is ImageRef.Diagram -> "image/png"
         }?.takeIf { it.startsWith("image/") }
         if (known != null) return known
@@ -4288,7 +4317,7 @@ class KrewdViewModel(private val app: Application) {
             _state.update {
                 it.copy(
                     highQuality = prefs.highQuality(), savedPrompts = prefs.savedPrompts(),
-                    swipeToNote = prefs.swipeToNote(), codeWrap = prefs.codeWrap(), glassClarity = prefs.glassClarity(), glassEnabled = prefs.glassEnabled(),
+                    swipeToNote = prefs.swipeToNote(), codeWrap = prefs.codeWrap(), filesAsList = prefs.filesAsList(), glassClarity = prefs.glassClarity(), glassEnabled = prefs.glassEnabled(),
                 )
             }
         }

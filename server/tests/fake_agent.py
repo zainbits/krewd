@@ -193,6 +193,23 @@ async def run_prompt(request_id: int, sid: str, text: str, params: dict) -> None
             update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": "x1", "status": "failed",
                          "rawOutput": {"exit_code": 2},
                          "_meta": {"terminal_output_delta": {"data": "two\n", "terminal_id": "x1"}}})
+    if text.startswith("work "):  # tool calls and replies as given: [{input, write: {path: text}, wait, output} or {say}]
+        for n, step in enumerate(json.loads(text[5:])):
+            if "say" in step:
+                update(sid, {"sessionUpdate": "agent_message_chunk", "messageId": f"w{n}", "content": {"type": "text", "text": step["say"]}})
+                continue
+            update(sid, {"sessionUpdate": "tool_call", "toolCallId": f"w{n}", "title": "Terminal", "kind": "execute",
+                         "status": "in_progress", "rawInput": {"command": step.get("input", "")}})
+            await asyncio.sleep(step.get("wait", 0.05))
+            for path, body in step.get("write", {}).items():
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                with open(path, "w") as f:
+                    f.write(body)
+            await asyncio.sleep(step.get("wait", 0.05))
+            update(sid, {"sessionUpdate": "tool_call_update", "toolCallId": f"w{n}", "status": "completed",
+                         "content": [{"type": "content", "content": {"type": "text", "text": step.get("output", "done")}}]})
+        send({"jsonrpc": "2.0", "id": request_id, "result": {"stopReason": "end_turn"}})
+        return
     if "slow" in text:
         for _ in range(200):
             if sid in cancelled:

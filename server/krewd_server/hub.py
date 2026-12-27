@@ -43,6 +43,7 @@ from .routines import Invalid
 from .reminders import RemindersMixin
 from .board import BoardMixin, CardChat, krewd_command
 from .projects import ProjectsMixin
+from .chat_files import ChatFiles
 from .voice import RULES as VOICE_RULES, Voice
 
 log = logging.getLogger("krewd.hub")
@@ -397,7 +398,7 @@ def _tidy_notes(text: str) -> str:
     """Notes after a passage was replaced or removed: no runs of blank lines, no blank start or end."""
     return re.sub(r"\n{3,}", "\n\n", "\n".join(line.rstrip() for line in text.splitlines())).strip()
 
-class Hub(RemindersMixin, BoardMixin, ProjectsMixin):
+class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles):
     def __init__(self, settings: Settings, pool: asyncpg.Pool):
         self.settings = settings
         self.pool = pool
@@ -427,6 +428,7 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin):
         self.board_loop: asyncio.Task | None = None
         self._board_init()
         self._projects_init()
+        self._files_init()
         self.claude_cli_sync: asyncio.Task | None = None
         self.view_folder: asyncio.Task | None = None
         # Whether the owner has a question or secret of a chat to answer (api.py sets it): the fold clock waits.
@@ -469,6 +471,7 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin):
             self.windows[engine.id] = self._window(engine)
         await self._board_load()
         await self._recover()
+        await self._files_start()
         # Messages stored before a restart still run, in order.
         for row in await self.pool.fetch("select distinct session_id from messages where state in ('queued', 'steering')"):
             await self.pool.execute("update messages set state = 'queued' where session_id = $1 and state = 'steering'",
@@ -499,9 +502,9 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin):
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
         await self.plan_usage.close()
-        for task in list(self.probe_tasks):
+        for task in (*self.probe_tasks, *self.file_looks):
             task.cancel()
-        await asyncio.gather(*self.probe_tasks, return_exceptions=True)
+        await asyncio.gather(*self.probe_tasks, *self.file_looks, return_exceptions=True)
         workers = [rt.worker for rt in self.runtimes.values() if rt.worker]
         for worker in workers:
             worker.cancel()
@@ -2114,6 +2117,7 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin):
         if named:
             end["chats"] = named
         end_seq = await self.emit(rt.id, "turn_end", end)
+        self._files_turn_ended(rt.id)
         on_board = await self._board_turn_ended(rt, stop_reason, None, preview)
         if stop_reason != "cancelled":
             await self._replied(rt.id, end_seq)
@@ -2784,6 +2788,7 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin):
         if named:
             end["chats"] = named
         end_seq = await self.emit(rt.id, "turn_end", end)
+        self._files_turn_ended(rt.id)
         if purpose not in ("compact", "manager") and stop_reason != "cancelled":
             await self._replied(rt.id, end_seq)
         on_board = await self._board_turn_ended(rt, stop_reason, purpose, preview)

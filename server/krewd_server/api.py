@@ -1564,6 +1564,11 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
         hub.voice.stop(session_id, voice_id)
         return {"active": False}
 
+    @app.get("/api/sessions/{session_id}/files", dependencies=auth)
+    async def session_files(session_id: uuid.UUID) -> dict[str, Any]:
+        """Every file the chat handed back or made in the shared folders (chat_files.py)."""
+        return await hub.session_files(session_id)
+
     @app.get("/api/sessions/{session_id}/links", dependencies=auth)
     async def links(session_id: uuid.UUID) -> dict[str, Any]:
         """The chat's parent, its side sessions and sub-agents, and the chats it waits on for a reply."""
@@ -2003,6 +2008,16 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
             raise HTTPException(404, "no such shared file")
         info = shared_files.describe(real)
         return FileResponse(real, media_type=info["mime"], filename=info["name"])
+
+    @app.get("/api/files/thumb", dependencies=auth)
+    async def shared_thumb(path: str = Query(min_length=1, max_length=4096), w: int = Query(default=480, ge=1, le=4096)) -> Response:
+        """A small WebP copy of a picture in the shared folders. The apps add the file's `version`, so it is kept for good."""
+        real = shared_files.resolve(path, hub.settings.shared)
+        small = await hub.thumbs.get(real, w) if real is not None else None
+        if small is None:
+            raise HTTPException(404, "no such picture")
+        return Response(small, media_type="image/webp",
+                        headers={"Cache-Control": "private, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff"})
 
     downloads = Downloads()
 

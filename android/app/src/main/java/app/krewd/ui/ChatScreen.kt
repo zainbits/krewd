@@ -244,6 +244,8 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel, boardUi: BoardUi = rem
     var reviewing by remember(state.openSessionId) { mutableStateOf<String?>(null) }
     var sideOpen by rememberSaveable(state.openSessionId) { mutableStateOf(false) }
     var renaming by remember(state.openSessionId) { mutableStateOf(false) }
+    // The page with all of this chat's files, over the chat.
+    var filesOpen by rememberSaveable(state.openSessionId) { mutableStateOf(false) }
     val known: (String) -> Boolean = { id -> state.session(id) != null || state.archived.orEmpty().any { it.id == id } }
     // Chat ids in replies show as their titles (ChatLinks.kt): the titles the phone knows, then the ones the server
     // sent with the reply (a chat this phone has not listed, such as an archived one).
@@ -667,6 +669,7 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel, boardUi: BoardUi = rem
                         tab, onTab = slot::open, state = state, viewModel = viewModel, session = session, linked = linked,
                         onRename = { renaming = true },
                         onSideSession = { slot.close(); sideOpen = true },
+                        onFiles = { slot.close(); filesOpen = true },
                         onLeave = slot::close,
                     )
                 }
@@ -721,6 +724,11 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel, boardUi: BoardUi = rem
         BoardSheets(state, viewModel, boardUi, if (glassOn) chatBackdrop else null)
         if (deletingCard && card != null) DeleteCardDialog(card, onDismiss = { deletingCard = false }) { deletingCard = false; viewModel.deleteCard(card.id) }
         if (renaming && session != null) ChatRenameDialog(session.title, onDismiss = { renaming = false }, onSave = { renaming = false; viewModel.rename(session.id, it) })
+        if (session != null) androidx.compose.animation.AnimatedVisibility(
+            filesOpen,
+            enter = androidx.compose.animation.slideInHorizontally { it } + androidx.compose.animation.fadeIn(),
+            exit = androidx.compose.animation.slideOutHorizontally { it } + androidx.compose.animation.fadeOut(),
+        ) { ChatFilesScreen(state, viewModel, session, onBack = { filesOpen = false }) }
     }
 }
 

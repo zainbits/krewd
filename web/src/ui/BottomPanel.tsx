@@ -6,15 +6,17 @@
  * keyboard takes room, it is a card over the box instead, which also closes on a click outside.
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { Archive, CaretRight, Clock, EnvelopeSimple, Folder, Globe, Plus, PushPin, PushPinSlash, Trash } from '@phosphor-icons/react'
+import { Archive, CaretRight, Clock, EnvelopeSimple, Files, Folder, Globe, Plus, PushPin, PushPinSlash, Trash } from '@phosphor-icons/react'
 import type { ConfigOption, EngineInfo, Session } from '../lib/models'
 import { sideLabel } from '../lib/models'
 import type { LinkedChat } from '../lib/linked'
 import { keyboardNow, useKeyboard, usePhone } from '../lib/device'
 import { ago, chatStarted, contextLine } from '../lib/format'
+import { countWords } from '../lib/chatFiles'
 import { canHaveProject, projectOf } from '../lib/projects'
 import { store, useStore, type LiveInfo } from '../lib/store'
 import { AgentOptions, CrewPicker } from './AgentOptions'
+import { useChatFiles } from './ChatFiles'
 import { CrewFace, faceOf, faceOfEngine, lookFor } from './CrewFace'
 import { contextTone } from './MessageBox'
 import { closeLayer, navigate, openLayer } from './nav'
@@ -242,6 +244,7 @@ function ChatTab({ session: s, linked, onRename, onProject, onSideSession, onLea
   const project = projectOf(s, projects)
   const started = chatStarted(s.created_at)
   const waits = s.waiting_on?.length ?? 0
+  const { list: files } = useChatFiles(s.id)
   const row = (chat: Session | undefined, title: string, about: ReactNode) => (
     <button key={chat?.id ?? 'gone'} type="button" className="panel-row" disabled={!chat} onClick={() => navigate(`/chat/${chat!.id}`)}>
       {chat && <CrewFace look={lookFor(chat.engine, engines)} state={faceOf(chat, live[chat.id])} size={26} />}
@@ -265,6 +268,12 @@ function ChatTab({ session: s, linked, onRename, onProject, onSideSession, onLea
           <CaretRight className="muted" />
         </button>
       )}
+
+      <button type="button" className="panel-row" onClick={() => navigate(`/chat/${s.id}/files`)}>
+        <Files className={files?.total ? 'primary-ink' : 'muted'} size={20} />
+        <span className="grow min0 col"><span className="title-s">Files</span><span className="small muted ellipsis">{!files ? 'Everything this chat made' : files.total ? countWords(files.total, files.total) : 'None yet'}</span></span>
+        <CaretRight className="muted" />
+      </button>
 
       <div className="sheet-label split"><span className="grow">Linked chats</span>{waits > 0 && <span>Waiting on {waits}</span>}</div>
       {s.parent_id && row(parent, `↑ ${parent?.title ?? s.parent_title ?? 'Parent chat'}`,

@@ -58,6 +58,7 @@ import app.krewd.data.LinkState
 import app.krewd.data.LinkedChat
 import app.krewd.data.SessionInfo
 import app.krewd.data.canHaveProject
+import app.krewd.data.countWords
 import app.krewd.data.projectOf
 import java.time.Duration
 import java.time.Instant
@@ -81,13 +82,13 @@ fun chatSubtitle(state: UiState, session: SessionInfo): String {
 @Composable
 fun ChatPanel(
     tab: PanelTab, onTab: (PanelTab) -> Unit, state: UiState, viewModel: KrewdViewModel, session: SessionInfo, linked: List<LinkedChat>,
-    onRename: () -> Unit, onSideSession: () -> Unit, onLeave: () -> Unit,
+    onRename: () -> Unit, onSideSession: () -> Unit, onFiles: () -> Unit, onLeave: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp, top = 12.dp)) {
         PanelSegments(listOf("Agent", "This chat"), tab.ordinal, onPick = { onTab(PanelTab.entries[it]) }, quiet = true)
         key(tab) {
             Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 16.dp)) {
-                if (tab == PanelTab.Agent) AgentTab(state, viewModel, session) else ChatTab(state, viewModel, session, linked, onRename, onSideSession, onLeave)
+                if (tab == PanelTab.Agent) AgentTab(state, viewModel, session) else ChatTab(state, viewModel, session, linked, onRename, onSideSession, onFiles, onLeave)
             }
         }
     }
@@ -156,7 +157,7 @@ private fun ColumnScope.AgentTab(state: UiState, viewModel: KrewdViewModel, sess
 @Composable
 private fun ChatTab(
     state: UiState, viewModel: KrewdViewModel, session: SessionInfo, linked: List<LinkedChat>,
-    onRename: () -> Unit, onSideSession: () -> Unit, onLeave: () -> Unit,
+    onRename: () -> Unit, onSideSession: () -> Unit, onFiles: () -> Unit, onLeave: () -> Unit,
 ) {
     val online = state.connection is Connection.Online
     val colors = MaterialTheme.colorScheme
@@ -178,6 +179,18 @@ private fun ChatTab(
             }
             Icon(painterResource(R.drawable.ic_chevron_right_24), contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
         }
+    }
+    val files = rememberChatFiles(state, viewModel, session).list
+    PanelRow(Modifier.padding(top = 6.dp), onClick = onFiles) {
+        Icon(painterResource(R.drawable.ic_ph_files_24), contentDescription = null, tint = if (files != null && files.total > 0) colors.primary else colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
+        Column(Modifier.weight(1f)) {
+            Text("Files", style = MaterialTheme.typography.titleSmall)
+            Text(
+                if (files == null) "Everything this chat made" else if (files.total == 0) "None yet" else countWords(files.total, files.total),
+                style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant,
+            )
+        }
+        Icon(painterResource(R.drawable.ic_chevron_right_24), contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
     }
 
     SheetLabel("Linked chats", compact = true, trailing = if (session.waitingOn.isNotEmpty()) "Waiting on ${session.waitingOn.size}" else null)

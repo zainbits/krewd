@@ -4,6 +4,8 @@ An agent saves a file in one of the shared folders (`KREWD_SHARE_DIRS`, default 
 and writes its path in the reply. At the end of the turn Krewd lists the paths that name a real file in
 those folders on the `turn_end` event, and the app shows each as a download (`GET /api/files?path=`).
 Nothing outside the shared folders can be fetched: paths are resolved, symlinks included, first.
+
+All files of a chat, also those no reply named, are found by chat_files.py.
 """
 
 from __future__ import annotations
@@ -47,7 +49,7 @@ def describe(path: Path) -> dict[str, Any]:
     return {"path": str(path), "name": path.name, "size": path.stat().st_size, "mime": mime}
 
 
-def mentioned(text: str, roots: list[Path]) -> list[dict[str, Any]]:
+def mentioned(text: str, roots: list[Path], limit: int | None = MAX_FILES) -> list[dict[str, Any]]:
     """Files under the roots that the text names, in order of first mention."""
     found: list[dict[str, Any]] = []
     seen: set[Path] = set()
@@ -57,6 +59,6 @@ def mentioned(text: str, roots: list[Path]) -> list[dict[str, Any]]:
             continue
         seen.add(real)
         found.append(describe(real))
-        if len(found) >= MAX_FILES:
+        if limit is not None and len(found) >= limit:
             break
     return found

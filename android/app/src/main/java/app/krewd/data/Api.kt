@@ -117,7 +117,7 @@ class Prefs(context: Context) {
             when {
                 key.startsWith("engine.") && v is JSONObject -> edit.putString("engine_" + key.removePrefix("engine."), v.toString())
                 key == "saved_prompts" && v is org.json.JSONArray -> edit.putString(key, v.toString())
-                key == "last_engine" && v is String -> edit.putString(key, v)
+                (key == "last_engine" || key == "files_view") && v is String -> edit.putString(key, v)
                 key in BOOLEANS && v is Boolean -> edit.putBoolean(key, v)
                 key in FLOATS && v is Number -> edit.putFloat(key, v.toFloat())
             }
@@ -249,6 +249,15 @@ class Prefs(context: Context) {
         synced("code_wrap", on)
     }
 
+    /** A chat's Files show as a list (else a grid): the owner's pick for all their devices. */
+    fun filesAsList(): Boolean = prefs.getString("files_view", null) == "list"
+
+    fun setFilesAsList(on: Boolean) {
+        val view = if (on) "list" else "grid"
+        prefs.edit().putString("files_view", view).apply()
+        synced("files_view", view)
+    }
+
     /** Cursor (true) or touch input for the browser, remembered per agent, with the last pick as the fallback. */
     fun cursorMode(engineId: String?): Boolean =
         engineId?.let { engine(it).cursor } ?: prefs.getBoolean("browser_cursor", true)
@@ -304,7 +313,7 @@ class Prefs(context: Context) {
     companion object {
         private val SYNCED = setOf(
             "last_engine", "pip_wide_width", "pip_tall_height", "browser_high_quality", "browser_cursor", "swipe_to_note", "code_wrap",
-            "glass_clarity", "glass_enabled",
+            "glass_clarity", "glass_enabled", "files_view",
         )
         private val FLOATS = setOf("pip_wide_width", "pip_tall_height", "glass_clarity")
         const val DEFAULT_GLASS_CLARITY = 0.35f
@@ -1050,8 +1059,15 @@ class KrewdApi(
     }
 
     /** An image from a tool result (GET /api/tool-images/{name}). */
-    fun toolImage(name: String): ByteArray {
-        val conn = open("$baseUrl/api/tool-images/" + java.net.URLEncoder.encode(name, "UTF-8"))
+    fun toolImage(name: String): ByteArray = imageBytes("/api/tool-images/" + java.net.URLEncoder.encode(name, "UTF-8"))
+
+    /** The small copy of a shared picture (GET /api/files/thumb). */
+    fun smallPicture(path: String, version: String, width: Int): ByteArray = imageBytes(
+        "/api/files/thumb?path=${java.net.URLEncoder.encode(path, "UTF-8")}&w=$width&v=${java.net.URLEncoder.encode(version, "UTF-8")}",
+    )
+
+    private fun imageBytes(path: String): ByteArray {
+        val conn = open(baseUrl + path)
         return conn.keepAlive {
             conn.connectTimeout = Timing.CONNECT_TIMEOUT_MS
             conn.readTimeout = 60_000
@@ -1061,6 +1077,9 @@ class KrewdApi(
             conn.inputStream.use { it.readBytes() }
         }
     }
+
+    /** Every file of a chat (GET /api/sessions/{id}/files). The first look at a long chat goes through its history. */
+    fun chatFiles(id: String): ChatFileList = ChatFileList.from(JSONObject(call("GET", "/api/sessions/$id/files", null, readTimeoutMs = 60_000)))
 
     /** A small JPEG of a browser tab (GET /api/browser/tabs/{id}/snapshot), [width] pixels wide. */
     fun tabSnapshot(tabId: String, width: Int): ByteArray {

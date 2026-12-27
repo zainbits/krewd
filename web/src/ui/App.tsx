@@ -10,6 +10,7 @@ import { usePhone } from '../lib/device'
 import { isMod } from '../lib/shortcuts'
 import { BrowserPage } from './BrowserPage'
 import { Chat } from './Chat'
+import { ChatFiles } from './ChatFiles'
 import { Home } from './Home'
 import { Lightbox } from './Lightbox'
 import { DiffViewerHost } from './Diff'
@@ -114,7 +115,7 @@ export function App() {
       {route.page === 'home' && <aside className="list-pane"><Home openChat={route.chat} /></aside>}
       {route.page === 'routines' && <aside className="list-pane"><RoutineList open={route.routine} /></aside>}
       {(!phone || over || !twoColumn) && <main className="main-pane">
-        {route.page === 'home' && (route.chat ? <Chat id={route.chat} /> : <NewTask />)}
+        {route.page === 'home' && (route.chat ? route.files ? <ChatFiles key={route.chat} id={route.chat} /> : <Chat id={route.chat} /> : <NewTask />)}
         {route.page === 'routines' && (route.routine ? <RoutinePage id={route.routine} /> : <div className="center-empty muted">Pick a routine to see its schedule, instructions and runs.</div>)}
         {route.page === 'board' && (route.card ? <CardPage id={route.card} /> : <Board />)}
         {route.page === 'browser' && <BrowserPage tab={route.tab} />}

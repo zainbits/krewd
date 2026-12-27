@@ -90,6 +90,12 @@ sealed class ImageRef {
         override val name get() = file.name
     }
 
+    /** A small copy of a picture in a shared folder, [width] pixels wide (GET /api/files/thumb), for a chat's Files. */
+    data class Small(val file: ChatFile, val width: Int) : ImageRef() {
+        override val key get() = "small:${file.file.path}|${file.version}|$width"
+        override val name get() = file.file.name
+    }
+
     data class Tool(val file: String) : ImageRef() {
         override val key get() = "tool:$file"
         override val name get() = file

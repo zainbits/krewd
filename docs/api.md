@@ -29,7 +29,7 @@ Krewd's certificate is self-signed; clients trust it by its pin, `sha256/` + bas
 |---|---|---|
 | `GET /api/health` | | `{ok, version}` |
 | `GET /api/tls` | | `{enabled, pin}`: the pin of Krewd's own certificate (null before the first start). |
-| `GET /api/prefs` | | the app's own settings kept on the server, `{key: value}` (`engine.<id>`, `last_engine`, `saved_prompts`, `browser_high_quality`, `browser_cursor`, `pip_wide_width`, `pip_tall_height`, `code_wrap`, `theme_scheme`), so a new phone starts where the old one was. |
+| `GET /api/prefs` | | the app's own settings kept on the server, `{key: value}` (`engine.<id>`, `last_engine`, `saved_prompts`, `browser_high_quality`, `browser_cursor`, `pip_wide_width`, `pip_tall_height`, `code_wrap`, `files_view` (`grid` or `list`), `theme_scheme`), so a new phone starts where the old one was. |
 | `PUT /api/prefs/{key}` | `{value}` (null removes it) | `{ok}`. Keys: lowercase letters, digits, `_ . -`; up to 64 kB. |
 | `GET /api/prompts` | | `{prompts}`: the saved prompts for a new task (the `saved_prompts` pref), newest first, shared by the phone and the web. |
 | `POST /api/prompts` | `{text}` | `{prompts}`: saves one at the top (or moves it there); at most 12, the oldest drop. Emits a `prompts` event `{prompts}` (session-less) when the list changed. |
@@ -86,6 +86,7 @@ Krewd's certificate is self-signed; clients trust it by its pin, `sha256/` + bas
 | `GET /api/sessions/{id}/transcript?after=0&last=N` | | the chat as messages `[{seq, from, text}]` (owner, agents, Krewd notes), without tool calls or thinking |
 | `POST /api/sessions/{id}/compact` | | `{ok, message}`; compacts the agent's context after the running turn (see Compact below); 409 when the chat has no agent context yet. A second call while one is queued returns the queued one. |
 | `POST /api/admin/restart` | | `{ok}`; emergency: stops every agent process and exits, so systemd starts the server again (about 10 to 15 s). Interrupted turns end with an error; queued messages run after the restart. The browser is not touched. |
+| `GET /api/sessions/{id}/files` | | `{files, total}`: every file the chat handed back or made in the shared folders (see All files of a chat) |
 | `GET /api/sessions/{id}/events?after=0` | | `{events, last_seq}`: the task's whole timeline |
 | `GET /api/events?after=N&wait=25` | | long-poll across all tasks: returns once there is an event after N |
 | `GET /api/snapshot` | | everything a client loads on connect in one call: `version`, `last_seq` (read first), `engines`, `workdir`, `sessions`, `approvals`, `proposals`, `routines`, `reminders`, `needs`, `prefs`, `secrets`, `asks`, `board` (`{board, cards}`), `projects` (from 0.68) |
@@ -390,6 +391,16 @@ The apps show each picture where the text names it (web `lib/pictures.ts`, Andro
 `POST /api/downloads` `{"path": "/api/files?path=…" | "/api/attachments/…" | "/api/tool-images/…", "name": "save as (optional)"}` returns `{"ticket"}` (404 for anything else) so a browser's own download manager can fetch the file: post the ticket as a form field (`application/x-www-form-urlencoded`, `ticket=…`) to `POST /api/downloads/fetch`, which needs no token and answers the file with `Content-Disposition: attachment`. A ticket works once, for 60 seconds, and lives in memory only; a used, unknown or expired one answers 204, so the page the form came from stays. The ticket goes in the body, never a URL.
 
 The app opens Markdown (`.md`), PDF and HTML files inside itself (a preview over the chat, with Download and Share) instead of handing them to another app; HTML is shown in a WebView with scripts and network loads off unless the owner turns them on for that page (a page with scripts says so, with a Run scripts button). The web app shows HTML in a sandboxed frame without scripts or network, with the same Run scripts button (remembered for that file until the page is loaded again, with Stop): the scripts then run in `GET /preview-frame`, an empty public page with its own policy (`sandbox allow-scripts allow-forms`, so an origin of its own; nothing may be loaded or sent, except by WebRTC from a frame the page makes itself, which no policy stops and which has only the page's own content; only Krewd may frame it), which writes the file it gets from the web app by `postMessage`. There is no network switch on the web.
+
+### All files of a chat
+
+`GET /api/sessions/{id}/files` returns `{files, total}`, newest first (`files`: the newest 500): what any message of the chat named, and what its agent made in the shared folders without saying so. Each file is `{path, name, size, mime, at, named, version, folder, width?, height?, peek?}`: `at` when the chat last wrote or named it, `named` whether a message named it, `version` changes with the file, `folder` where it lies below its shared folder (`""`: at the top), `width` and `height` of a picture as it is shown, `peek` the first words of a text file. Files that are gone are left out. The apps ask when the Files row or page opens, at the end of a turn, and at most every 8 s while the agent works. The first look at a chat reads its whole history (up to a few seconds for a very long one); after that only what changed.
+
+How a file no message names finds its chat (`chat_files.py`): only the shared folders are looked at, and a file goes to a chat only on the evidence of that chat's own tool calls, since several chats work at once. From strong to weak: a call that ran while the file was written names its path; or names the file, and the chat names its folder; the file was written during the chat's turn and an earlier call names it; or only its own folder; or it is new, came within a day after the turn and an earlier call names it. The best evidence wins; a tie between two chats (below the second) gives it to neither, and a file nothing names is in no chat. Hidden and temporary files, and names that look like keys or passwords, are shown only when a message names them.
+
+`GET /api/files/thumb?path=<path>&w=<pixels>&v=<version>` returns a small WebP copy of a picture in a shared folder, about `w` pixels wide, never larger than the picture (404 for anything else). It may be cached for good: `v` is the file's `version`.
+
+The Files page (web `/chat/<id>/files`, `ui/ChatFiles.tsx`; Android `ui/ChatFilesScreen.kt`) opens from This chat and shows them as a masonry grid or a list; the pick is the pref `files_view`. A tap does what it does in the chat. The words, kinds and tile shapes live twice, web `lib/chatFiles.ts` and Android `data/ChatFiles.kt`, with the same test cases: change both.
 
 ## Chats named in a reply
 
