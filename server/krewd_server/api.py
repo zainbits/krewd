@@ -20,7 +20,7 @@ from collections.abc import Callable
 from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 
 from . import __version__, tls
@@ -2540,6 +2540,11 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
     # API above with a browser session. Registered last, so every API route and /.well-known win.
     web_root = hub.settings.web_dir.resolve()
 
+    @app.get("/preview-frame", include_in_schema=False)
+    async def preview_frame() -> HTMLResponse:
+        """Where the web app runs a previewed page's scripts (PREVIEW_HEADERS): one fixed page, the same for everyone."""
+        return HTMLResponse(PREVIEW_FRAME, headers=PREVIEW_HEADERS)
+
     @app.get("/{path:path}", include_in_schema=False)
     async def web_app(path: str, request: Request) -> FileResponse:
         if path == "api" or path.startswith(("api/", ".well-known/")):
@@ -2572,7 +2577,7 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
 WEB_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; "
-        "font-src 'self'; connect-src 'self'; media-src 'self' blob:; worker-src 'self' blob:; frame-src blob:; "
+        "font-src 'self'; connect-src 'self'; media-src 'self' blob:; worker-src 'self' blob:; frame-src 'self' blob:; "
         "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
     ),
     "X-Content-Type-Options": "nosniff",
@@ -2581,3 +2586,36 @@ WEB_HEADERS = {
     "Cross-Origin-Opener-Policy": "same-origin",
     "Permissions-Policy": "camera=(self), geolocation=(self), microphone=(self), payment=(), usb=()",  # geolocation: `krewd location`
 }
+
+# The empty page a previewed HTML file's scripts run in, once the owner pressed Run scripts (web/src/ui/Preview.tsx). An
+# agent wrote that file, maybe from what it read on the web, so its scripts are never trusted: `sandbox` without
+# allow-same-origin gives the page an origin of its own (no Krewd page, storage, token or key in reach), no window or
+# tab to open and no way to move the page around it; the policy lets it load nothing from anywhere, and the web app's
+# own `frame-src` keeps it from going to another site. allow-forms only lets a page's submit handlers run: form-action
+# stops the sending. The app hands the file over with postMessage, so its content is never at an address of its own.
+PREVIEW_HEADERS = {
+    "Content-Security-Policy": (
+        "sandbox allow-scripts allow-forms; default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' blob: data:; "
+        "style-src 'unsafe-inline' blob: data:; img-src blob: data:; font-src blob: data:; media-src blob: data:; "
+        "worker-src blob: data:; connect-src blob: data:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'"
+    ),
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-DNS-Prefetch-Control": "off",
+    "Permissions-Policy": "camera=(), geolocation=(), microphone=(), payment=(), usb=()",
+    "Cache-Control": "no-cache",
+}
+# WebRTC goes past a Content-Security-Policy, so it is taken away before the page's own scripts start. A frame the page
+# makes itself still has it, and Safari opens an empty connection for a preconnect link (browsers have no rule against
+# either): such a page could send out what is in its own file, never anything of Krewd's.
+PREVIEW_FRAME = """<!doctype html><meta charset="utf-8"><title>Preview</title><script>
+addEventListener('message', function take(e) {
+  if (parent === window || e.source !== parent || typeof e.data !== 'string') return
+  removeEventListener('message', take)
+  for (const name of ['RTCPeerConnection', 'webkitRTCPeerConnection']) delete window[name]
+  document.open()
+  document.write(e.data)
+  document.close()
+})
+</script>
+"""

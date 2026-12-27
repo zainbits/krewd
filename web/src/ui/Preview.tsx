@@ -1,12 +1,14 @@
 /**
  * Files the agents hand back, opened here (the app's FilePreview.kt): Markdown drawn like a reply, text as text,
- * pictures in the viewer, PDF in the browser's own viewer (a new tab; on a phone it goes to the phone's apps), HTML in a sandboxed frame with no scripts and
- * no network (an opaque origin: nothing in it can reach this page or its keys). Anything else downloads.
+ * pictures in the viewer, PDF in the browser's own viewer (a new tab; on a phone it goes to the phone's apps), HTML in a
+ * sandboxed frame that loads nothing from the network and, until the owner presses Run scripts, no scripts (an opaque origin: nothing in it
+ * can reach this page or its keys). Anything else downloads.
  */
-import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { DownloadSimple } from '@phosphor-icons/react'
 import type { FileRef } from '../lib/models'
 import { store } from '../lib/store'
+import { hasScripts } from '../lib/preview'
 import { ANDROID, IOS, installed } from '../lib/device'
 import { Markdown } from './Markdown'
 import { openLightbox } from './Lightbox'
@@ -77,12 +79,47 @@ export function PreviewHost() {
       {text === null && !error && <div className="muted">Loading…</div>}
       {text !== null && state.kind === 'markdown' && <Markdown text={text} />}
       {text !== null && state.kind === 'text' && <pre className="plain-file">{text}</pre>}
-      {text !== null && state.kind === 'html' && (
-        <>
-          <div className="small muted">Shown without its scripts or network loads.</div>
-          <iframe className="html-frame" sandbox="" srcDoc={text} title={state.file.name} referrerPolicy="no-referrer" />
-        </>
-      )}
+      {text !== null && state.kind === 'html' && <HtmlFile key={state.path} html={text} path={state.path} name={state.file.name} />}
     </Dialog>
+  )
+}
+
+/** Files whose scripts the owner turned on, by path, until this page is loaded again (the app's scriptsOn). */
+const scriptsOn = new Set<string>()
+
+function HtmlFile({ html, path, name }: { html: string; path: string; name: string }) {
+  const [running, setRunning] = useState(scriptsOn.has(path))
+  const run = (on: boolean) => {
+    if (on) scriptsOn.add(path)
+    else scriptsOn.delete(path)
+    setRunning(on)
+  }
+  return (
+    <>
+      {hasScripts(html) ? (
+        <div className="scripts-bar">
+          <span className="grow">{running ? 'Its scripts are running. They cannot reach Krewd or load anything from the internet.' : 'This page has scripts. They are off, so its buttons will not work.'}</span>
+          <Button variant="text" onClick={() => run(!running)}>{running ? 'Stop' : 'Run scripts'}</Button>
+        </div>
+      ) : <div className="small muted">Shown without network loads.</div>}
+      {running ? <RunningPage html={html} name={name} /> : <iframe className="html-frame" sandbox="" srcDoc={html} title={name} referrerPolicy="no-referrer" />}
+    </>
+  )
+}
+
+/**
+ * The page with its scripts running. This page's own policy allows no inline script and a srcDoc frame would inherit it,
+ * so the frame is the server's empty /preview-frame (api.py, PREVIEW_HEADERS: its own origin, no network), which writes
+ * what it is sent once. '*': an opaque origin has no name to send to, and only that frame gets the message.
+ */
+function RunningPage({ html, name }: { html: string; name: string }) {
+  const sent = useRef(false)
+  return (
+    <iframe className="html-frame" src="/preview-frame" sandbox="allow-scripts allow-forms" title={name} referrerPolicy="no-referrer"
+      onLoad={(e) => {
+        if (sent.current) return
+        sent.current = true
+        e.currentTarget.contentWindow?.postMessage(html, '*')
+      }} />
   )
 }

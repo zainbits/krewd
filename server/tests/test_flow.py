@@ -43,6 +43,7 @@ async def hub(tmp_path):
         workdir=tmp_path,
         token_file=tmp_path / "token",
         state_dir=tmp_path / "state",
+        web_dir=tmp_path / "web-dist",  # never the checkout's own web/dist, which may be live
         engines={
             "fake": Engine(id="fake", name="Fake", command=[sys.executable, str(FAKE)]),
             "native": Engine(id="native", name="Fake with /compact", command=[sys.executable, str(FAKE)],
@@ -791,6 +792,25 @@ async def test_files_the_agent_names_are_handed_back(hub):
         for outside in (f"/api/files?path={quote(f'{hub.settings.workdir}/secret.txt')}", "/api/attachments/..%2Fsecret.txt",
                         "https://elsewhere.example/api/files?path=x", "/api/sessions"):
             assert (await client.post("/api/downloads", json={"path": outside}, headers=headers)).status_code == 404
+
+
+async def test_a_previewed_page_runs_its_scripts_only_in_a_closed_frame(hub):
+    app = create_app(hub, TOKEN, lifespan_hub=False)
+    hub.settings.web_dir.mkdir()
+    (hub.settings.web_dir / "index.html").write_text("<!doctype html>app")
+    rules = lambda r: {d.split()[0]: d.split()[1:] for d in r.headers["content-security-policy"].split("; ")}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        frame, page = await client.get("/preview-frame"), await client.get("/")
+        assert frame.status_code == 200 and "e.source !== parent" in frame.text
+        closed = rules(frame)
+        # Its own origin (never allow-same-origin), nowhere to go, nothing to load, and only Krewd may show it.
+        assert closed["sandbox"] == ["allow-scripts", "allow-forms"]
+        assert closed["default-src"] == closed["form-action"] == closed["base-uri"] == ["'none'"]
+        assert closed["frame-ancestors"] == ["'self'"]
+        assert not any(w in ("'self'", "*") or w.startswith("http") for k, v in closed.items() if k != "frame-ancestors" for w in v)
+        # Krewd's own pages keep their rules: no inline script, no eval, and nothing frames them.
+        own = rules(page)
+        assert own["script-src"] == ["'self'"] and own["frame-ancestors"] == ["'none'"] and own["frame-src"] == ["'self'", "blob:"]
 
 
 async def test_images_in_tool_results_become_files_not_text(hub):
