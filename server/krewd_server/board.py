@@ -68,10 +68,11 @@ LINE_MAX = 200
 THREAD_MAX = 60
 FILES_MAX = 20
 
-CARD_SQL = """select c.*, s.engine as chat_engine, s.status as chat_status, p.name as project,
+CARD_SQL = """select c.*, s.engine as chat_engine, s.status as chat_status, p.name as project, f.title as from_title,
        exists(select 1 from messages m where m.session_id = c.session_id and m.state = 'parked') as parked
    from board_cards c left join sessions s on s.id = c.session_id
-        left join projects p on p.id = c.project_id and p.deleted_at is null"""
+        left join projects p on p.id = c.project_id and p.deleted_at is null
+        left join sessions f on f.id = c.from_session"""
 
 
 @dataclass
@@ -150,6 +151,15 @@ def measure(chats: dict[str, uuid.UUID], roots: list[int]) -> Use:
 def one_line(text: str | None, limit: int = LINE_MAX) -> str:
     line = " ".join((text or "").split())
     return line if len(line) <= limit else line[: limit - 1].rstrip() + "…"
+
+
+def with_cards(body: str, made: list[dict[str, Any]] | None) -> str:
+    """An alert's words with the cards the turn put on the board."""
+    if not made:
+        return body
+    if len(made) == 1:
+        return f"{body}\n+ 1 card in Backlog: {one_line(made[0]['title'])}"
+    return f"{body}\n+ {len(made)} cards in Backlog: {one_line(', '.join(c['title'] for c in made))}"
 
 
 def match_project(text: str, projects: list[str]) -> str | None:
@@ -300,6 +310,8 @@ class BoardMixin:
             "engine": c["chat_engine"], "parked": c["parked"], "came_from": c["came_from"],
             "peak_ram": c["peak_ram"], "peak_vram": c["peak_vram"], "seconds": c["seconds"],
             "running_at": iso(c["running_at"]), "created_by": c["created_by"], "stage_at": iso(c["stage_at"]),
+            # The chat whose agent added it, while that chat is there.
+            "from_chat": {"id": str(c["from_session"]), "title": c["from_title"]} if c["from_session"] else None,
             "created_at": iso(c["created_at"]), "updated_at": iso(c["updated_at"]),
         }
 
@@ -531,6 +543,7 @@ class BoardMixin:
     async def board_add(
         self, idea: str, *, title: str | None = None, project: str | None = None, urgent: bool = False,
         assign: bool = False, attachments: list[str] | None = None, client_id: str | None = None, by: str = "owner",
+        from_session: uuid.UUID | None = None,
     ) -> dict[str, Any]:
         if client_id:
             row = await self.pool.fetchrow(f"{CARD_SQL} where c.client_id = $1", client_id)
@@ -558,16 +571,23 @@ class BoardMixin:
         stage = "assigned" if assign else "backlog"
         row = await self.pool.fetchrow(
             """insert into board_cards (id, client_id, title, title_locked, idea, files, project_id, project_locked, stage,
-                   urgent, created_by, position) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+                   urgent, created_by, position, from_session) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
                on conflict (client_id) do nothing returning id""",
             card_id, client_id, name, bool(given), text, files, project_id, bool(picked) and by == "owner", stage, urgent, by,
-            await self._place(stage, first=urgent or stage == "backlog"),
+            await self._place(stage, first=urgent or stage == "backlog"), from_session,
         )
         if row is None:  # the same card sent twice at once
             return self.card_json(await self.pool.fetchrow(f"{CARD_SQL} where c.client_id = $1", client_id))
         await self.projects_changed()
         await self.card_changed(card_id)
         return self.card_json(await self._card_row(card_id))
+
+    async def _cards_made(self, session_id: uuid.UUID) -> list[dict[str, Any]]:
+        """The cards this chat's agent added since its last turn ended, for `turn_end`. Each is told once."""
+        rows = await self.pool.fetch(
+            """update board_cards set from_shown = true where from_session = $1 and not from_shown
+               returning id, title, created_at""", session_id)
+        return [{"id": str(r["id"]), "title": r["title"]} for r in sorted(rows, key=lambda r: r["created_at"])]
 
     async def _place(self, stage: str, first: bool) -> float:
         edge = await self.pool.fetchval(
@@ -1154,8 +1174,10 @@ class BoardMixin:
         self.board_quiet.pop(c["id"], None)
         await self.card_changed(c["id"])
 
-    async def _board_turn_ended(self, rt: Runtime, stop_reason: str, purpose: str | None, preview: str | None) -> bool:
-        """After a turn of the manager or a card. True: the board tells the owner itself, no ordinary alert."""
+    async def _board_turn_ended(self, rt: Runtime, stop_reason: str, purpose: str | None, preview: str | None,
+                                made: list[dict[str, Any]] | None = None) -> bool:
+        """After a turn of the manager or a card, which [made] these cards. True: the board tells the owner itself, no
+        ordinary alert."""
         if rt.manager:
             await self._manager_done(rt, stop_reason)
             return purpose == "manager"
@@ -1181,7 +1203,7 @@ class BoardMixin:
             error = one_line(rt.last_error or "It stopped with an error")
             await self._card_set(c["id"], state="needs", line=error)
             await self.card_changed(c["id"])
-            await self._alert_chat(rt.id, "error", "action", "Stopped: {title}", error)
+            await self._alert_chat(rt.id, "error", "action", "Stopped: {title}", with_cards(error, made))
             if self.board["wakes"]:
                 await self._ask_manager("failed", say.FAILED.format(title=c["title"], id=str(c["id"])[:8], error=error), c["id"])
             return True
@@ -1191,7 +1213,7 @@ class BoardMixin:
             await self._note_use(c["id"])
             self._tidy_later(c["id"], rt.id, rt.card.keep)
             await self.card_changed(c["id"])
-            await self._alert_chat(rt.id, "finished", "action", "Ready for review: {title}", line)
+            await self._alert_chat(rt.id, "finished", "action", "Ready for review: {title}", with_cards(line, made))
             return True
         if rt.card.waits is not None and rt.card.question is None:
             await self._card_set(c["id"], state="background", line=one_line(rt.card.waits))
@@ -1206,7 +1228,7 @@ class BoardMixin:
         line = one_line(rt.card.question or preview or "It stopped without saying it is done")
         await self._card_set(c["id"], state="needs", line=line)
         await self.card_changed(c["id"])
-        await self._alert_chat(rt.id, "finished", "action", "Needs you: {title}", line)
+        await self._alert_chat(rt.id, "finished", "action", "Needs you: {title}", with_cards(line, made))
         return True
 
     async def _note_use(self, card_id: uuid.UUID) -> None:
@@ -1472,8 +1494,10 @@ class BoardMixin:
             card = (await self._named_card(a["card"]))["id"] if a.get("card") else None
             return {"text": await self.board_text(card)}
         if action == "add":
-            card = await self.board_add(a.get("text") or "", title=a.get("title"), project=a.get("project"), by="agent")
-            return {"text": f"Added to the Backlog: {card['title']} ({card['id'][:8]})", "card": card}
+            card = await self.board_add(a.get("text") or "", title=a.get("title"), project=a.get("project"), by="agent",
+                                        from_session=rt.id if rt else None)
+            shown = "\nThe owner sees the card under your reply when this turn ends." if rt else ""
+            return {"text": f"Added to the Backlog: {card['title']} ({card['id'][:8]}){shown}", "card": card}
         if action in ("done", "needs", "wait", "progress"):
             if rt is None or rt.card is None:
                 raise Conflict("This chat does not work on a card of the board")

@@ -58,6 +58,8 @@ import app.krewd.data.LinkState
 import app.krewd.data.LinkedChat
 import app.krewd.data.SessionInfo
 import app.krewd.data.canHaveProject
+import app.krewd.data.madeIn
+import app.krewd.data.madeLine
 import app.krewd.data.countWords
 import app.krewd.data.projectOf
 import java.time.Duration
@@ -191,6 +193,24 @@ private fun ChatTab(
             )
         }
         Icon(painterResource(R.drawable.ic_chevron_right_24), contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
+    }
+
+    val made = remember(state.cards, session.id) { madeIn(state.cards, session.id) }
+    if (made.isNotEmpty()) {
+        SheetLabel("Cards made here", compact = true)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            made.forEach { card ->
+                val (line, tone) = madeLine(card, state.board?.times.orEmpty())
+                PanelRow(onClick = { onLeave(); viewModel.openMadeCard(card) }) {
+                    MadeMark(card, state, 26.dp)
+                    Column(Modifier.weight(1f)) {
+                        Text(card.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        MadeWords(line, tone)
+                    }
+                    Icon(painterResource(R.drawable.ic_chevron_right_24), contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                }
+            }
+        }
     }
 
     SheetLabel("Linked chats", compact = true, trailing = if (session.waitingOn.isNotEmpty()) "Waiting on ${session.waitingOn.size}" else null)

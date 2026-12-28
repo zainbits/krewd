@@ -46,6 +46,36 @@ class BoardTest {
         assertEquals("", cardLine(card("same", "backlog", """"idea":"same""""), null))
     }
 
+    @Test fun `a made card says where it stands`() {
+        val planned = """"planned_at":"2026-12-27T09:00:00+00:00","prompt_state":"own""""
+        val times = mapOf("a" to "2026-12-27T10:20:00+00:00", "n" to "2026-12-27T10:00:10+00:00")
+        fun line(id: String, stage: String, more: String = "") = madeLine(card(id, stage, more), times, now).let { (text, tone) -> if (tone == MadeTone.Plain) text else "$text [${tone.name.lowercase()}]" }
+        assertEquals("Backlog · Krewd", line("a", "backlog", """"project":"Krewd""""))
+        assertEquals("Backlog", line("a", "backlog"))
+        assertEquals("Assigned · the next sweep plans it", line("a", "assigned"))
+        assertEquals("Assigned · starts in ~20 min", line("a", "assigned", planned))
+        assertEquals("Assigned · next in line", line("n", "assigned", planned))
+        assertEquals("Assigned", line("x", "assigned", planned))
+        assertEquals("Prompt to check [needs]", line("a", "assigned", """"prompt_state":"check""""))
+        assertEquals("Question for you [needs]", line("a", "assigned", """"asks":true"""))
+        assertEquals("In progress · 60% [works]", line("a", "progress", """"state":"running","progress":60"""))
+        assertEquals("In progress [works]", line("a", "progress", """"state":"running""""))
+        assertEquals("Needs you: Which corner first? [needs]", line("a", "progress", """"state":"needs","line":"Which corner first?""""))
+        assertEquals("Paused", line("a", "paused"))
+        assertEquals("Ready for review [works]", line("a", "review"))
+        assertEquals("Done [done]", line("a", "done"))
+    }
+
+    @Test fun `a chat finds the cards it made, first made first`() {
+        fun from(chat: String, at: String) = """"from_chat":{"id":"$chat","title":"Mock"},"created_at":"$at""""
+        val cards = listOf(
+            card("b", "backlog", from("chat", "2026-12-27T10:00:01Z")), card("a", "done", from("chat", "2026-12-27T10:00:00Z")),
+            card("c", "backlog", """"from_chat":null"""), card("d", "backlog", from("other", "")),
+        )
+        assertEquals(listOf("a", "b"), madeIn(cards, "chat").map { it.id })
+        assertEquals(emptyList<BoardCard>(), madeIn(cards, null))
+    }
+
     @Test fun `a moved card lands where it was dropped`() {
         assertEquals(listOf("b", "c", "a"), movedTo(listOf("a", "b", "c"), "a", 2))
         assertEquals(listOf("c", "a", "b"), movedTo(listOf("a", "b", "c"), "c", 0))

@@ -460,6 +460,26 @@ kbd { font-family: var(--mono); font-size: 12px; background: var(--surface-conta
 .fields dd { margin: 0; font-family: var(--mono); font-size: 12.5px; white-space: pre-wrap; word-break: break-word; max-height: 300px; overflow: auto; }
 .handed-files { display: flex; flex-direction: column; gap: 10px; }
 .handed { display: flex; align-items: center; gap: 12px; background: var(--surface-container); border-radius: 16px; padding: 10px 12px; }
+/* The cards a turn put on the board, under its reply and in This chat (ui/MadeCards.tsx). */
+.made-cards { display: flex; flex-direction: column; gap: 6px; max-width: 560px; }
+.made-head { display: flex; align-items: center; min-height: 28px; padding: 0 4px; font-size: 13px; font-weight: 500; color: var(--on-surface-variant); }
+.made-row { display: flex; align-items: center; gap: 4px; padding-right: 10px; border-radius: 8px; background: var(--surface-container); }
+.made-row:first-child { border-top-left-radius: 20px; border-top-right-radius: 20px; }
+.made-row:last-child { border-bottom-left-radius: 20px; border-bottom-right-radius: 20px; }
+.made-row.in-panel { padding-right: 0; border-radius: 16px; background: var(--surface-container-highest); }
+.made-row.gone { opacity: 0.7; }
+.made-row > .btn { flex: none; }
+.made-open { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; min-height: 60px; padding: 9px 6px 9px 12px; border-radius: inherit; text-align: left; }
+.made-open:disabled { opacity: 1; }
+.made-row.in-panel .made-open { min-height: 54px; padding: 7px 8px 7px 14px; gap: 10px; }
+.made-open > svg { flex: none; font-size: 18px; }
+.made-mark { flex: none; display: grid; place-items: center; width: 36px; height: 36px; border-radius: 11px; font-size: 20px; color: var(--primary); background: var(--surface-container-highest); }
+.made-mark.bare, .in-panel .made-mark { background: none; }
+.in-panel .made-mark { width: 26px; height: 26px; }
+.made-works { color: var(--primary); }
+.made-done { color: var(--ok); }
+.made-needs::before { content: ''; display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--needs); }
+@media (hover: hover) { .made-open:hover:not(:disabled) { background: var(--hover); } }
 .thumbs { display: flex; flex-wrap: wrap; gap: 6px; }
 /* Pictures keep their own aspect ratio: scaled down to fit the box, never cropped or stretched. */
 .thumb { display: inline-flex; max-width: 100%; border-radius: 12px; overflow: hidden; background: var(--surface-container-highest); align-items: center; justify-content: center; padding: 0; }
@@ -925,6 +945,9 @@ button.panel-row:hover:not(:disabled) { background: color-mix(in srgb, var(--sur
 .card-chip.needs { background: color-mix(in srgb, var(--needs) 18%, transparent); color: var(--needs); }
 [data-mode='light'] .card-chip.needs { background: color-mix(in srgb, var(--needs) 30%, transparent); color: var(--on-surface); }
 .card-chip.light { background: color-mix(in srgb, var(--ok) 16%, transparent); color: var(--ok); }
+button.card-chip { display: inline-flex; align-items: center; gap: 4px; background: var(--secondary-container); color: var(--on-secondary-container); }
+button.card-chip > svg { flex: none; font-size: 13px; }
+.card-from { max-width: 100%; margin-top: 14px; }
 .card-progress { margin-top: 10px; }
 .card-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .drop-line { height: 3px; margin: 1px 6px; border-radius: 2px; background: var(--primary); }

@@ -242,6 +242,8 @@ data class UiState(
     val boardResources: BoardResources? = null,
     /** The card whose page is open. */
     val openCardId: String? = null,
+    /** That card was opened from a chat: its page comes in over the chat, and Back returns there. */
+    val cardOverChat: Boolean = false,
     /** A Needs you card to scroll to and flash on the Krewd tab (a notification was tapped). */
     val focusNeed: String? = null,
     /** The card just marked Done or dismissed, for the Undo bar on the Krewd tab (a few seconds). */
@@ -1513,7 +1515,8 @@ class KrewdViewModel(private val app: Application) {
         // Any way to another tab, or to the browser from one: its Back goes Home.
         if (tab != NavTab.BROWSER || _state.value.navTab != NavTab.BROWSER) browserFrom = null
         if (tab == NavTab.BOARD) AlertCenter.clearBoard(app, null)
-        _state.update { it.copy(navTab = tab, openCardId = null, settingsPage = it.settingsPage.takeIf { _ -> tab == NavTab.SETTINGS }) }
+        cardFrom = null
+        _state.update { it.copy(navTab = tab, openCardId = null, cardOverChat = false, settingsPage = it.settingsPage.takeIf { _ -> tab == NavTab.SETTINGS }) }
     }
 
     /** Opens Settings > Chats & storage (also from the Krewd tab's Archived link). */
@@ -1576,12 +1579,15 @@ class KrewdViewModel(private val app: Application) {
 
     private fun cardGone(id: String) {
         rawCards.remove(id)
-        _state.update { s -> s.copy(cards = s.cards.filterNot { it.id == id }, openCardId = s.openCardId.takeUnless { it == id }) }
+        val open = _state.value.let { it.openCardId == id && it.openSessionId == null }
+        _state.update { s -> s.copy(cards = s.cards.filterNot { it.id == id }) }
+        if (open) closeCard() else _state.update { s -> s.copy(openCardId = s.openCardId.takeUnless { it == id }) }
     }
 
     fun openCard(id: String) {
         AlertCenter.clearBoard(app, id)
-        _state.update { it.copy(openCardId = id) }
+        cardFrom = null
+        _state.update { it.copy(openCardId = id, cardOverChat = false) }
     }
     /** From a notification about the board: the board, on that card when this phone knows it. */
     fun openBoard(cardId: String?) {
@@ -1595,7 +1601,27 @@ class KrewdViewModel(private val app: Application) {
         if (_state.value.openSessionId != null) closeSession()
         openCard(id)
     }
-    fun closeCard() = _state.update { it.copy(openCardId = null) }
+    fun closeCard() {
+        val from = cardFrom
+        cardFrom = null
+        if (from != null) returnTo(from) else _state.update { it.copy(openCardId = null, cardOverChat = false) }
+    }
+
+    /** The chat a card was opened from (the row under a reply, This chat). */
+    private var cardFrom: ChatFrom? = null
+
+    /** A card from the open chat: its chat once it has one, else its page. Back returns to where the owner was. */
+    fun openMadeCard(card: BoardCard) {
+        card.sessionId?.let { return openChatFrom(it) }
+        val from = leavingChat()
+        AlertCenter.clearBoard(app, card.id)
+        cardFrom = from
+        _state.update { it.copy(openCardId = card.id, cardOverChat = from != null) }
+        closeSession()
+    }
+
+    /** The chat that made the card whose page is open. */
+    fun openChatOfCard(id: String) = if (cardFrom?.chat == id) closeCard() else openSession(id)
 
     /** What a tap on a card opens: its chat once it has one, else its page. */
     fun openCardOrChat(card: BoardCard) = if (card.sessionId != null) openSession(card.sessionId) else openCard(card.id)
@@ -1658,7 +1684,7 @@ class KrewdViewModel(private val app: Application) {
     }
 
     /** Moves a card at once on screen; when the server refuses, it goes back. In progress is [startCard]. */
-    fun moveCard(id: String, stage: Stage, placed: Boolean = false, before: String? = null) {
+    fun moveCard(id: String, stage: Stage, placed: Boolean = false, before: String? = null, done: (Boolean) -> Unit = {}) {
         val was = _state.value.card(id) ?: return
         if (was.stage != Stage.Progress) {
             val there = _state.value.cards.filter { it.stage == stage && it.id != id }.sortedBy { it.position }
@@ -1671,7 +1697,13 @@ class KrewdViewModel(private val app: Application) {
             }
             keepCard(was.copy(stage = stage, position = position, byOwner = placed && stage == Stage.Assigned))
         }
-        onCard({ ok -> if (!ok) keepCard(was) }) { it.moveCard(id, stage, placed, before) }
+        onCard({ ok -> if (!ok) keepCard(was); done(ok) }) { it.moveCard(id, stage, placed, before) }
+    }
+
+    /** One by one, so they keep their order. */
+    fun assignCards(ids: List<String>) {
+        val id = ids.firstOrNull() ?: return
+        moveCard(id, Stage.Assigned) { ok -> if (ok) assignCards(ids.drop(1)) }
     }
 
     /** Starts a card, or says why it should wait ([StartAnswer.check]); null when it could not be asked. */
@@ -3745,15 +3777,32 @@ class KrewdViewModel(private val app: Application) {
 
     fun selectTab(id: String) = _state.update { it.copy(browserTabId = id) }
 
-    /**
-     * The chat the Browser screen was opened from: where the owner was in it, its own Back trail, and the page under it.
-     * Null when the browser was opened from the nav bar.
-     */
-    private class BrowserFrom(
+    /** A chat another page was opened from: where the owner was in it, its own Back trail, and the page under it. */
+    private class ChatFrom(
         val chat: String, val place: ChatPlace?, val trail: List<String>, val tab: Int,
-        val card: String?, val routine: String?, val routineDetail: Routine?,
+        val card: String?, val cardOverChat: Boolean, val routine: String?, val routineDetail: Routine?,
     )
-    private var browserFrom: BrowserFrom? = null
+
+    /** The chat the Browser screen was opened from; null when it was opened from the nav bar. */
+    private var browserFrom: ChatFrom? = null
+
+    private fun leavingChat(): ChatFrom? = _state.value.let { s ->
+        s.openSessionId?.let {
+            ChatFrom(it, readChatPlace?.invoke(), chatTrail.toList(), s.navTab, s.openCardId, s.cardOverChat, s.openRoutineId, s.routineDetail)
+        }
+    }
+
+    /** Back in that chat, as it was. */
+    private fun returnTo(from: ChatFrom) {
+        _state.update {
+            val card = from.card?.takeIf { id -> it.card(id) != null }
+            it.copy(navTab = from.tab, openCardId = card, cardOverChat = from.cardOverChat && card != null, openRoutineId = from.routine, routineDetail = from.routineDetail)
+        }
+        chatTrail.clear()
+        chatTrail.addAll(from.trail)
+        // Deleted meanwhile: the chat before it, else the page it was opened from.
+        if (knows(from.chat)) showSession(from.chat, from.place) else backFromChat()
+    }
 
     /** A place in a chat: the lowest row on the screen, and how far it is scrolled (px). */
     class ChatPlace(val row: Any, val offset: Int)
@@ -3767,10 +3816,7 @@ class KrewdViewModel(private val app: Application) {
 
     /** Opens the Browser screen on a tab from the open chat (its picture-in-picture or menu): Back returns to that chat. */
     fun openBrowserAt(tabId: String?) {
-        val s = _state.value
-        browserFrom = s.openSessionId?.let {
-            BrowserFrom(it, readChatPlace?.invoke(), chatTrail.toList(), s.navTab, s.openCardId, s.openRoutineId, s.routineDetail)
-        }
+        browserFrom = leavingChat()
         // The page the chat was opened from (a routine's, a card's) would be over the browser.
         _state.update {
             it.copy(navTab = NavTab.BROWSER, browserTabId = tabId ?: it.browserTabId, openCardId = null, openRoutineId = null, routineDetail = null)
@@ -3783,13 +3829,7 @@ class KrewdViewModel(private val app: Application) {
         val from = browserFrom?.takeIf { _state.value.navTab == NavTab.BROWSER }
         browserFrom = null
         if (from == null) return navigate(NavTab.TASKS)
-        _state.update {
-            it.copy(navTab = from.tab, openCardId = from.card?.takeIf { id -> it.card(id) != null }, openRoutineId = from.routine, routineDetail = from.routineDetail)
-        }
-        chatTrail.clear()
-        chatTrail.addAll(from.trail)
-        // Deleted meanwhile: the chat before it, else the page it was opened from.
-        if (knows(from.chat)) showSession(from.chat, from.place) else backFromChat()
+        returnTo(from)
     }
 
     private fun knows(chat: String): Boolean = _state.value.let { s -> s.session(chat) != null || s.archived.orEmpty().any { it.id == chat } }

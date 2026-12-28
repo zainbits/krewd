@@ -197,6 +197,9 @@ data class NamedChatsItem(override val key: String, val chats: List<ChatRef>) : 
 /** Files the agent handed back in its reply (they live in the server's shared folders). */
 data class FilesItem(override val key: String, val files: List<Attachment>) : ChatItem
 
+/** The cards the turn put on the task board, as they were called then (`cards` on turn_end). */
+data class CardsItem(override val key: String, val cards: List<CardRef>) : ChatItem
+
 data class NoticeItem(override val key: String, val text: String, val isError: Boolean) : ChatItem
 
 /**
@@ -370,6 +373,7 @@ class Timeline {
                 changes(event.seq)?.let(::add)
                 ChatRef.list(p.optJSONArray("chats")).takeIf { it.isNotEmpty() }?.let { add(NamedChatsItem("chats-${event.seq}", it)) }
                 placePictures(Attachment.list(p.optJSONArray("files"))).takeIf { it.isNotEmpty() }?.let { add(FilesItem("files-${event.seq}", it)) }
+                CardRef.list(p.optJSONArray("cards")).takeIf { it.isNotEmpty() }?.let { add(CardsItem("cards-${event.seq}", it)) }
                 when (p.optString("stop_reason")) {
                     "cancelled" -> add(NoticeItem("end-${event.seq}", "Stopped", isError = false))
                     "max_tokens", "max_turn_requests" -> add(NoticeItem("end-${event.seq}", "Stopped at the agent's limit", isError = true))

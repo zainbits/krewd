@@ -4,10 +4,10 @@
  * one list by stage, what waits for the owner first. Only cards added to the board are here: other chats are one line
  * of the memory strip. Its dialogs are in BoardDialogs.tsx, a card's page in CardPage.tsx.
  */
-import { useEffect, useRef, useState, type DragEvent } from 'react'
-import { ArrowsClockwise, DotsThree, Plus } from '@phosphor-icons/react'
+import { useEffect, useRef, useState, type DragEvent, type MouseEvent } from 'react'
+import { ArrowBendDownRight, ArrowBendLeftUp, ArrowsClockwise, DotsThree, Plus } from '@phosphor-icons/react'
 import {
-  LIST_STAGES, STAGES, STAGE_TITLE, cardLine, cardTime, cardsByStage, needsYou, outsideWords, placeOf, stagesFor, toCheck, usedWords, weightOf,
+  LIST_STAGES, STAGES, STAGE_TITLE, cardLine, cardTime, cardsByStage, madeIn, needsYou, outsideWords, placeOf, stagesFor, toCheck, usedWords, weightOf,
   type Board as BoardState, type BoardCard, type BoardResources, type Stage,
 } from '../lib/board'
 import { isTouch, usePhone } from '../lib/device'
@@ -195,7 +195,7 @@ function StageList({ board, stages, now, use, empty }: Shown & { use: BoardResou
   )
 }
 
-function useCardFace(card: BoardCard): FaceState {
+export function useCardFace(card: BoardCard): FaceState {
   const session = useStore((s) => s.sessions.find((x) => x.id === card.session_id))
   const live = useStore((s) => (card.session_id ? s.live[card.session_id] : undefined))
   if (card.stage === 'paused') return 'asleep'
@@ -215,7 +215,7 @@ function CardRow({ card, board, now, place, drop, held, onDrag }: {
   const [menu, setMenu] = useState(false)
   const hold = useLongPress(() => setMenu(true))
   const touch = isTouch()
-  const open = () => navigate(card.session_id ? `/chat/${card.session_id}` : `/board/${card.id}`)
+  const open = () => navigate(cardPath(card))
   const time = starting ? 'starting' : cardTime(card, board.times, now) ?? shortAge(card.stage_at, now)
   const line = cardLine(card, board.blocked)
   return (
@@ -251,12 +251,19 @@ function CardRow({ card, board, now, place, drop, held, onDrag }: {
   )
 }
 
+/** What a click on a card opens: its chat once it has one, else its page. */
+export const cardPath = (card: BoardCard) => (card.session_id ? `/chat/${card.session_id}` : `/board/${card.id}`)
+
 /** What a card is, in chips: its project, what it needs, and what it waits for. Its [page] has controls for the first ones. */
 export function CardChips({ card, page, time }: { card: BoardCard; page?: boolean; time?: string }) {
   const over = card.stage === 'done' || card.stage === 'review'
   const open = card.stage === 'assigned' || card.stage === 'backlog'
   const files = card.files?.length ?? 0
   const weight = weightOf(card)
+  const cards = useStore((s) => s.cards)
+  const sessions = useStore((s) => s.sessions)
+  const made = madeIn(cards, card.session_id)
+  const from = open && !page ? card.from_chat : null
   const chips: [string, string][] = []
   if (!page && card.urgent && !over) chips.push(['Urgent', 'urgent'])
   if (needsYou(card)) chips.push(['Needs you', 'needs'])
@@ -267,6 +274,12 @@ export function CardChips({ card, page, time }: { card: BoardCard; page?: boolea
   if (card.stage === 'assigned' && !card.planned_at) chips.push(['Not planned yet', ''])
   if (card.parked) chips.push(['Your changes wait', ''])
   if (card.stage === 'backlog' && files) chips.push([files === 1 ? '1 file' : `${files} files`, ''])
-  if (!chips.length && !time) return null
-  return <div className="card-chips">{time && <span className="card-time">{time}</span>}{chips.map(([text, tone]) => <span key={text} className={cx('card-chip', tone)}>{text}</span>)}</div>
+  if (!chips.length && !time && !made.length && !from) return null
+  const go = (path: string) => (e: MouseEvent) => { e.stopPropagation(); navigate(path) }
+  return <div className="card-chips">{time && <span className="card-time">{time}</span>}{chips.map(([text, tone]) => <span key={text} className={cx('card-chip', tone)}>{text}</span>)}
+    {/* The two ways between a card and the chat that made it. */}
+    {made.length > 0 && <button type="button" className="card-chip link" title={made.map((c) => c.title).join('\n')}
+      onClick={go(made.length === 1 ? cardPath(made[0]) : `/chat/${card.session_id}`)}><ArrowBendDownRight />{made.length === 1 ? 'Made 1 card' : `Made ${made.length} cards`}</button>}
+    {from && <button type="button" className="card-chip link" title="The chat that made this card" onClick={go(`/chat/${from.id}`)}><ArrowBendLeftUp /><span className="ellipsis">From: {sessions.find((s) => s.id === from.id)?.title ?? from.title}</span></button>}
+  </div>
 }

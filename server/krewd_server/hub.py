@@ -41,7 +41,7 @@ from .profiles import (PRESETS, Gateways, ProfileError, check_gateway, set_key, 
                        write_claude_settings, write_profiles)
 from .routines import Invalid
 from .reminders import RemindersMixin
-from .board import BoardMixin, CardChat, krewd_command
+from .board import BoardMixin, CardChat, krewd_command, with_cards
 from .projects import ProjectsMixin
 from .chat_files import ChatFiles
 from .voice import RULES as VOICE_RULES, Voice
@@ -530,7 +530,10 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles):
         )
         for row in interrupted:
             await self.emit(row["id"], "error", {"message": "Krewd restarted during this turn. Send a message to continue."})
-            await self._replied(row["id"], await self.emit(row["id"], "turn_end", {"stop_reason": "error"}))
+            end: dict[str, Any] = {"stop_reason": "error"}
+            if made := await self._cards_made(row["id"]):
+                end["cards"] = made
+            await self._replied(row["id"], await self.emit(row["id"], "turn_end", end))
         # Replies owed by turns the restart cut off: the chats waiting on them hear why nothing comes.
         owed = await self.pool.fetch(
             """select id from messages where state = 'delivered' and return_to is not null and returned_at is null"""
@@ -1336,9 +1339,12 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles):
             await self._emit_proposals(p["session_id"])
         children = [r["id"] for r in await self.pool.fetch("select id from sessions where parent_id = $1", session_id)]
         card = await self._card_chat_going(session_id)
+        made = [r["id"] for r in await self.pool.fetch("select id from board_cards where from_session = $1", session_id)]
         # Events, approvals and messages go with it (on delete cascade).
         await self.pool.execute("delete from sessions where id = $1", session_id)
         await self._card_chat_gone(card, session_id)
+        for made_card in made:
+            await self.card_changed(made_card)
         for child in children:
             await self.emit_session(child)
         self.last_sent.pop(session_id, None)
@@ -2116,13 +2122,16 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles):
         named = await self.named_chats(rt.assistant_text, exclude=rt.id)
         if named:
             end["chats"] = named
+        made = await self._cards_made(rt.id)
+        if made:
+            end["cards"] = made
         end_seq = await self.emit(rt.id, "turn_end", end)
         self._files_turn_ended(rt.id)
-        on_board = await self._board_turn_ended(rt, stop_reason, None, preview)
+        on_board = await self._board_turn_ended(rt, stop_reason, None, preview, made)
         if stop_reason != "cancelled":
             await self._replied(rt.id, end_seq)
             if not on_board:
-                await self._alert_chat(rt.id, "finished", "action", "{title}", preview or "Finished")
+                await self._alert_chat(rt.id, "finished", "action", "{title}", with_cards(preview or "Finished", made))
         await self.emit_session(rt.id)
         rt.wake.set()  # messages that waited behind it
 
@@ -2787,17 +2796,20 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles):
         named = await self.named_chats(rt.assistant_text, exclude=rt.id)
         if named:
             end["chats"] = named
+        made = await self._cards_made(rt.id)
+        if made:
+            end["cards"] = made
         end_seq = await self.emit(rt.id, "turn_end", end)
         self._files_turn_ended(rt.id)
         if purpose not in ("compact", "manager") and stop_reason != "cancelled":
             await self._replied(rt.id, end_seq)
-        on_board = await self._board_turn_ended(rt, stop_reason, purpose, preview)
+        on_board = await self._board_turn_ended(rt, stop_reason, purpose, preview, made)
         if purpose not in ("routine", "compact", "reminder") and not on_board:
             if stop_reason == "error":
                 await self._alert_chat(rt.id, "error", "action", "Stopped: {title}",
-                                       rt.last_error or "The task stopped with an error")
+                                       with_cards(rt.last_error or "The task stopped with an error", made))
             elif stop_reason != "cancelled":
-                await self._alert_chat(rt.id, "finished", "action", "{title}", preview or "Finished")
+                await self._alert_chat(rt.id, "finished", "action", "{title}", with_cards(preview or "Finished", made))
         if purpose == "compact":
             await self._compacted(rt, stop_reason, (meta or {}).get("how"))
         if message_id and purpose == "routine":

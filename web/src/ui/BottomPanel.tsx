@@ -5,19 +5,21 @@
  * by writing again or with Back; nothing in it closes it but what leaves the page. On a larger screen, where no
  * keyboard takes room, it is a card over the box instead, which also closes on a click outside.
  */
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Archive, CaretRight, Clock, EnvelopeSimple, Files, Folder, Globe, Plus, PushPin, PushPinSlash, Trash } from '@phosphor-icons/react'
 import type { ConfigOption, EngineInfo, Session } from '../lib/models'
 import { sideLabel } from '../lib/models'
 import type { LinkedChat } from '../lib/linked'
 import { keyboardNow, useKeyboard, usePhone } from '../lib/device'
 import { ago, chatStarted, contextLine } from '../lib/format'
+import { madeIn } from '../lib/board'
 import { countWords } from '../lib/chatFiles'
 import { canHaveProject, projectOf } from '../lib/projects'
 import { store, useStore, type LiveInfo } from '../lib/store'
 import { AgentOptions, CrewPicker } from './AgentOptions'
 import { useChatFiles } from './ChatFiles'
 import { CrewFace, faceOf, faceOfEngine, lookFor } from './CrewFace'
+import { MadeRow } from './MadeCards'
 import { contextTone } from './MessageBox'
 import { closeLayer, navigate, openLayer } from './nav'
 import { Button, Popover, Segments, ToggleRow, cx } from './kit'
@@ -245,6 +247,8 @@ function ChatTab({ session: s, linked, onRename, onProject, onSideSession, onLea
   const started = chatStarted(s.created_at)
   const waits = s.waiting_on?.length ?? 0
   const { list: files } = useChatFiles(s.id)
+  const cards = useStore((st) => st.cards)
+  const made = useMemo(() => madeIn(cards, s.id), [cards, s.id])
   const row = (chat: Session | undefined, title: string, about: ReactNode) => (
     <button key={chat?.id ?? 'gone'} type="button" className="panel-row" disabled={!chat} onClick={() => navigate(`/chat/${chat!.id}`)}>
       {chat && <CrewFace look={lookFor(chat.engine, engines)} state={faceOf(chat, live[chat.id])} size={26} />}
@@ -274,6 +278,11 @@ function ChatTab({ session: s, linked, onRename, onProject, onSideSession, onLea
         <span className="grow min0 col"><span className="title-s">Files</span><span className="small muted ellipsis">{!files ? 'Everything this chat made' : files.total ? countWords(files.total, files.total) : 'None yet'}</span></span>
         <CaretRight className="muted" />
       </button>
+
+      {made.length > 0 && <>
+        <div className="sheet-label">Cards made here</div>
+        {made.map((c) => <MadeRow key={c.id} made={c} panel />)}
+      </>}
 
       <div className="sheet-label split"><span className="grow">Linked chats</span>{waits > 0 && <span>Waiting on {waits}</span>}</div>
       {s.parent_id && row(parent, `↑ ${parent?.title ?? s.parent_title ?? 'Parent chat'}`,

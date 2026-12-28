@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { cardLine, cardTime, cardsByStage, heavyBefore, minutesWords, outsideWords, placeOf, planWords, positionIn, sizeWords, stagesFor, usedWords, weightOf, type Board, type BoardCard, type Stage } from './board.ts'
+import { cardLine, cardTime, cardsByStage, heavyBefore, madeIn, madeLine, minutesWords, outsideWords, placeOf, planWords, positionIn, sizeWords, stagesFor, usedWords, weightOf, type Board, type BoardCard, type Stage } from './board.ts'
 
 const now = Date.parse('2026-12-27T10:00:00Z')
 const GB = 2 ** 30
@@ -35,6 +35,32 @@ test('lines say what a card waits for', () => {
   assert.equal(cardLine(card('a', 'assigned', { asks: true, thread: [{ by: 'manager', text: 'One sound?', at: '' }] }), null), 'One sound?')
   assert.equal(cardLine(card('a', 'backlog', { idea: 'maybe with\n\ncombos [[file:0]]', files: [{ name: 'photo.jpg', path: '' }] }), null), 'maybe with combos photo.jpg')
   assert.equal(cardLine(card('same', 'backlog', { idea: 'same' }), null), '')
+})
+
+test('a made card says where it stands', () => {
+  const times = { a: '2026-12-27T10:20:00+00:00', n: '2026-12-27T10:00:10+00:00' }
+  const line = (id: string, stage: Stage, more: Partial<BoardCard> = {}) => { const l = madeLine(card(id, stage, more), times, now); return l.tone ? `${l.text} [${l.tone}]` : l.text }
+  assert.equal(line('a', 'backlog', { project: 'Krewd' }), 'Backlog · Krewd')
+  assert.equal(line('a', 'backlog'), 'Backlog')
+  assert.equal(line('a', 'assigned'), 'Assigned · the next sweep plans it')
+  assert.equal(line('a', 'assigned', planned), 'Assigned · starts in ~20 min')
+  assert.equal(line('n', 'assigned', planned), 'Assigned · next in line')
+  assert.equal(line('x', 'assigned', planned), 'Assigned')
+  assert.equal(line('a', 'assigned', { prompt_state: 'check' }), 'Prompt to check [needs]')
+  assert.equal(line('a', 'assigned', { asks: true }), 'Question for you [needs]')
+  assert.equal(line('a', 'progress', { state: 'running', progress: 60 }), 'In progress · 60% [works]')
+  assert.equal(line('a', 'progress', { state: 'running' }), 'In progress [works]')
+  assert.equal(line('a', 'progress', { state: 'needs', line: 'Which corner first?' }), 'Needs you: Which corner first? [needs]')
+  assert.equal(line('a', 'paused'), 'Paused')
+  assert.equal(line('a', 'review'), 'Ready for review [works]')
+  assert.equal(line('a', 'done'), 'Done [done]')
+})
+
+test('a chat finds the cards it made, first made first', () => {
+  const from = { id: 'chat', title: 'Mock' }
+  const cards = [card('b', 'backlog', { from_chat: from, created_at: '2026-12-27T10:00:01Z' }), card('a', 'done', { from_chat: from, created_at: '2026-12-27T10:00:00Z' }), card('c', 'backlog'), card('d', 'backlog', { from_chat: { id: 'other', title: '' } })]
+  assert.deepEqual(madeIn(cards, 'chat').map((c) => c.id), ['a', 'b'])
+  assert.deepEqual(madeIn(cards, null), [])
 })
 
 test('cards stand in their order, and a moved one lands where it was dropped', () => {

@@ -108,6 +108,7 @@ import app.krewd.data.AgentCommand
 import app.krewd.data.ApprovalItem
 import app.krewd.data.ChatItem
 import app.krewd.data.ChatRef
+import app.krewd.data.CardsItem
 import app.krewd.data.FilesItem
 import app.krewd.data.LinkItem
 import app.krewd.data.Proposal
@@ -1200,6 +1201,7 @@ private fun ChatRow(
                 }
             }
         }
+        is CardsItem -> MadeCards(item.cards, state, viewModel, known)
         is SwitchItem -> SwitchRow(item)
         is NoticeItem -> Text(
             item.text,

@@ -97,6 +97,7 @@ import app.krewd.data.Stage
 import app.krewd.data.cardLine
 import app.krewd.data.cardTime
 import app.krewd.data.cardsByStage
+import app.krewd.data.madeIn
 import app.krewd.data.movedTo
 import app.krewd.data.sizeWords
 import app.krewd.data.stagesFor
@@ -350,6 +351,7 @@ fun BoardScreen(state: UiState, viewModel: KrewdViewModel, padding: PaddingValue
                                     onMenu = { hold.menu = card.id },
                                     onAnswer = { card.sessionId?.let(viewModel::openSession) },
                                     onPause = { viewModel.pauseCard(card.id) },
+                                    onOpenCard = viewModel::openCardOrChat, onOpenChat = viewModel::openSession,
                                 )
                             }
                             KrewdMenu(hold.menu == card.id, onDismiss = { hold.menu = null }, backdrop = backdrop) {
@@ -533,6 +535,7 @@ private fun StageTitle(title: String, count: Int, link: String?, onLink: () -> U
 private fun CardRow(
     card: BoardCard, board: Board, state: UiState, now: java.time.Instant, place: String?, shape: RoundedCornerShape, starting: Boolean,
     onClick: () -> Unit, onMenu: () -> Unit, onAnswer: () -> Unit, onPause: () -> Unit,
+    onOpenCard: (BoardCard) -> Unit, onOpenChat: (String) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val krewd = LocalKrewdColors.current
@@ -555,7 +558,7 @@ private fun CardRow(
                     line, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     color = if (card.needsYou || card.asks) needsInk() else colors.onSurfaceVariant, modifier = Modifier.padding(top = 1.dp),
                 )
-                CardChips(card, Modifier.padding(top = 7.dp))
+                CardChips(card, Modifier.padding(top = 7.dp), links = cardLinks(card, state, onOpenCard, onOpenChat))
                 if (card.stage == Stage.Progress && card.progress != null) ProgressLine(card.progress / 100f, Modifier.padding(top = 9.dp, end = 40.dp))
                 if (card.needsYou) Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = onAnswer, colors = ButtonDefaults.buttonColors(containerColor = krewd.needs, contentColor = krewd.onNeeds)) { Text("Answer") }
@@ -566,7 +569,7 @@ private fun CardRow(
     }
 }
 
-private fun cardFace(card: BoardCard, state: UiState): FaceState = when {
+internal fun cardFace(card: BoardCard, state: UiState): FaceState = when {
     card.stage == Stage.Paused -> FaceState.Asleep
     card.needsYou -> FaceState.NeedsYou
     card.stage == Stage.Progress -> state.session(card.sessionId)?.takeIf { it.isBusy }?.let { faceOf(it, state.live[it.id]) } ?: FaceState.Thinking
@@ -586,7 +589,7 @@ internal fun ProgressLine(fraction: Float, modifier: Modifier = Modifier, color:
 /** What a card is, in chips: its project, what it needs, and what it waits for. Its [page] has controls for the first ones. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun CardChips(card: BoardCard, modifier: Modifier = Modifier, page: Boolean = false) {
+internal fun CardChips(card: BoardCard, modifier: Modifier = Modifier, page: Boolean = false, links: List<CardLink> = emptyList()) {
     val colors = MaterialTheme.colorScheme
     val krewd = LocalKrewdColors.current
     val open = card.stage == Stage.Assigned || card.stage == Stage.Backlog
@@ -603,9 +606,35 @@ internal fun CardChips(card: BoardCard, modifier: Modifier = Modifier, page: Boo
         if (card.parked) add(Triple("Your changes wait", colors.surfaceContainerHighest, colors.onSurfaceVariant))
         if (card.stage == Stage.Backlog && card.files.isNotEmpty()) add(Triple(if (card.files.size == 1) "1 file" else "${card.files.size} files", colors.surfaceContainerHighest, colors.onSurfaceVariant))
     }
-    if (chips.isEmpty()) return
+    if (chips.isEmpty() && links.isEmpty()) return
     FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         chips.forEach { (text, back, ink) -> BoardChip(text, back, ink) }
+        links.forEach { link ->
+            Row(
+                Modifier.clip(RoundedCornerShape(8.dp)).background(colors.secondaryContainer).clickable(onClick = link.onOpen).padding(horizontal = 8.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(painterResource(link.icon), contentDescription = null, tint = colors.onSecondaryContainer, modifier = Modifier.size(13.dp))
+                Text(link.text, style = MaterialTheme.typography.labelMedium, color = colors.onSecondaryContainer, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+/** A chip that leads somewhere: to the card a card's chat made, or to the chat that made it. */
+internal class CardLink(val icon: Int, val text: String, val onOpen: () -> Unit)
+
+internal fun cardLinks(card: BoardCard, state: UiState, onOpenCard: (BoardCard) -> Unit, onOpenChat: (String) -> Unit, page: Boolean = false): List<CardLink> = buildList {
+    val made = madeIn(state.cards, card.sessionId)
+    if (made.isNotEmpty()) add(
+        CardLink(R.drawable.ic_ph_arrow_bend_down_right_24, if (made.size == 1) "Made 1 card" else "Made ${made.size} cards") {
+            // Several: its chat has them all.
+            if (made.size == 1) onOpenCard(made[0]) else card.sessionId?.let(onOpenChat)
+        },
+    )
+    val from = card.fromChat
+    if (from != null && !page && (card.stage == Stage.Backlog || card.stage == Stage.Assigned)) {
+        add(CardLink(R.drawable.ic_ph_arrow_bend_left_up_24, "From: ${state.session(from.id)?.title ?: from.title}") { onOpenChat(from.id) })
     }
 }
 

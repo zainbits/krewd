@@ -551,3 +551,71 @@ async def test_board_api(hub, machine):  # noqa: F811
         assert (await client.delete(f"/api/board/cards/{cid}")).status_code == 204
         events = [e for e in await hub.events(0) if e["kind"] == "card" and e["payload"]["id"] == cid]
         assert len(events) == 1 and events[0]["payload"]["deleted"]  # older copies are trimmed
+
+
+async def test_a_card_an_agent_adds_shows_in_its_chat(hub, machine):  # noqa: F811
+    """Any chat, on the board or not: `turn_end` names the cards the turn made, the alert too, and the card its chat."""
+    chat = await hub.create_session("pause and look into it", title="Look into it")
+    sid = uuid.UUID(chat["id"])
+    await wait_for(hub, sid, "turn_start")
+    one = (await hub.board_agent(sid, "add", {"text": "Build it", "title": "The build"}))
+    two = (await hub.board_agent(sid, "add", {"text": "Test it on a phone"}))["card"]
+    assert "under your reply" in one["text"]
+    one = one["card"]
+    assert one["from_chat"]["id"] == chat["id"] and one["stage"] == "backlog"
+    end = await wait_for(hub, sid, "turn_end")
+    assert end["cards"] == [{"id": one["id"], "title": "The build"}, {"id": two["id"], "title": "Test it on a phone"}]
+    alert = await until(lambda: hub.pool.fetchrow("select body from alerts where kind = 'finished'"))
+    assert alert["body"].endswith("\n+ 2 cards in Backlog: The build, Test it on a phone")
+    # Told once: the next turn has none.
+    seq = hub.last_seq
+    await hub.send(sid, "say hello")
+    ends = await until(lambda: _ends(hub, sid, seq))
+    assert "cards" not in ends[0]
+    # The owner's own cards and one added outside a chat come from nowhere.
+    assert (await hub.board_add("mine"))["from_chat"] is None
+    assert (await hub.board_agent(None, "add", {"text": "from a terminal"}))["card"]["from_chat"] is None
+    # With its chat gone the card stays, and the apps hear that the way back is gone.
+    await hub.delete_session(sid)
+    assert (await hub.board_get(uuid.UUID(one["id"])))["from_chat"] is None
+    told = [e["payload"] for e in await hub.events(seq) if e["kind"] == "card" and e["payload"]["id"] == one["id"]]
+    assert told[-1]["from_chat"] is None
+
+
+async def _ends(hub, sid, seq):  # noqa: F811
+    return [e["payload"] for e in await hub.events(seq, sid) if e["kind"] == "turn_end"]
+
+
+async def test_the_review_alert_names_the_next_card(hub, machine):  # noqa: F811
+    card = await planned(hub, "pause then finish")
+    await stage(hub, card, "progress", "running")
+    made = (await says(hub, card, "add", text="The build"))["card"]
+    assert made["from_chat"] == {"id": card["id"], "title": (await hub.get_session(uuid.UUID(card["id"])))["title"]}
+    await says(hub, card, "done", text="The mock is ready")
+    done = await stage(hub, card, "review")
+    assert done["line"] == "The mock is ready"  # the board's line stays short
+    alert = await until(lambda: hub.pool.fetchrow("select title, body from alerts"))
+    assert alert["title"].startswith("Ready for review") and alert["body"] == "The mock is ready\n+ 1 card in Backlog: The build"
+
+
+async def test_a_card_made_in_a_turn_a_restart_cut_off_still_shows(hub, machine):  # noqa: F811
+    chat = await hub.create_session("hold", title="Cut off")
+    sid = uuid.UUID(chat["id"])
+    await wait_for(hub, sid, "turn_start")
+    made = (await hub.board_agent(sid, "add", {"text": "Go on later"}))["card"]
+    await hub._recover()
+    assert (await wait_for(hub, sid, "turn_end"))["cards"] == [{"id": made["id"], "title": "Go on later"}]
+
+
+async def test_cards_from_before_find_the_chat_that_made_them(hub):  # noqa: F811
+    """Version 24's look back: the tool call that got "Added to the Backlog: ... (<id>)"; nothing for the others."""
+    from importlib import resources as files
+
+    a, b = [uuid.UUID((await hub.create_session("say hello", title=t))["id"]) for t in ("A", "B")]
+    found, lost, mine = [(await hub.board_add(t, by=by))["id"] for t, by in (("x", "agent"), ("y", "agent"), ("z", "owner"))]
+    said = f"```\nAdded to the Backlog: x ({found[:8]})\n```"
+    await hub.emit(a, "tool", {"tool_call_id": "1", "output": said})
+    await hub.emit(b, "tool", {"tool_call_id": "2", "output": said})  # quoted later in another chat: the first one counts
+    await hub.pool.execute(files.files("krewd_server").joinpath("schema_v24.sql").read_text())
+    rows = {str(r["id"]): r["from_session"] for r in await hub.pool.fetch("select id, from_session from board_cards")}
+    assert rows == {found: a, lost: None, mine: None}

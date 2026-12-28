@@ -119,10 +119,11 @@ fun KrewdApp(viewModel: KrewdViewModel) {
         )
     }
 
-    // Depth: 0 tabs, 1 a routine's page, 2 a board card's page, 3 a task's chat (from such a page, back returns to it).
+    // Depth: 0 tabs, 1 a routine's page, 2 a board card's page, 3 a task's chat (from such a page, back returns to it),
+    // 4 a card's page opened from a chat.
     val depth = when {
         state.openSessionId != null -> 3
-        state.openCardId != null -> 2
+        state.openCardId != null -> if (state.cardOverChat) 4 else 2
         state.openRoutineId != null -> 1
         else -> 0
     }
@@ -183,7 +184,7 @@ fun KrewdApp(viewModel: KrewdViewModel) {
     ) { level ->
         if (level == 3) {
             ChatScreen(state, viewModel, boardUi)
-        } else if (level == 2) {
+        } else if (level == 2 || level == 4) {
             lastCard[0]?.let { CardScreen(state, viewModel, it, boardUi) }
         } else if (level == 1) {
             RoutineScreen(state, viewModel, routineList)

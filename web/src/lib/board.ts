@@ -48,7 +48,10 @@ export interface BoardCard {
   /** Changes of the owner's that wait for the running heavy card. */
   parked?: boolean
   running_at?: string | null
+  /** The chat whose agent added it, while that chat is there. */
+  from_chat?: CardRef | null
   stage_at: string
+  created_at?: string
   updated_at: string
 }
 
@@ -155,6 +158,29 @@ export function cardTime(c: BoardCard, times: Record<string, string> | undefined
   if (left === null) return ''
   return left <= 1 ? 'next' : `in ~${minutesWords(left)}`
 }
+
+/** Where a card stands, in the chat that made it: the words, and whether they wait for the owner, work or are done. */
+export function madeLine(c: BoardCard, times: Record<string, string> | undefined, now = Date.now()): { text: string; tone: '' | 'needs' | 'works' | 'done' } {
+  switch (c.stage) {
+    case 'assigned': {
+      if (c.asks) return { text: 'Question for you', tone: 'needs' }
+      if (toCheck(c)) return { text: 'Prompt to check', tone: 'needs' }
+      const time = cardTime(c, times, now)
+      return { text: `Assigned${time === 'new' ? ' · the next sweep plans it' : time === 'next' ? ' · next in line' : time ? ` · starts ${time}` : ''}`, tone: '' }
+    }
+    case 'progress':
+      if (needsYou(c)) return { text: c.line?.trim() ? `Needs you: ${c.line.trim()}` : 'Needs you', tone: 'needs' }
+      return { text: c.progress != null ? `In progress · ${c.progress}%` : 'In progress', tone: 'works' }
+    case 'paused': return { text: 'Paused', tone: '' }
+    case 'review': return { text: 'Ready for review', tone: 'works' }
+    case 'done': return { text: 'Done', tone: 'done' }
+    default: return { text: c.project ? `Backlog · ${c.project}` : 'Backlog', tone: '' }
+  }
+}
+
+/** The cards a chat's agent added, first made first. */
+export const madeIn = (cards: BoardCard[], chat: string | null | undefined): BoardCard[] =>
+  (chat ? cards.filter((c) => c.from_chat?.id === chat).sort((a, b) => (a.created_at ?? '').localeCompare(b.created_at ?? '')) : [])
 
 /** The line under a card's title. */
 export function cardLine(c: BoardCard, blocked?: CardRef | null): string {

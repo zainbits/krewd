@@ -56,6 +56,9 @@ data class BoardCard(
     val runningAt: String?,
     val stageAt: String,
     val updatedAt: String = "",
+    /** The chat whose agent added it, while that chat is there. */
+    val fromChat: CardRef? = null,
+    val createdAt: String = "",
 ) {
     val needsYou: Boolean get() = state == "needs"
     val toCheck: Boolean get() = promptState == "check"
@@ -104,6 +107,8 @@ data class BoardCard(
             runningAt = o.optStringOrNull("running_at"),
             stageAt = o.optString("stage_at"),
             updatedAt = o.optString("updated_at"),
+            fromChat = o.optJSONObject("from_chat")?.let { CardRef(it.optString("id"), it.optString("title")) },
+            createdAt = o.optString("created_at"),
         )
     }
 }
@@ -111,8 +116,40 @@ data class BoardCard(
 /** One agent's settings for the whole board. */
 data class BoardPicks(val config: Map<String, String>, val autoApprove: Boolean)
 
-/** A card named somewhere else ("Waits for X"). */
-data class CardRef(val id: String, val title: String)
+/** A card (or a chat) named somewhere else ("Waits for X"). */
+data class CardRef(val id: String, val title: String) {
+    companion object {
+        fun list(a: org.json.JSONArray?): List<CardRef> = a.objects().map { CardRef(it.optString("id"), it.optString("title")) }.filter { it.id.isNotBlank() }
+    }
+}
+
+/** Where a card stands, in the chat that made it, and how the words look. */
+enum class MadeTone { Plain, Needs, Works, Done }
+
+fun madeLine(card: BoardCard, times: Map<String, String>, now: Instant = Instant.now()): Pair<String, MadeTone> = when (card.stage) {
+    Stage.Backlog -> (card.project?.let { "Backlog · $it" } ?: "Backlog") to MadeTone.Plain
+    Stage.Assigned -> when {
+        card.asks -> "Question for you" to MadeTone.Needs
+        card.toCheck -> "Prompt to check" to MadeTone.Needs
+        else -> when (val time = cardTime(card, times, now)) {
+            "new" -> "Assigned · the next sweep plans it"
+            "next" -> "Assigned · next in line"
+            null, "" -> "Assigned"
+            else -> "Assigned · starts $time"
+        } to MadeTone.Plain
+    }
+    Stage.Progress -> when {
+        card.needsYou -> (if (card.line.isBlank()) "Needs you" else "Needs you: ${card.line.trim()}") to MadeTone.Needs
+        else -> (card.progress?.let { "In progress · $it%" } ?: "In progress") to MadeTone.Works
+    }
+    Stage.Paused -> "Paused" to MadeTone.Plain
+    Stage.Review -> "Ready for review" to MadeTone.Works
+    Stage.Done -> "Done" to MadeTone.Done
+}
+
+/** The cards a chat's agent added, first made first. */
+fun madeIn(cards: List<BoardCard>, chat: String?): List<BoardCard> =
+    if (chat == null) emptyList() else cards.filter { it.fromChat?.id == chat }.sortedBy { it.createdAt }
 
 /** Which chat the manager would stop for a card, and why. */
 data class StopAdvice(val sessionId: String, val why: String)

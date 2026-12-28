@@ -13,6 +13,7 @@ import { ChangesCard, EditCard } from './Diff'
 import { WorkCard } from './Work'
 import { ApprovalCard, AskCard, ProposalCard, SharedPlace } from './Cards'
 import { CrewFace, lookFor } from './CrewFace'
+import { MadeCards } from './MadeCards'
 import { Markdown, TypedMarkdown, type TypedRefs } from './Markdown'
 import { MessageFoot } from './MessageFoot'
 import { jumpToPart, shownQuote } from './Notes'
@@ -296,6 +297,8 @@ export function ChatRow({ item, busy, engines, live, last, local, awaiting }: { 
       return <ChatChips chats={item.chats} />
     case 'files':
       return <Files itemKey={item.key} files={item.files} />
+    case 'cards':
+      return <MadeCards cards={item.cards} />
     case 'link': {
       const exists = sessions.some((s) => s.id === item.chatId)
       const what = item.kind === 'prompt' ? 'Sent a message to' : item.kind === 'subagent' || item.returns ? 'Started a sub-agent:' : 'Started a side session:'

@@ -4,7 +4,7 @@
  * card's menu); there the words are fixed.
  */
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { ArrowLeft } from '@phosphor-icons/react'
+import { ArrowBendLeftUp, ArrowLeft } from '@phosphor-icons/react'
 import { cardTime, planWords, toCheck, type BoardCard } from '../lib/board'
 import { clearDraft, readDraft, saveDraft } from '../lib/draft'
 import { isTouch } from '../lib/device'
@@ -23,6 +23,7 @@ export function CardPage({ id }: { id: string }) {
   const card = useStore((s) => s.cards.find((c) => c.id === id))
   const online = useStore((s) => s.connection.kind === 'online')
   const times = useStore((s) => s.board?.times)
+  const from = useStore((s) => s.sessions.find((x) => x.id === card?.from_chat?.id)?.title)
   const [editing, setEditing] = useState<'title' | 'prompt' | null>(null)
   if (!card) return <div className="center-empty"><p className="muted">{online ? 'This card is not on the board any more.' : 'The card shows once Krewd is connected.'}</p><Button onClick={() => navigate('/board', true)}>Back to the board</Button></div>
   const open = !card.session_id
@@ -46,7 +47,9 @@ export function CardPage({ id }: { id: string }) {
           <Chip className={cx('card-control', card.urgent && 'urgent')} disabled={!online} onClick={() => void store.editCard(card.id, { urgent: !card.urgent })}>{card.urgent ? 'Urgent' : 'Mark urgent'}</Chip>
         </div>
 
-        <Part title="Your idea" action={open && <Button variant="text" size="s" disabled={!online} onClick={() => openBoard({ what: 'idea', id: card.id })}>Edit</Button>}>
+        {card.from_chat && <button type="button" className="link-row card-from" onClick={() => navigate(`/chat/${card.from_chat!.id}`)}><ArrowBendLeftUp /> Added in <b className="ellipsis">{from ?? card.from_chat.title}</b></button>}
+
+        <Part title={card.from_chat ? 'The idea' : 'Your idea'} action={open && <Button variant="text" size="s" disabled={!online} onClick={() => openBoard({ what: 'idea', id: card.id })}>Edit</Button>}>
           {card.idea && <OwnText text={card.idea} files={files} chats={NO_CHATS} />}
           {rest.length > 0 && <SentFiles files={rest} />}
         </Part>

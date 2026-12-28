@@ -4,6 +4,7 @@
  * events give the same rows.
  */
 import type { Approval, Ask, ChatRef, FileRef, KrewdEvent, Proposal, BrowserTabRef } from './models'
+import type { CardRef } from './board'
 import type { FileDiff } from './diff'
 import { assignPictures } from './pictures.ts'
 
@@ -37,6 +38,8 @@ export type ChatItem =
   | { type: 'approval'; key: string; approval: Approval }
   | { type: 'chats'; key: string; chats: ChatRef[] }
   | { type: 'files'; key: string; files: FileRef[] }
+  /** The cards the turn put on the task board, as they were called then. */
+  | { type: 'cards'; key: string; cards: CardRef[] }
   | { type: 'notice'; key: string; text: string; error: boolean }
 
 export interface TextItem {
@@ -195,6 +198,7 @@ export class Timeline {
         if (p.chats?.length) this.add({ type: 'chats', key: `chats-${e.seq}`, chats: p.chats })
         const files = this.placePictures(p.files ?? [])
         if (files.length) this.add({ type: 'files', key: `files-${e.seq}`, files })
+        if (p.cards?.length) this.add({ type: 'cards', key: `cards-${e.seq}`, cards: p.cards })
         const reason = p.stop_reason
         if (reason === 'cancelled') this.add({ type: 'notice', key: `end-${e.seq}`, text: 'Stopped', error: false })
         else if (reason === 'max_tokens' || reason === 'max_turn_requests') this.add({ type: 'notice', key: `end-${e.seq}`, text: "Stopped at the agent's limit", error: true })

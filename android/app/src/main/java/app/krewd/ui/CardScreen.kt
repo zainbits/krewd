@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -27,6 +28,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -48,6 +50,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -111,7 +114,7 @@ fun CardScreen(state: UiState, viewModel: KrewdViewModel, card: BoardCard, ui: B
                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp).semantics { heading(); contentDescription = card.title },
                 )
             }
-            CardChips(card, Modifier.padding(start = 6.dp, top = 6.dp), page = true)
+            CardChips(card, Modifier.padding(start = 6.dp, top = 6.dp), page = true, links = cardLinks(card, state, viewModel::openCardOrChat, viewModel::openSession, page = true))
             Row(Modifier.padding(start = 6.dp, top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box {
                     KrewdPill(onClick = { projects = true }, enabled = online, glass = false, height = 34.dp, color = colors.surfaceContainer) {
@@ -132,7 +135,17 @@ fun CardScreen(state: UiState, viewModel: KrewdViewModel, card: BoardCard, ui: B
                 ) { Text(if (card.urgent) "Urgent" else "Mark urgent", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 14.dp)) }
             }
 
-            Part("Your idea", if (open) "Edit" else null, online) { viewModel.startCardEdit(card); ui.sheet = BoardSheet.EditIdea(card.id) }
+            card.fromChat?.let { from ->
+                Surface(onClick = { viewModel.openChatOfCard(from.id) }, shape = RoundedCornerShape(16.dp), color = colors.surfaceContainer, modifier = Modifier.padding(top = 14.dp)) {
+                    Row(Modifier.heightIn(min = 48.dp).padding(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(painterResource(R.drawable.ic_ph_arrow_bend_left_up_24), contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+                        Text("Added in", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                        Text(state.session(from.id)?.title ?: from.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+
+            Part(if (card.fromChat != null) "The idea" else "Your idea", if (open) "Edit" else null, online) { viewModel.startCardEdit(card); ui.sheet = BoardSheet.EditIdea(card.id) }
             Block {
                 SelectionContainer { TypedMarkdown(card.idea, card.files, emptyList(), { false }, colors.onSurface, colors.surfaceContainer, onOpenChat = {}, selectable = false) }
                 val placed = remember(card.idea) { Refs.segments(card.idea).filterIsInstance<Refs.Seg.Ref>().mapTo(HashSet()) { it.n } }
