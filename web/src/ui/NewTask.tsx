@@ -12,6 +12,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { BookmarkSimple, X } from '@phosphor-icons/react'
 import type { ConfigOption, EngineInfo, Proposal, Session } from '../lib/models'
+import { LEGACY_MODE, withModes } from '../lib/agentOptions'
 import { settingsSummary } from '../lib/models'
 import { store, useStore } from '../lib/store'
 import { BottomPanel, TaskPanel, useBottomSlot } from './BottomPanel'
@@ -21,7 +22,7 @@ import { AgentPill, pillWords } from './MessageBox'
 import { goBack, navigate } from './nav'
 import { isPhone, isTouch, usePhone } from '../lib/device'
 import { ENTER } from '../lib/shortcuts'
-import { Button, IconButton, Segments, TextField, ToggleRow, useLongPress } from './kit'
+import { Button, IconButton, TextField, ToggleRow, useLongPress } from './kit'
 
 /** What is asked for: a task for [engine] (null: the last one used), a [proposal] to review, or a side session of [parent]. */
 interface Ask { engine: string | null; proposal: Proposal | null; parent: Session | null; seq: number }
@@ -85,8 +86,7 @@ export function NewTask() {
 
   const engine: EngineInfo | undefined = engines.find((e) => e.id === engineId)
   const options = engine?.config_options ?? []
-  const legacyModes = !options.some((o) => o.category === 'mode') ? engine?.modes?.availableModes ?? [] : []
-  const selected = (o: ConfigOption) => picks.config[o.id] ?? o.current ?? null
+  const selected = (o: ConfigOption) => (o.id === LEGACY_MODE ? null : picks.config[o.id]) ?? o.current ?? null
   /** The chat this is about: the side session's parent, or the chat whose agent proposed it. It goes along by itself. */
   const about = parent?.title ?? sessions.find((s) => s.id === proposal?.session_id)?.title ?? proposal?.session_title ?? 'this chat'
 
@@ -139,16 +139,9 @@ export function NewTask() {
   const panel = (
     <BottomPanel slot={slot}>
       {() => (
-        <TaskPanel engines={engines} engine={engine} onEngine={setEngineId} options={options} selected={selected}
-          onPick={(o, v) => setPicks((p) => ({ ...p, config: { ...p.config, [o.id]: v } }))}
-          autoApprove={picks.auto_approve} onAutoApprove={(v) => setPicks((p) => ({ ...p, auto_approve: v }))}
-          modes={legacyModes.length > 0 && (
-            <div className="option">
-              <div className="sheet-label">Mode</div>
-              <Segments label="Mode" options={legacyModes.map((m) => ({ id: m.id, label: m.name }))} value={picks.mode ?? engine?.modes?.currentModeId}
-                onChange={(mode) => setPicks((p) => ({ ...p, mode }))} />
-            </div>
-          )} />
+        <TaskPanel engines={engines} engine={engine} onEngine={setEngineId} options={withModes(options, engine?.modes?.availableModes, picks.mode ?? engine?.modes?.currentModeId)} selected={selected}
+          onPick={(o, v) => setPicks((p) => (o.id === LEGACY_MODE ? { ...p, mode: v } : { ...p, config: { ...p.config, [o.id]: v } }))}
+          autoApprove={picks.auto_approve} onAutoApprove={(v) => setPicks((p) => ({ ...p, auto_approve: v }))} />
       )}
     </BottomPanel>
   )

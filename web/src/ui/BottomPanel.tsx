@@ -11,18 +11,19 @@ import type { ConfigOption, EngineInfo, Session } from '../lib/models'
 import { sideLabel } from '../lib/models'
 import type { LinkedChat } from '../lib/linked'
 import { keyboardNow, useKeyboard, usePhone } from '../lib/device'
-import { ago, chatStarted, contextLine } from '../lib/format'
+import { LEGACY_MODE, withModes } from '../lib/agentOptions'
+import { ago, chatStarted, contextLine, tokensShort } from '../lib/format'
 import { madeIn } from '../lib/board'
 import { countWords } from '../lib/chatFiles'
 import { canHaveProject, projectOf } from '../lib/projects'
 import { store, useStore, type LiveInfo } from '../lib/store'
-import { AgentOptions, CrewPicker } from './AgentOptions'
+import { AgentOptions, CrewFaces } from './AgentOptions'
 import { useChatFiles } from './ChatFiles'
 import { CrewFace, faceOf, faceOfEngine, lookFor } from './CrewFace'
 import { MadeRow } from './MadeCards'
 import { contextTone } from './MessageBox'
 import { closeLayer, navigate, openLayer } from './nav'
-import { Button, Popover, Segments, ToggleRow, cx } from './kit'
+import { Button, Popover, ToggleRow, cx } from './kit'
 
 /** What the bottom panel shows. A new task has only the agent. */
 export type PanelTab = 'agent' | 'chat'
@@ -130,23 +131,24 @@ export function BottomPanel({ slot, children }: { slot: BottomSlot; children: (t
 const useOnline = () => useStore((s) => s.connection.kind === 'online')
 
 /** A new task's panel: who does it and how. */
-export function TaskPanel({ engines, engine, onEngine, options, selected, onPick, autoApprove, onAutoApprove, modes }: {
+export function TaskPanel({ engines, engine, onEngine, options, selected, onPick, autoApprove, onAutoApprove }: {
   engines: EngineInfo[]; engine: EngineInfo | undefined; onEngine: (id: string) => void
   options: ConfigOption[]; selected: (o: ConfigOption) => string | null; onPick: (o: ConfigOption, value: string) => void
   autoApprove: boolean; onAutoApprove: (v: boolean) => void
-  /** Agents that only offer the older ACP modes list. */
-  modes: ReactNode
 }) {
   const sessions = useStore((s) => s.sessions)
   const live = useStore((s) => s.live)
   return (
-    <div className="panel-scroll">
-      <div className="sheet-label">Who</div>
-      <CrewPicker engines={engines} selected={engine?.id ?? null} onPick={onEngine} faces={Object.fromEntries(engines.map((e) => [e.id, faceOfEngine(e.id, sessions, live)]))} />
+    <>
+    <div className="panel-head">
+      <b className="panel-title ellipsis">{engine?.name ?? 'Agent'}</b>
+      {engines.length > 1 && <CrewFaces engines={engines} selected={engine?.id ?? null} onPick={onEngine} faces={Object.fromEntries(engines.map((e) => [e.id, faceOfEngine(e.id, sessions, live)]))} />}
+    </div>
+    <div className="panel-scroll" key={engine?.id}>
       {engine && options.length === 0 && <p className="muted small">{engine.name} has not listed its settings yet. They appear here once it has started.</p>}
       <AgentOptions options={options} selected={selected} onPick={onPick} autoApprove={autoApprove} onAutoApprove={onAutoApprove} />
-      {modes}
     </div>
+    </>
   )
 }
 
@@ -155,35 +157,33 @@ export function ChatPanel({ tab, onTab, session, linked, onRename, onProject, on
   tab: PanelTab; onTab: (tab: PanelTab) => void; session: Session; linked: LinkedChat[]
   onRename: () => void; onProject: () => void; onSideSession: () => void; onLeave: () => void
 }) {
+  const engines = useStore((s) => s.engines)
+  /** The agent the owner wants this chat to move to: asked before it does. */
+  const [moveTo, setMoveTo] = useState<string | null>(null)
+  const heading = (id: PanelTab, words: string) => <button type="button" role="tab" aria-selected={tab === id} className={cx(tab === id && 'on')} onClick={() => onTab(id)}>{words}</button>
   return (
     <>
-      <div className="panel-tabs"><Segments label="Settings of" options={[{ id: 'agent', label: 'Agent' }, { id: 'chat', label: 'This chat' }]} value={tab} onChange={onTab} /></div>
+      <div className="panel-head">
+        <div className="text-tabs" role="tablist" aria-label="Settings of">{heading('agent', 'Agent')}{heading('chat', 'This chat')}</div>
+        {tab === 'agent' && engines.length > 1 && <CrewFaces engines={engines} selected={moveTo ?? session.engine} onPick={(e) => setMoveTo(e === session.engine ? null : e)} />}
+      </div>
       <div className="panel-scroll" key={tab}>
-        {tab === 'agent' ? <AgentTab session={session} /> : <ChatTab session={session} linked={linked} onRename={onRename} onProject={onProject} onSideSession={onSideSession} onLeave={onLeave} />}
+        {tab === 'agent' ? <AgentTab session={session} moveTo={moveTo} setMoveTo={setMoveTo} /> : <ChatTab session={session} linked={linked} onRename={onRename} onProject={onProject} onSideSession={onSideSession} onLeave={onLeave} />}
       </div>
     </>
   )
 }
 
 /** Who works in this chat and how. Changes apply from the agent's next step. */
-function AgentTab({ session }: { session: Session }) {
+function AgentTab({ session, moveTo, setMoveTo }: { session: Session; moveTo: string | null; setMoveTo: (id: string | null) => void }) {
   const engines = useStore((s) => s.engines)
   const online = useOnline()
-  const [moveTo, setMoveTo] = useState<string | null>(null)
   const nameOf = (id: string) => engines.find((e) => e.id === id)?.name ?? id
-  const options = session.config_options ?? []
-  const legacy = !options.some((o) => o.category === 'mode') ? session.modes?.availableModes ?? [] : []
+  const options = withModes(session.config_options ?? [], session.modes?.availableModes, session.mode)
   const { used, size } = session.usage ?? {}
   const context = used !== undefined && size ? Math.min(1, used / size) : null
-  const facts = [session.agent && `Harness: ${session.agent.title ?? session.agent.name}`, session.model_used && `Last step ran on ${session.model_used}`].filter(Boolean)
   return (
     <>
-      {engines.length > 1 && (
-        <>
-          <div className="sheet-label">Who</div>
-          <CrewPicker engines={engines} selected={moveTo ?? session.engine} onPick={(e) => setMoveTo(e === session.engine ? null : e)} />
-        </>
-      )}
       {moveTo && (
         <div className="notice panel-notice">
           <b>Switch to {nameOf(moveTo)}?</b>
@@ -194,31 +194,21 @@ function AgentTab({ session }: { session: Session }) {
           </div>
         </div>
       )}
-      {options.length === 0 && legacy.length === 0 && <p className="muted small">The agent has not listed its settings for this chat yet.</p>}
+      {options.length === 0 && <p className="muted small">The agent has not listed its settings for this chat yet.</p>}
       <AgentOptions
         options={options} disabled={!online}
         selected={(o) => o.current}
-        onPick={(o, v) => store.patchSession(session.id, { config: { [o.id]: v } })}
+        onPick={(o, v) => store.patchSession(session.id, o.id === LEGACY_MODE ? { mode: v } : { config: { [o.id]: v } })}
         autoApprove={!!session.auto_approve}
         onAutoApprove={(v) => store.patchSession(session.id, { auto_approve: v })}
       />
-      {legacy.length > 0 && (
-        <div className="option">
-          <div className="sheet-label">Mode</div>
-          <Segments label="Mode" options={legacy.map((m) => ({ id: m.id, label: m.name }))} value={session.mode} disabled={!online} onChange={(mode) => store.patchSession(session.id, { mode })} />
-        </div>
-      )}
       {context !== null && (
-        <div className="panel-row context-row">
-          <span className="grow min0 col">
-            <span className={cx('title-s', context >= 0.7 && `tone ${contextTone(context)}`)}>Context {Math.floor(context * 100)}% used</span>
-            <span className="small muted">{contextLine(used!, size!)}</span>
-            <span className="small muted">{session.compact === 'native' ? "Compact runs the agent's /compact after this turn." : 'Compact starts a fresh session after this turn.'}</span>
-          </span>
-          <Button variant="text" disabled={!online} onClick={() => store.compact(session.id)}>Compact now</Button>
+        <div className="context-row" title={contextLine(used!, size!)}>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx={10} cy={10} r={7.5} className="ring-track" /><circle cx={10} cy={10} r={7.5} className={cx('ring-fill', contextTone(context))} strokeDasharray={`${context * 47.1} 47.1`} /></svg>
+          <span className="grow ellipsis"><b className={cx(context >= 0.7 && `tone ${contextTone(context)}`)}>{Math.floor(context * 100)}%</b> context used · {tokensShort(Math.max(0, size! - used!))} left</span>
+          <Button variant="text" disabled={!online} title={session.compact === 'native' ? "Runs the agent's /compact after this turn" : 'Starts a fresh session after this turn'} onClick={() => store.compact(session.id)}>Compact</Button>
         </div>
       )}
-      {facts.length > 0 && <div className="small muted panel-facts">{facts.join(' · ')}</div>}
     </>
   )
 }
@@ -245,6 +235,7 @@ function ChatTab({ session: s, linked, onRename, onProject, onSideSession, onLea
   const projects = useStore((st) => st.projects)
   const project = projectOf(s, projects)
   const started = chatStarted(s.created_at)
+  const facts = [s.agent && `Harness: ${s.agent.title ?? s.agent.name}`, s.model_used && `Last step ran on ${s.model_used}`].filter(Boolean)
   const waits = s.waiting_on?.length ?? 0
   const { list: files } = useChatFiles(s.id)
   const cards = useStore((st) => st.cards)
@@ -306,6 +297,7 @@ function ChatTab({ session: s, linked, onRename, onProject, onSideSession, onLea
         {s.routine_id && tile(<Clock />, 'Routine', () => navigate(`/routines/${s.routine_id}`))}
         {tile(<Trash />, 'Delete', () => { if (confirm(`Delete “${s.title}” and its chat?`)) { store.deleteSession(s.id); onLeave() } }, true)}
       </div>
+      {facts.length > 0 && <div className="small muted panel-facts">{facts.join(' · ')}</div>}
     </>
   )
 }

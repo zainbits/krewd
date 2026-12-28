@@ -340,8 +340,8 @@ function BoardAgent({ board, onClose }: { board: Board; onClose: () => void }) {
       <p className="muted">For the manager and every card. A card that already has its chat keeps what you picked there.</p>
       {!engine?.config_options?.length && <p>{name} has not listed its settings yet.</p>}
       <AgentOptions options={engine?.config_options ?? []} selected={(o) => pickOf(o, picks?.config)} disabled={!online}
-        onPick={(o, v) => void store.boardSettings({ config: { [o.id]: v } })}
-        autoApprove={!!picks?.auto_approve} onAutoApprove={(auto_approve) => void store.boardSettings({ auto_approve })} />
+        onPick={(o, v) => store.boardSettings({ config: { [o.id]: v } })}
+        autoApprove={!!picks?.auto_approve} onAutoApprove={(auto_approve) => store.boardSettings({ auto_approve })} />
     </Dialog>
   )
 }

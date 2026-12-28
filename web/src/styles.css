@@ -660,37 +660,50 @@ kbd { font-family: var(--mono); font-size: 12px; background: var(--surface-conta
 .suggest code { font-family: var(--mono); font-size: 13px; color: var(--primary); }
 
 /* the bottom panel (BottomPanel.tsx) and what it is made of */
-.agent-options { display: flex; flex-direction: column; gap: 4px; }
+.agent-options { display: flex; flex-direction: column; gap: 8px; }
+.agent-hero { padding: 12px 14px 14px; border-radius: 16px; background: var(--surface-container-highest); }
+.agent-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.agent-head:not(:last-child) { margin-bottom: 8px; }
+.agent-model { display: flex; align-items: center; gap: 6px; min-width: 0; min-height: 32px; font-size: 19px; font-weight: 700; letter-spacing: -0.2px; }
+.agent-model svg { flex: none; font-size: 16px; color: var(--on-surface-variant); }
+.agent-effort { flex: none; font-size: 14px; color: var(--on-surface-variant); }
+.agent-effort b { color: var(--primary); }
+.page-back { display: flex; align-items: center; gap: 8px; align-self: flex-start; min-height: 40px; padding: 0 10px 0 2px; font-weight: 600; font-size: 16px; }
+.page-back svg { font-size: 18px; }
+.fold-older { display: flex; align-items: center; justify-content: center; gap: 6px; min-height: 42px; font-size: 14px; font-weight: 600; color: var(--primary); }
+.fold-older svg { transition: transform 0.2s; }
+.fold-older.open svg { transform: rotate(180deg); }
+.crew-faces { display: flex; gap: 2px; min-width: 0; overflow-x: auto; padding: 3px; border-radius: 14px; background: var(--surface-container-highest); scrollbar-width: none; }
+.crew-faces button { flex: none; display: grid; place-items: center; width: 46px; height: 34px; border-radius: 11px; opacity: 0.6; }
+.crew-faces button:hover { opacity: 1; }
+.crew-faces button.on { opacity: 1; background: color-mix(in srgb, var(--primary) 16%, var(--surface-container-highest)); box-shadow: inset 0 0 0 2px var(--primary); }
 .option { display: flex; flex-direction: column; gap: 6px; }
 .sheet-label { font-size: 13px; font-weight: 600; color: var(--on-surface-variant); margin-top: 10px; }
 .sheet-label.split { display: flex; }
-.model-cards { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; }
-.model-card { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 150px; max-width: 220px; padding: 10px 14px; border-radius: 18px; background: var(--surface-container-highest); text-align: left; border: 2px solid transparent; }
-.model-card .hint { font-size: 12px; color: var(--on-surface-variant); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.model-card.on { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 14%, var(--surface-container-highest)); }
 .crew-picker { display: flex; gap: 8px; flex-wrap: wrap; }
 .crew-pick { display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 16px 0 8px; border-radius: 999px; background: var(--surface-container); border: 2px solid transparent; font-weight: 600; font-size: 14px; }
 .crew-pick.on { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 12%, var(--surface-container)); }
 .panel { display: flex; flex-direction: column; }
-.panel-tabs { flex: none; padding: 12px 16px 4px; }
-.panel-tabs .segments button.on { background: var(--secondary-container); color: var(--on-secondary-container); }
-.panel-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 16px 16px; display: flex; flex-direction: column; gap: 6px; }
+.panel-head { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 40px; margin: 10px 12px 8px; padding-left: 6px; }
+.panel-title { font-size: 15px; font-weight: 600; }
+.panel-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 12px 12px; display: flex; flex-direction: column; gap: 8px; }
+/* The list of models takes the whole panel. */
+.panel-scroll:has(> .model-page) > :not(.model-page) { display: none; }
 .panel-scroll > * { flex: none; }
 .card-panel { width: min(430px, calc(100vw - 16px)); max-height: min(600px, calc(100vh - 150px)); border-radius: 26px; box-shadow: var(--shadow-pop); }
 .panel .sheet-label { margin: 8px 4px 0; font-size: 12px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
-.panel .crew-pick { flex: 1 1 130px; background: var(--surface-container-highest); }
-.panel .crew-pick.on { background: color-mix(in srgb, var(--primary) 14%, var(--surface-container-highest)); }
-.panel .crew-pick, .panel .model-card { border-radius: 16px; }
-.panel .model-card { flex: 1 0 auto; min-width: 0; padding: 9px 14px; }
-.panel .model-card .hint { display: none; }
 .panel .toggle-row { margin-top: 0; padding: 9px 12px 9px 14px; border-radius: 16px; }
-.panel .agent-options > .toggle-row { margin-top: 6px; }
 .panel-notice { margin-top: 4px; }
 .panel-row { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 54px; padding: 7px 8px 7px 14px; border-radius: 16px; background: var(--surface-container-highest); text-align: left; }
 .panel-row > svg { flex: none; font-size: 18px; }
 button.panel-row:hover:not(:disabled) { background: color-mix(in srgb, var(--surface-container-highest) 90%, var(--on-surface)); }
 .panel-row.outlined { min-height: 46px; justify-content: center; background: none; border: 1px solid var(--outline-variant); font-weight: 500; font-size: 14px; }
-.panel-row.context-row { margin-top: 6px; }
+.context-row { display: flex; align-items: center; gap: 9px; height: 36px; padding: 0 0 0 6px; font-size: 13.5px; color: var(--on-surface-variant); }
+.context-row b { color: var(--on-surface); }
+.context-row b.hot { color: var(--error); }
+.context-row svg { flex: none; width: 20px; height: 20px; transform: rotate(-90deg); }
+.context-row circle { fill: none; stroke-width: 3.5; }
+.context-row .btn { height: 36px; }
 .panel-facts { padding: 6px 4px 0; }
 .panel-tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .panel-row.tile-row { min-height: 46px; font-weight: 500; font-size: 14px; }
@@ -1163,7 +1176,7 @@ button.card-chip > svg { flex: none; font-size: 13px; }
 [data-phone] .bottom-slot.slides { transition: height 0.24s cubic-bezier(0.2, 0.8, 0.2, 1); }
 [data-phone] .bottom-slot.held { height: max(0px, calc(var(--kb) - var(--kb-now))); }
 [data-phone] .bottom-slot .panel { height: var(--kb); }
-[data-phone] .bottom-slot .panel-scroll { padding-bottom: calc(16px + env(safe-area-inset-bottom)); }
+[data-phone] .bottom-slot .panel-scroll { padding-bottom: calc(12px + env(safe-area-inset-bottom)); }
 [data-phone] .agent-pill { flex: 1 1 0; height: 44px; margin-right: 4px; }
 [data-phone] .composer .icon-btn:not(.small, .tiny) { width: 44px; height: 44px; }
 [data-phone] .composer .send:not(.wide) { width: 44px; height: 44px; margin-right: 0; }
