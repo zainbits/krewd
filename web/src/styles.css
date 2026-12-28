@@ -175,6 +175,18 @@ kbd { font-family: var(--mono); font-size: 12px; background: var(--surface-conta
 .need-card.snoozed { opacity: 0.8; }
 .need-title { font-weight: 500; }
 
+.wait-card { cursor: pointer; transition: background 0.15s; gap: 6px; }
+.wait-card:hover { background: color-mix(in srgb, var(--surface-container) 88%, var(--on-surface)); }
+.wait-card.open { outline: 2px solid color-mix(in srgb, var(--primary) 55%, transparent); outline-offset: -2px; }
+.wait-head { display: flex; gap: 10px; min-width: 0; }
+.wait-icon { flex: none; font-size: 20px; margin-top: 1px; color: var(--primary); }
+.wait-icon.needs-ink { color: var(--needs); }
+.wait-what { font-weight: 500; overflow-wrap: anywhere; }
+.chat-waits { display: flex; flex-direction: column; gap: 4px; padding: 6px 4px; margin: 0 6px 2px; max-height: 30vh; overflow: auto; border-bottom: 1px solid var(--glass-edge); }
+.chat-wait { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; padding: 6px 4px 6px 10px; border-radius: 14px; background: var(--hover); font-size: 14px; }
+.chat-wait .wait-icon { align-self: flex-start; }
+.chat-wait > .col { flex: 1 1 200px; }
+.chat-wait > .actions { margin-left: auto; }
 .working-card { flex-direction: row; align-items: center; gap: 14px; }
 .working-card.open, .task-row.open { outline: 2px solid color-mix(in srgb, var(--primary) 55%, transparent); outline-offset: -2px; }
 .working-card .meta { display: flex; gap: 6px; align-items: center; }

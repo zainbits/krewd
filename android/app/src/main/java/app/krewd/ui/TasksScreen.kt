@@ -228,7 +228,7 @@ fun TasksScreen(
         val needing = pending.indexOfFirst { it.sessionId == chat }
         val busy = running.indexOfFirst { it.id == chat }
         val new = unread.indexOfFirst { it.id == chat }
-        // header, [ringing alarm], hero, [setup banner], [roster], needs title and cards, Snoozed, then Working, Coming up and Unread
+        // header, [ringing alarm], hero, [setup banner], [roster], needs title and cards, Snoozed, then Working, Waiting, Coming up and Unread
         var at = 2 + (if (ringing != null) 1 else 0) + (if (!permissions.complete) 1 else 0) + (if (members.isNotEmpty()) 1 else 0)
         val others = cards.size + proposals.size + signIns.size + questions.size
         if (others + pending.size > 0 || snoozedCards.isNotEmpty()) at += 1
@@ -237,7 +237,7 @@ fun TasksScreen(
             at += pending.size + (if (snoozedCards.isEmpty()) 0 else if (showSnoozed) 1 + snoozedCards.size else 1)
             if (busy >= 0) at += 1 + busy else {
                 if (new < 0) return
-                at += (if (running.isEmpty()) 0 else 1 + running.size) + (if (upcoming.isEmpty()) 0 else 2) + 1 + new
+                at += (if (running.isEmpty()) 0 else 1 + running.size) + (if (state.waits.isEmpty()) 0 else 1 + state.waits.size) + (if (upcoming.isEmpty()) 0 else 2) + 1 + new
             }
         }
         scope.launch {
@@ -279,6 +279,7 @@ fun TasksScreen(
                     needs = pending.size + signIns.size + questions.size + proposals.size + cards.size,
                     snoozed = snoozedCards.size,
                     working = running.size,
+                    waiting = state.waits.size,
                     next = upcoming.firstOrNull(),
                 )
             }
@@ -385,6 +386,16 @@ fun TasksScreen(
                         project = projectOf(session, state.projects),
                         flash = state.flashRow == session.id,
                         viewModel = viewModel,
+                    )
+                }
+            }
+            if (state.waits.isNotEmpty()) {
+                item(key = "waiting-title") { SectionTitle("Waiting", state.waits.size.toString()) }
+                items(state.waits.size, key = { "wait-" + state.waits[it].id }) { i ->
+                    val wait = state.waits[i]
+                    WaitCard(
+                        wait, state.session(wait.sessionId)?.title ?: wait.chat ?: "Untitled", groupShape(i, state.waits.size), now, online,
+                        onOpen = { viewModel.openSession(wait.sessionId) }, onCancel = { viewModel.cancelWait(wait) }, onWake = { viewModel.wakeWait(wait) },
                     )
                 }
             }
@@ -545,7 +556,7 @@ private fun HomeHeader(connection: Connection, search: HomeSearch, onOpenSetting
 
 /** The headline: how many need you, or how many are working, or all clear. */
 @Composable
-private fun Hero(needs: Int, snoozed: Int, working: Int, next: Routine?) {
+private fun Hero(needs: Int, snoozed: Int, working: Int, waiting: Int, next: Routine?) {
     val krewd = LocalKrewdColors.current
     val headline = buildAnnotatedString {
         when {
@@ -557,7 +568,8 @@ private fun Hero(needs: Int, snoozed: Int, working: Int, next: Routine?) {
     val sub = listOfNotNull(
         if (needs > 0 && working > 0) "$working working" else null,
         if (needs == 0 && working > 0) "Nothing needs you" else null,
-        if (needs == 0 && working == 0) "Nothing running" else null,
+        if (needs == 0 && working == 0 && waiting == 0) "Nothing running" else null,
+        if (waiting > 0) "$waiting waiting" else null,
         if (snoozed > 0) "$snoozed snoozed" else null,
         next?.let { "${it.title.lowercase().replaceFirstChar { c -> c.uppercase() }} at ${shortTime(it.nextLiveAt)}" },
     ).joinToString(" · ")

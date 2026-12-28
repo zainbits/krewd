@@ -715,6 +715,7 @@ data class Snapshot(
     val proposals: List<Proposal>,
     val routines: List<Routine>,
     val reminders: List<Reminder>,
+    val waits: List<Wait>,
     val needs: List<NeedItem>,
     /** The task board and its cards; null from a server without one. */
     val board: Board?,

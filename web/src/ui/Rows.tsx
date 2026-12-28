@@ -2,7 +2,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowsClockwise, BellSimpleRinging, CalendarBlank, Check, Checks, ChatsCircle, File as FileIcon, Globe, Microphone, ArrowsLeftRight,
-  ArrowBendDownRight, CaretRight, Kanban,
+  ArrowBendDownRight, CaretRight, Hourglass, Kanban,
 } from '@phosphor-icons/react'
 import type { ChatItem, Noted } from '../lib/timeline'
 import type { ChatRef, EngineInfo, FileRef } from '../lib/models'
@@ -181,7 +181,7 @@ function BoardPrompt({ item }: { item: Extract<ChatItem, { type: 'user' }> }) {
   const [open, setOpen] = useState(false)
   return (
     <button className="routine-run" onClick={() => setOpen(!open)}>
-      <div className="row-head"><Kanban /> <span className="grow">{item.meta?.title ?? 'From the board'}</span><span className="muted small">{item.state === 'queued' ? 'Queued' : item.state === 'cancelled' ? 'Not run' : open ? 'Hide' : 'Details'}</span></div>
+      <div className="row-head">{item.purpose === 'wait' ? <Hourglass /> : <Kanban />} <span className="grow">{item.meta?.title ?? 'From the board'}</span><span className="muted small">{item.state === 'queued' ? 'Queued' : item.state === 'cancelled' ? 'Not run' : open ? 'Hide' : 'Details'}</span></div>
       {open && <div className="run-text">{item.text}</div>}
     </button>
   )
@@ -244,6 +244,7 @@ export function ChatRow({ item, busy, engines, live, last, local, awaiting }: { 
       if (item.purpose === 'routine') return <RoutineRun item={item} />
       if (item.purpose === 'reminder') return <ReminderRun item={item} />
       if (item.purpose === 'board' || item.purpose === 'manager') return <BoardPrompt item={item} />
+      if (item.purpose === 'wait') return <BoardPrompt item={item} />
       if (item.purpose === 'compact') return <div className="center-note"><ArrowsClockwise /> {item.state === 'queued' ? 'Compact queued: after this turn' : item.state === 'cancelled' ? 'Compact not run (stopped)' : 'Compacting the context'}</div>
       if (item.purpose === 'switch') {
         const to = engines.find((e) => e.id === item.meta?.to)?.name ?? item.meta?.to ?? 'another agent'

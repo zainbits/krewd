@@ -278,6 +278,24 @@ Card: `{id, title, idea, files, prompt, prompt_state (none|own|check|ok), guesse
 
 An agent in a sandbox without network (Codex's default mode) cannot reach Krewd from inside it: `krewd` then says so and tells the agent to ask for the command to run outside the sandbox.
 
+## Waits
+
+An agent that has long work running ends its turn, and Krewd wakes its chat when the work is over (`waits.py`): `krewd wait --for WHAT` with any of `--tmux SESSION` or `--pid N` (the programs that run now have to end; pinned by pid and start time, and a reboot counts as ended), `--file F` (it is there and no longer written to) and `--after 2h`; the first that happens ends the wait. `--max` (default 12 h, at most 7 days) wakes the chat in any case. `--expect` is only shown.
+
+- The wake-up is a message with purpose `wait` (`meta.title`: "Done waiting: ..."; the apps show it folded): it starts a turn, or is steered into the running one. Waits of a chat that are over together share one message. Each is told once, also when Krewd dies at any point between; a turn that a restart cut off is told again (3 times at most).
+- Status: `waiting`, `firing`, `woken`, then `done`, `failed` (the turn ended with an error: a usage limit, a sign-in) or `cancelled`. A later turn that goes well settles the chat's failed ones. Finished ones are deleted after 7 days.
+- A board card whose chat waits is in progress in the background; pausing or stopping it cancels its waits.
+- What an idle chat's agent waits for by itself (a background command of Claude Code, its Monitor) is listed with `own: true`, looked up after each turn and every 10 s while there is any. Krewd cannot wake those, and a restart ends them. An agent's own timers are no programs, so they are not seen.
+
+| Method | Path | What |
+| --- | --- | --- |
+| GET | `/api/waits` | the list the apps show: failed ones, waiting ones (the soonest first), then the agents' own |
+| POST | `/api/waits` | `{session_id or agent_session, what, pids?, tmux?, file?, at?, expect_at?, until?}`; 201 with the wait. 422 when it is over already: the agent checks the result at once |
+| DELETE | `/api/waits/{id}` | cancel a waiting one, or drop a failed one; the program goes on |
+| POST | `/api/waits/{id}/wake` | wake the chat now |
+
+Wait: `{id, session_id, title (the chat's), what, programs, file, at, expect_at, until, status, reason, tries, created_at, updated_at, own}`. The snapshot has `waits`, and a `waits` event (no chat) carries the whole list each time it changes: `{waits: [...]}`.
+
 ## Reminders
 
 A reminder is a text and a time, fired once (`reminders.py`; repeating jobs are routines). When it is due, Krewd notifies the owner at once: a Needs you card (key `reminder:<id>`, level action) with the text, so the reminder never depends on an agent. With `agent` on (the default), Krewd also starts an agent in a new chat (title "Reminder: ...", purpose `reminder`) whose first message is Krewd's own preamble (that it is a reminder, when and in which chat it was set, how late it fires), the text, the owner's `instructions` (default: `GET /api/reminders/template`, "use memory to make this useful") and the chats to read: the chat it was set in plus the attached `chats`. When that turn ends, the first line of the agent's reply is a second notification (alert kind `reminder`), and the card links to the chat. A reminder that fires more than 6 hours late (Krewd was not running) still notifies, but its agent does not start (`agent_status: expired`); `POST /api/reminders/{id}/run` starts it (and re-runs any fired reminder's agent, in a new chat). The scheduler looks every 15 s and claims a due reminder by moving it to `fired` first, so it fires once. Fired reminders are deleted after 30 days; their chats stay.

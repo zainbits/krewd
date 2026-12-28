@@ -573,6 +573,14 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel, boardUi: BoardUi = rem
                                     }
                                 }
                             }
+                            val chatWaits = state.waits.filter { it.sessionId == session.id }
+                            if (edited == null && chatWaits.isNotEmpty()) {
+                                WaitStrip(
+                                    floatBackdrop, chatWaits, state.connection is app.krewd.Connection.Online,
+                                    onCancel = viewModel::cancelWait, onWake = viewModel::wakeWait,
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                                )
+                            }
                             if (edited == null) noteTray(false)
                             if (edited == null && (waiting.isNotEmpty() || removed != null)) {
                                 QueueStrip(
@@ -1152,6 +1160,7 @@ private fun ChatRow(
             "routine" -> RoutineRunRow(item)
             "reminder" -> ReminderRunRow(item)
             "board", "manager" -> BoardPromptRow(item)
+            "wait" -> WaitOverRow(item)
             "compact" -> CompactRow(item)
             "switch" -> SwitchPendingRow(item, state.engine(item.switchTo)?.name ?: item.switchTo ?: "another agent")
             "result", "prompt" -> FromChatRow(item, exists = item.fromId?.let(known) == true, onOpen = { item.fromId?.let(viewModel::openChatFrom) })

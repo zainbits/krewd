@@ -958,6 +958,7 @@ class BoardMixin:
     async def _stop_chat(self, session_id: uuid.UUID) -> list[str]:
         """Stop a chat's turn and close what it started. Returns the names of what stays running, and why it may."""
         rt = await self._runtime(session_id)
+        await self.cancel_waits_of(session_id)
         await self._stop_turn(rt)
         deadline = time.monotonic() + STOP_WAIT
         while rt.running and time.monotonic() < deadline:
@@ -1215,6 +1216,8 @@ class BoardMixin:
             await self.card_changed(c["id"])
             await self._alert_chat(rt.id, "finished", "action", "Ready for review: {title}", with_cards(line, made))
             return True
+        if rt.card.waits is None and rt.card.question is None:
+            rt.card.waits = await self.has_waits(rt.id)  # `krewd wait`
         if rt.card.waits is not None and rt.card.question is None:
             await self._card_set(c["id"], state="background", line=one_line(rt.card.waits))
             await self.card_changed(c["id"])
@@ -1686,8 +1689,8 @@ class BoardMixin:
             await self.pool.execute(
                 """update board_cards set peak_ram = greatest(peak_ram, $2), peak_vram = greatest(peak_vram, $3)
                    where id = $1""", c["id"], taken.ram, taken.vram)
-        if c["state"] != "background" or not c["session_id"]:
-            return
+        if c["state"] != "background" or not c["session_id"] or await self.has_waits(c["session_id"]):
+            return  # a `krewd wait` wakes the chat itself
         if await self._working(taken.pids, use):
             self.board_quiet.pop(c["id"], None)
         elif time.monotonic() - self.board_quiet.setdefault(c["id"], time.monotonic()) >= QUIET:

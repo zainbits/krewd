@@ -20,6 +20,8 @@
     krewd card done --text T [--keep-running] | needs QUESTION | wait WHAT | progress [N/M] TEXT   a card's chat only
     krewd board add --text IDEA [--title T] [--project P]    an idea for the owner's task board (into its Backlog)
     krewd board show [CARD]                              the task board; its manager has more (krewd board --help)
+    krewd wait --for WHAT [--tmux S] [--pid N] [--file F] [--after 2h] [--expect 45m]   end your turn, be woken then
+    krewd wait list | cancel ID                          what the chats wait for
     krewd needs add --key KEY --title T [--source S] [--link URL] [--due WHEN] [--level L]   a Needs you card
     krewd needs list | done KEY | dismiss KEY            the open cards; close one you added
     krewd alert test [--level action|urgent]             the owner's end-to-end test of a notification level
@@ -267,6 +269,46 @@ def _board(args: argparse.Namespace) -> int:
     return 0
 
 
+def _span(text: str) -> str:
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(s|m|h|d)", text.strip())
+    if not m:
+        raise CliError(f"a time from now is 90s, 45m, 2h or 1d, not {text!r}")
+    seconds = float(m.group(1)) * {"s": 1, "m": 60, "h": 3600, "d": 86400}[m.group(2)]
+    return (datetime.now().astimezone() + timedelta(seconds=seconds)).isoformat()
+
+
+def _wait(args: argparse.Namespace) -> int:
+    if args.wait_action == "list":
+        got = call("GET", "/api/waits")
+        for w in got:
+            when = f", expected {_when(w['expect_at'] or w['at'])}" if w["expect_at"] or w["at"] else ""
+            print(f"{'-' * 8 if w['own'] else w['id'][:8]}  {w['status']}{when}  "
+                  f"{'an agent waits by itself: lost if Krewd restarts' if w['own'] else w['what']}  (chat {w['session_id']}: {w['title']})")
+        if not got:
+            print("Nothing waits.")
+        return 0
+    if args.wait_action == "cancel":
+        ids = [w["id"] for w in call("GET", "/api/waits") if w["id"].startswith((args.id or "-").lower())]
+        if len(ids) != 1:
+            raise CliError(f"{args.id!r} matches {len(ids)} waits (krewd wait list)")
+        print(f"{call('DELETE', f'/api/waits/{ids[0]}')['status']}")
+        return 0
+    if not args.what:
+        raise CliError("say what you wait for: --for \"the full render\"")
+    body: dict[str, Any] = {"what": args.what, "pids": args.pid or [], "tmux": args.tmux}
+    if args.file:
+        body["file"] = os.path.abspath(os.path.expanduser(args.file))
+    for name, value in (("at", args.after), ("expect_at", args.expect), ("until", args.max)):
+        if value:
+            body[name] = _span(value)
+    w = call("POST", "/api/waits", _asker(args, body))
+    print(f"Noted ({w['id'][:8]}). End your turn now: Krewd wakes this chat when it is over, also after a restart. "
+          "Do not also wait for it yourself.")
+    if any(p["inside"] for p in w["programs"]):
+        print("Warning: this program runs inside your own session, so a restart of Krewd kills it. Run long work in tmux.")
+    return 0
+
+
 def _board_args(sub: Any) -> None:
     chat = argparse.ArgumentParser(add_help=False)
     chat.add_argument("--chat-id", dest="from_chat", help="your chat's id, when Krewd cannot tell")
@@ -306,6 +348,18 @@ def _board_args(sub: Any) -> None:
     answer.add_argument("card")
     _text_args(answer)
     b.add_parser("say", parents=[chat], help="(manager) your line at the top of the board").add_argument("words")
+
+    wait = sub.add_parser("wait", help="end your turn and be woken when a program ends, a file appears or a time comes")
+    wait.add_argument("wait_action", nargs="?", choices=("add", "list", "cancel"), default="add")
+    wait.add_argument("id", nargs="?")
+    wait.add_argument("--chat-id", dest="from_chat", help="your chat's id, when Krewd cannot tell")
+    wait.add_argument("--for", dest="what", help="what you wait for, in a few words the owner understands")
+    wait.add_argument("--tmux", help="until what runs in this tmux session ends")
+    wait.add_argument("--pid", type=int, action="append", help="until this program ends (repeatable: all of them)")
+    wait.add_argument("--file", help="until this file is there")
+    wait.add_argument("--after", help="until this much time has passed: 90s, 45m, 2h")
+    wait.add_argument("--expect", help="when you think it is ready, from now: 45m (the owner sees it)")
+    wait.add_argument("--max", help="wake me after this in any case (default 12h)")
 
     card = sub.add_parser("card", help="in the chat of a board card: how its work goes")
     c = card.add_subparsers(dest="card_action", required=True)
@@ -1294,6 +1348,8 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.cmd == "chat" and args.chat_action == "find":
             return _find_chats(args)
+        if args.cmd == "wait":
+            return _wait(args)
         if args.cmd in ("board", "card"):
             return _board(args)
         if args.cmd in ("remind", "reminders"):

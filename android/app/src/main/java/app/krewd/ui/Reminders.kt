@@ -354,6 +354,10 @@ fun ReminderRunRow(item: UserItem) {
 @Composable
 fun BoardPromptRow(item: UserItem) = FoldedPrompt(item, R.drawable.ic_nav_board_24, item.routineTitle ?: "From the board")
 
+/** What Krewd says to a chat whose wait is over: "Done waiting: the full render", the whole prompt on a tap. */
+@Composable
+fun WaitOverRow(item: UserItem) = FoldedPrompt(item, R.drawable.ic_ph_hourglass_24, item.routineTitle ?: "Done waiting")
+
 @Composable
 private fun FoldedPrompt(item: UserItem, icon: Int, title: String) {
     var open by remember { mutableStateOf(false) }

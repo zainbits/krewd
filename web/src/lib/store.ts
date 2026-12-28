@@ -8,7 +8,7 @@
 import { useSyncExternalStore } from 'react'
 import { Api, ApiError, Unpaired, backoff } from './api'
 import { forgetDevice, loadDevice, type BrowserDevice } from './keys'
-import type { Approval, Ask, BrowserTabRef, EngineInfo, KrewdEvent, NeedItem, Proposal, Reminder, Routine, SecretAsk, Session, ChatRef, SharedLocation } from './models'
+import type { Approval, Ask, BrowserTabRef, EngineInfo, KrewdEvent, NeedItem, Proposal, Reminder, Routine, SecretAsk, Session, ChatRef, SharedLocation, Wait } from './models'
 import { isBusy } from './models'
 import { positionIn, type Board, type BoardCard, type BoardResources, type Stage, type StartAnswer, type StopList } from './board'
 import { Timeline, type ChatItem, type Note } from './timeline'
@@ -48,6 +48,7 @@ interface Snapshot {
   prefs: Record<string, any>
   board?: { board: Board; cards: BoardCard[] } | null // from 0.66
   projects?: Project[] // from 0.68
+  waits?: Wait[] // from 0.77
 }
 
 /** What is kept of the lists between loads (requests that need an answer now are not: they come fresh). */
@@ -104,6 +105,8 @@ export interface State {
   routines: Routine[]
   /** Reminders: pending ones by their time, then fired ones, newest first (as the server lists them). */
   reminders: Reminder[]
+  /** What chats wait for, the failed first, then the soonest (as the server lists them). */
+  waits: Wait[]
   prefs: Record<string, any>
   /** The task board (lib/board.ts); null from a server without one. */
   board: Board | null
@@ -198,7 +201,7 @@ const faceKind = (kind?: string): LiveInfo['kind'] =>
 export class Store {
   state: State = {
     phase: 'loading', device: null, connection: { kind: 'connecting' }, engines: [], sessions: [], approvals: [], needs: [],
-    proposals: [], secrets: [], asks: [], routines: [], reminders: [], prefs: {}, board: null, cards: [], projects: null, folds: {}, flash: null, boardResources: null, workdir: '', version: '', restartingSince: 0, downSince: 0, back: null, live: {}, chat: null, outbox: readOutbox(), notes: readMap<Note[]>(NOTES_KEY), edits: readMap<MessageEdit>(EDITS_KEY), pipFolds: {}, goneTabs: [], archived: null, toasts: [],
+    proposals: [], secrets: [], asks: [], routines: [], reminders: [], waits: [], prefs: {}, board: null, cards: [], projects: null, folds: {}, flash: null, boardResources: null, workdir: '', version: '', restartingSince: 0, downSince: 0, back: null, live: {}, chat: null, outbox: readOutbox(), notes: readMap<Note[]>(NOTES_KEY), edits: readMap<MessageEdit>(EDITS_KEY), pipFolds: {}, goneTabs: [], archived: null, toasts: [],
   }
   api = new Api(null)
   private listeners = new Set<() => void>()
@@ -528,7 +531,7 @@ export class Store {
     this.set({
       engines: snap.engines, workdir: snap.workdir, sessions: sortSessions(snap.sessions), approvals: snap.approvals, needs: snap.needs,
       proposals: snap.proposals, secrets: snap.secrets.filter((x) => x.status === 'pending'), asks: snap.asks.filter((x) => x.status === 'pending'),
-      routines: snap.routines, reminders: snap.reminders, prefs: snap.prefs, version: snap.version,
+      routines: snap.routines, reminders: snap.reminders, waits: snap.waits ?? [], prefs: snap.prefs, version: snap.version,
       board: snap.board?.board ?? null, cards: snap.board?.cards ?? [], projects: snap.projects ?? null,
     })
     this.pushLive()
@@ -656,6 +659,9 @@ export class Store {
       case 'reminder':
         if (p.deleted) this.set((st) => ({ reminders: st.reminders.filter((r) => r.id !== p.id) }))
         else this.set((st) => ({ reminders: sortReminders(upsert(st.reminders, p as Reminder)) }))
+        break
+      case 'waits':
+        this.set({ waits: p.waits as Wait[] })
         break
       case 'projects':
         this.set({ projects: p.projects as Project[] })

@@ -218,6 +218,22 @@ export interface Reminder {
   summary?: string | null
 }
 
+/**
+ * What a chat waits for (server `waits.py`): Krewd wakes it when that is over. `failed`: it was woken and its turn ended
+ * with an error. `own`: the agent waits by itself (a background command), which ends when Krewd restarts.
+ */
+export interface Wait {
+  id: string
+  session_id: string
+  title?: string | null
+  what: string
+  at?: string | null
+  expect_at?: string | null
+  status: 'waiting' | 'failed'
+  created_at: string
+  own: boolean
+}
+
 export interface FileRef { name: string; path: string; size?: number; mime?: string }
 export interface ChatRef { id: string; title?: string; relation?: string | null; archived?: boolean; engine?: string }
 

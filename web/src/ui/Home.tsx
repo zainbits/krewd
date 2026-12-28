@@ -17,6 +17,7 @@ import { ConnectionPill } from './Rail'
 import { ActionSheet, Button, IconButton, MenuItem, useLongPress } from './kit'
 import { usePhone } from '../lib/device'
 import { canHaveProject, homeGroups, projectOf } from '../lib/projects'
+import { WaitCard } from './Waits'
 import { PinnedRow, ProjectRow, ProjectTag, openProjects } from './Projects'
 
 export function useNow(ms: number) {
@@ -56,6 +57,7 @@ function Overview({ openChat }: { openChat: string | null }) {
   const secrets = useStore((s) => s.secrets)
   const asks = useStore((s) => s.asks)
   const routines = useStore((s) => s.routines)
+  const waits = useStore((s) => s.waits)
   const engines = useStore((s) => s.engines)
   const live = useStore((s) => s.live)
   const projects = useStore((s) => s.projects)
@@ -82,7 +84,8 @@ function Overview({ openChat }: { openChat: string | null }) {
   const sub = [
     needCount > 0 && v.working.length > 0 ? `${v.working.length} working` : null,
     needCount === 0 && v.working.length > 0 ? 'Nothing needs you' : null,
-    needCount === 0 && v.working.length === 0 ? 'Nothing running' : null,
+    needCount === 0 && v.working.length === 0 && waits.length === 0 ? 'Nothing running' : null,
+    waits.length > 0 ? `${waits.length} waiting` : null,
     v.snoozed.length > 0 ? `${v.snoozed.length} snoozed` : null,
     next ? `${capitalize(next.title.toLowerCase())} at ${shortTime(next.next_live_at)}` : null,
   ].filter(Boolean).join(' · ')
@@ -135,6 +138,13 @@ function Overview({ openChat }: { openChat: string | null }) {
         <>
           <SectionTitle text="Working" count={v.working.length} />
           <div className="group">{v.working.map((s) => <WorkingCard key={s.id} session={s} live={live[s.id]} open={s.id === openChat} project />)}</div>
+        </>
+      )}
+
+      {waits.length > 0 && (
+        <>
+          <SectionTitle text="Waiting" count={waits.length} />
+          <div className="group">{waits.map((w) => <WaitCard key={w.id} wait={w} open={w.session_id === openChat} />)}</div>
         </>
       )}
 

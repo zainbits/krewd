@@ -520,6 +520,7 @@ class KrewdApi(
         proposals = o.optJSONArray("proposals").objects().map(Proposal::from),
         routines = o.optJSONArray("routines").objects().map(Routine::from),
         reminders = o.optJSONArray("reminders").objects().map(Reminder::from),
+        waits = o.optJSONArray("waits").objects().map(Wait::from),
         needs = o.optJSONArray("needs").objects().map(NeedItem::from),
         board = o.optJSONObject("board")?.optJSONObject("board")?.let(Board::from),
         cards = o.optJSONObject("board")?.optJSONArray("cards").objects().map(BoardCard::from),
@@ -888,6 +889,16 @@ class KrewdApi(
 
     fun deleteReminder(id: String) {
         obj("DELETE", "/api/reminders/$id")
+    }
+
+    /** Krewd no longer waits for it (a failed one: it leaves the list). What it waited for goes on. */
+    fun cancelWait(id: String) {
+        obj("DELETE", "/api/waits/$id")
+    }
+
+    /** Wakes the chat now, whatever it waits for. */
+    fun wakeWait(id: String) {
+        obj("POST", "/api/waits/$id/wake", JSONObject())
     }
 
     /** Forgets every fired reminder whose agent is not working; their chats stay. The number forgotten. */

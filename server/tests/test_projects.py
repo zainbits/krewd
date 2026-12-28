@@ -234,7 +234,7 @@ async def test_the_names_on_cards_become_projects(monkeypatch):
     """Version 22 on a version 21 database: the same name in two spellings, a card's chat, a card that left the board."""
     pool = await db.connect(DATABASE_URL)
     try:
-        await pool.execute("drop table if exists session_files, projects, board, board_cards, board_history, reminders, alerts, needs_items,"
+        await pool.execute("drop table if exists waits, session_files, projects, board, board_cards, board_history, reminders, alerts, needs_items,"
                            " push_tokens, browser_tabs, proposals, session_agents, routine_triggers, routine_runs,"
                            " routine_versions, routine_notes_history, routines, messages, events, approvals, sessions,"
                            " engines, devices, app_prefs, browser_locations, schema_version cascade")

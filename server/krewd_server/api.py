@@ -21,7 +21,7 @@ from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
-from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
+from pydantic import AwareDatetime, BaseModel, Field, ValidationError, field_validator, model_validator
 
 from . import __version__, tls
 from .asks import DEFAULT_SECONDS as ASK_SECONDS, MAX_SECONDS as ASK_MAX_SECONDS, Ask, Asks, location_text
@@ -215,6 +215,19 @@ class BoardSettings(BaseModel):
 class BoardEngine(BaseModel):
     engine: str = Field(max_length=100)
     running: Literal["switch", "finish"] = "switch"  # what cards in progress do
+
+
+class NewWait(BaseModel):
+    """`krewd wait`: what ends the wait, any of them."""
+    session_id: uuid.UUID | None = None
+    agent_session: str | None = Field(default=None, max_length=200)
+    what: str = Field(min_length=1, max_length=1000)
+    pids: list[int] = Field(default_factory=list, max_length=50)
+    tmux: str | None = Field(default=None, max_length=200)
+    file: str | None = Field(default=None, max_length=4096)
+    at: AwareDatetime | None = None
+    expect_at: AwareDatetime | None = None
+    until: AwareDatetime | None = None
 
 
 class BoardSays(BaseModel):
@@ -1782,10 +1795,10 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
         """Everything a client loads when it connects, in one call. `last_seq` is read first, so the events after it
         (on /api/live or /api/events) cover anything that changed while the lists were read."""
         last = hub.last_seq
-        (sessions_, approvals_, proposals_, routines_, reminders_, needs_, prefs_, board_, projects_) = await asyncio.gather(
+        (sessions_, approvals_, proposals_, routines_, reminders_, needs_, prefs_, board_, projects_, waits_) = await asyncio.gather(
             hub.list_sessions(False), hub.approvals("pending"), hub.list_proposals("pending", None), hub.list_routines(),
             hub.list_reminders(), hub.alerts.needs(False, 100), hub.pool.fetch("select key, value from app_prefs"),
-            hub.board_view(), hub.list_projects(),
+            hub.board_view(), hub.list_projects(), hub.list_waits(),
         )
         for req in secrets_.expire():
             await emit_secret(req)
@@ -1796,7 +1809,7 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
             "sessions": sessions_, "approvals": approvals_, "proposals": proposals_, "routines": routines_,
             "reminders": reminders_, "needs": needs_, "prefs": {r["key"]: r["value"] for r in prefs_},
             "secrets": [r.json() for r in secrets_.pending()], "asks": [a.json() for a in asks_.pending()],
-            "board": board_, "projects": projects_,
+            "board": board_, "projects": projects_, "waits": waits_,
         }
 
     # projects (projects.py): of the chats on Home and of the board's cards
@@ -1909,6 +1922,26 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
         """What an agent tells the board (`krewd board`, `krewd card`); which chat it is decides what it may."""
         session_id = body.session_id or (await hub.session_of_agent(body.agent_session) if body.agent_session else None)
         return await hub.board_agent(session_id, action, body.model_dump())
+
+    @app.get("/api/waits", dependencies=auth)
+    async def waits() -> list[dict[str, Any]]:
+        return await hub.list_waits()
+
+    @app.post("/api/waits", dependencies=auth, status_code=201)
+    async def new_wait(body: NewWait) -> dict[str, Any]:
+        chat = body.session_id or (await hub.session_of_agent(body.agent_session) if body.agent_session else None)
+        if chat is None:
+            raise HTTPException(422, "name the chat (--chat-id)")
+        return await hub.add_wait(chat, body.what, pids=body.pids, tmux=body.tmux, file=body.file, at=body.at,
+                                  expect_at=body.expect_at, until=body.until)
+
+    @app.delete("/api/waits/{wait_id}", dependencies=auth)
+    async def cancel_wait(wait_id: uuid.UUID) -> dict[str, Any]:
+        return await hub.cancel_wait(wait_id)
+
+    @app.post("/api/waits/{wait_id}/wake", dependencies=auth)
+    async def wake_wait(wait_id: uuid.UUID) -> dict[str, Any]:
+        return await hub.wake_now(wait_id)
 
     @app.websocket("/api/live")
     async def live(ws: WebSocket) -> None:

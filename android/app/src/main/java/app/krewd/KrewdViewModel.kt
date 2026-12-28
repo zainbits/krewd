@@ -89,6 +89,7 @@ import app.krewd.data.isImageFile
 import app.krewd.data.ProfilesState
 import app.krewd.data.Prefs
 import app.krewd.data.Reminder
+import app.krewd.data.Wait
 import app.krewd.data.Routine
 import app.krewd.data.RoutineRun
 import app.krewd.data.SchedulePreview
@@ -242,6 +243,8 @@ data class UiState(
     val routines: List<Routine> = emptyList(),
     /** Reminders (server reminders.py): pending ones by their time, then fired ones, newest first. */
     val reminders: List<Reminder> = emptyList(),
+    /** What chats wait for (server waits.py): failed ones first, then the soonest, as the server lists them. */
+    val waits: List<Wait> = emptyList(),
     /** Needs you cards (server alerts.py), open ones only. */
     val needs: List<NeedItem> = emptyList(),
     /** The task board (server board.py): its state, its cards, and what the computer's memory holds; null: no board. */
@@ -794,7 +797,7 @@ class KrewdViewModel(private val app: Application) {
         _state.update {
             it.copy(
                 engines = snap.state.engines, sessions = snap.sessions, routines = snap.routines,
-                reminders = snap.reminders, needs = snap.needs, board = snap.board, cards = snap.cards, projects = snap.projects,
+                reminders = snap.reminders, waits = snap.waits, needs = snap.needs, board = snap.board, cards = snap.cards, projects = snap.projects,
             )
         }
         keepBoard(kept)
@@ -850,7 +853,7 @@ class KrewdViewModel(private val app: Application) {
             it.copy(
                 engines = snap.state.engines, sessions = sessions, approvals = snap.approvals, secrets = snap.secrets,
                 asks = snap.asks, proposals = snap.proposals, archived = null, routines = snap.routines,
-                reminders = snap.reminders, needs = snap.needs, board = snap.board, cards = snap.cards, projects = snap.projects,
+                reminders = snap.reminders, waits = snap.waits, needs = snap.needs, board = snap.board, cards = snap.cards, projects = snap.projects,
                 openCardId = it.openCardId?.takeIf { id -> snap.cards.any { c -> c.id == id } },
             ).settlePips()
         }
@@ -1168,6 +1171,10 @@ class KrewdViewModel(private val app: Application) {
                 val id = event.payload.optString("id")
                 val reminder = if (event.payload.optBoolean("deleted")) null else runCatching { Reminder.from(event.payload) }.getOrNull()
                 _state.update { s -> s.copy(reminders = Reminder.sorted(s.reminders.filterNot { it.id == id } + listOfNotNull(reminder))) }
+            }
+            "waits" -> {
+                val all = event.payload.optJSONArray("waits").objects().map(Wait::from)
+                _state.update { it.copy(waits = all) }
             }
             "projects" -> {
                 val all = event.payload.optJSONArray("projects").objects().map(Project::from)
@@ -1785,6 +1792,15 @@ class KrewdViewModel(private val app: Application) {
         client.clearReminders()
         _state.update { s -> s.copy(reminders = s.reminders.filter { it.pending || it.agentBusy }) }
     }
+
+    // waits: the list itself comes as an event
+
+    fun cancelWait(wait: Wait) = act { client ->
+        client.cancelWait(wait.id)
+        if (!wait.failed) _state.update { it.copy(message = "Krewd no longer waits for it. The job itself goes on.") }
+    }
+
+    fun wakeWait(wait: Wait) = act { client -> client.wakeWait(wait.id) }
 
     fun runReminderAgent(id: String) = act { client ->
         keepReminder(client.runReminder(id))

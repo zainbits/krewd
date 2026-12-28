@@ -296,6 +296,8 @@ PY
     || warn "$workdir/AGENTS.md has an older Krewd section (no side sessions)" "add the side-session rules from deploy/agents-section.md"
   grep -qs "krewd remind" "${rules[@]}" && ok "Krewd's agent instructions cover reminders" \
     || warn "$workdir/AGENTS.md has an older Krewd section (no reminders)" "add the Reminders rules from deploy/agents-section.md"
+  grep -qs "krewd wait" "${rules[@]}" && ok "Krewd's agent instructions cover waiting for long work" \
+    || warn "$workdir/AGENTS.md has an older Krewd section (no krewd wait)" "add the waiting rule from deploy/agents-section.md"
   grep -qs "krewd phone" "${rules[@]}" && ok "Krewd's agent instructions cover phone control" \
     || warn "$workdir/AGENTS.md has an older Krewd section (no phone control)" "add the Phone control rule from deploy/agents-section.md"
   grep -qs "krewd card" "${rules[@]}" && ok "Krewd's agent instructions cover the task board" \

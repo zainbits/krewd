@@ -23,6 +23,7 @@ import { openProjects } from './Projects'
 import { incoming, outgoing, plainRefs } from '../lib/refs'
 import { readDraft } from '../lib/draft'
 import { EditHead, Queue, canEdit, waitingRows, type UserItem } from './Queue'
+import { ChatWaits } from './Waits'
 import { faceOf, lookFor } from './CrewFace'
 import { ChatRow } from './Rows'
 import { NoteLayer, NoteTray } from './Notes'
@@ -305,6 +306,7 @@ export function Chat({ id }: { id: string }) {
           canSendEmpty={notes.length > 0}
           notes={noteTexts}
           head={!edited && (<>
+            <ChatWaits chatId={id} />
             <Queue key={id} chatId={id} rows={queued} busy={busy} />
             <NoteTray chatId={id} notes={notes} />
           </>)}

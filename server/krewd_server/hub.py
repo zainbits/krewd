@@ -47,6 +47,7 @@ from .board import BoardMixin, CardChat, krewd_command, with_cards
 from .projects import ProjectsMixin
 from .chat_files import ChatFiles
 from .voice import RULES as VOICE_RULES, Voice
+from .waits import WaitsMixin
 
 log = logging.getLogger("krewd.hub")
 
@@ -403,7 +404,7 @@ def _tidy_notes(text: str) -> str:
     """Notes after a passage was replaced or removed: no runs of blank lines, no blank start or end."""
     return re.sub(r"\n{3,}", "\n\n", "\n".join(line.rstrip() for line in text.splitlines())).strip()
 
-class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles):
+class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles, WaitsMixin):
     def __init__(self, settings: Settings, pool: asyncpg.Pool):
         self.settings = settings
         self.pool = pool
@@ -436,6 +437,7 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles):
         self._board_init()
         self._projects_init()
         self._files_init()
+        self._waits_init()
         self.claude_cli_sync: asyncio.Task | None = None
         self.view_folder: asyncio.Task | None = None
         # Whether the owner has a question or secret of a chat to answer (api.py sets it): the fold clock waits.
@@ -482,6 +484,7 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles):
                 self.accounts.sweep(engine)
         await self._board_load()
         await self._recover()
+        await self._waits_recover()
         await self._files_start()
         # Messages stored before a restart still run, in order.
         for row in await self.pool.fetch("select distinct session_id from messages where state in ('queued', 'steering')"):
@@ -500,6 +503,7 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles):
         self.view_folder = asyncio.create_task(self._view_loop())
         self.scheduler = asyncio.create_task(self._schedule_loop())
         self.board_loop = asyncio.create_task(self._board_loop())
+        self.waits_loop = asyncio.create_task(self._waits_loop())
         self.voice.start()
         self.claude_cli_sync = asyncio.create_task(self.sync_claude_cli())  # asks the gateway: not before startup
 
@@ -508,7 +512,7 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles):
         await self.logins.close()
         await self.alerts.close()
         await self.voice.close()
-        for task in (*self.board_tasks, self.board_loop, self.scheduler, self.harness_sweeper, self.claude_cli_sync, self.view_folder):
+        for task in (*self.board_tasks, self.board_loop, self.waits_loop, self.scheduler, self.harness_sweeper, self.claude_cli_sync, self.view_folder):
             if task:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
@@ -1512,6 +1516,7 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles):
         made = [r["id"] for r in await self.pool.fetch("select id from board_cards where from_session = $1", session_id)]
         # Events, approvals and messages go with it (on delete cascade).
         await self.pool.execute("delete from sessions where id = $1", session_id)
+        await self.waits_changed()  # its waits went with it
         await self._card_chat_gone(card, session_id)
         for made_card in made:
             await self.card_changed(made_card)
@@ -1933,7 +1938,7 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles):
         if purpose:
             payload["purpose"] = purpose
             payload["meta"] = dict(meta or {})
-            if purpose in ("board", "manager") and preview:
+            if purpose in ("board", "manager", "wait") and preview:
                 payload["meta"]["title"] = preview  # the apps show Krewd's own prompt folded, by this line
         elif meta and meta.get("voice"):
             payload["meta"] = {"voice": True}  # sent from voice mode: the bubble shows a mic
@@ -2297,6 +2302,7 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles):
             end["cards"] = made
         end_seq = await self.emit(rt.id, "turn_end", end)
         self._files_turn_ended(rt.id)
+        self.look_at_own_waits()
         on_board = await self._board_turn_ended(rt, stop_reason, None, preview, made)
         if stop_reason != "cancelled":
             await self._replied(rt.id, end_seq)
@@ -2984,6 +2990,7 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles):
             end["cards"] = made
         end_seq = await self.emit(rt.id, "turn_end", end)
         self._files_turn_ended(rt.id)
+        self.look_at_own_waits()
         if purpose not in ("compact", "manager") and stop_reason != "cancelled":
             await self._replied(rt.id, end_seq)
         on_board = await self._board_turn_ended(rt, stop_reason, purpose, preview, made)
@@ -3484,7 +3491,7 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles):
             p = r["payload"]
             if r["kind"] == "user":
                 who = {"routine": "Krewd (routine run)", "reminder": "Krewd (reminder)", "compact": "Krewd", "switch": "Krewd",
-                       "board": "Krewd (task board)", "manager": "Krewd (task board)"}.get(p.get("purpose"), "owner")
+                       "wait": "Krewd (a wait ended)", "board": "Krewd (task board)", "manager": "Krewd (task board)"}.get(p.get("purpose"), "owner")
                 if p.get("purpose") in ("result", "prompt"):
                     who = f"Krewd chat \"{(p.get('meta') or {}).get('from_title') or 'another chat'}\""
                 if p.get("purpose") in ("compact", "switch"):
@@ -3524,6 +3531,7 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles):
         ids, rt.turn_messages = rt.turn_messages, []
         if not ids:
             return
+        await self._waits_settled(rt.id, ids, stop_reason, rt.cancel_requested)
         rows = await self.pool.fetch(
             """update messages set returned_at = now() where id = any($1::uuid[]) and return_to is not null
                    and returned_at is null returning return_to, meta""",
@@ -4314,7 +4322,7 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles):
         """Delete the chats of this routine's earlier runs once a new run starts: their summaries stay in the runs.
 
         Kept: a run that failed, stopped, errored or waits for the owner (the owner deletes those), a chat the owner
-        wrote in, pinned or archived, one that is busy or has an approval waiting, and the chat a pending follow-up
+        wrote in, pinned or archived, one that is busy, waits (waits.py) or has an approval waiting, and the chat a pending follow-up
         will continue. Chats from before run chats (one chat for every run) are never deleted here.
         """
         rows = await self.pool.fetch(
@@ -4326,6 +4334,7 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles):
                                  and (rr.status not in ('done', 'skipped') or rr.result is not null))
                  and not exists (select 1 from messages m where m.session_id = s.id and m.purpose is null)
                  and not exists (select 1 from approvals a where a.session_id = s.id and a.status = 'pending')
+                 and not exists (select 1 from waits w where w.session_id = s.id and w.status in ('waiting', 'firing', 'woken', 'failed'))
                  and not exists (select 1 from routine_triggers t join routine_runs rr
                                    on rr.routine_id = t.routine_id and rr.trigger_names[1] = t.name
                                  where t.routine_id = $1 and t.kind = 'once' and rr.session_id = s.id)""",
