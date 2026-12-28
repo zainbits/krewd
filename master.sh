@@ -285,17 +285,20 @@ PY
 
   say "${B}Agent setup${N}"
   local workdir; workdir="$(conf KREWD_WORKDIR "$HOME")"
+  # AGENTS.md holds the instructions itself, or points to deploy/agents-section.md, which is then always current.
+  local rules=("$workdir/AGENTS.md")
+  grep -qs "deploy/agents-section.md" "$workdir/AGENTS.md" && rules+=("$REPO/deploy/agents-section.md")
   grep -qs "Krewd" "$workdir/AGENTS.md" && ok "$workdir/AGENTS.md has Krewd's instructions" \
-    || warn "$workdir/AGENTS.md has no Krewd section" "copy deploy/agents-section.md into it"
-  grep -qs "krewd routines" "$workdir/AGENTS.md" && ok "Krewd's agent instructions cover routines" \
+    || warn "$workdir/AGENTS.md has no Krewd section" "point it to deploy/agents-section.md, or copy that file into it"
+  grep -qs "krewd routines" "${rules[@]}" && ok "Krewd's agent instructions cover routines" \
     || warn "$workdir/AGENTS.md has an older Krewd section (no routines)" "replace it with deploy/agents-section.md"
-  grep -qs "krewd side propose" "$workdir/AGENTS.md" && ok "Krewd's agent instructions cover side sessions and sub-agents" \
+  grep -qs "krewd side propose" "${rules[@]}" && ok "Krewd's agent instructions cover side sessions and sub-agents" \
     || warn "$workdir/AGENTS.md has an older Krewd section (no side sessions)" "add the side-session rules from deploy/agents-section.md"
-  grep -qs "krewd remind" "$workdir/AGENTS.md" && ok "Krewd's agent instructions cover reminders" \
+  grep -qs "krewd remind" "${rules[@]}" && ok "Krewd's agent instructions cover reminders" \
     || warn "$workdir/AGENTS.md has an older Krewd section (no reminders)" "add the Reminders rules from deploy/agents-section.md"
-  grep -qs "krewd phone" "$workdir/AGENTS.md" && ok "Krewd's agent instructions cover phone control" \
+  grep -qs "krewd phone" "${rules[@]}" && ok "Krewd's agent instructions cover phone control" \
     || warn "$workdir/AGENTS.md has an older Krewd section (no phone control)" "add the Phone control rule from deploy/agents-section.md"
-  grep -qs "krewd card" "$workdir/AGENTS.md" && ok "Krewd's agent instructions cover the task board" \
+  grep -qs "krewd card" "${rules[@]}" && ok "Krewd's agent instructions cover the task board" \
     || warn "$workdir/AGENTS.md has an older Krewd section (no task board; agents no longer write handovers)" "replace the 'One chat, several agents' rule with the ones in deploy/agents-section.md"
   [[ "$(readlink -f "$HOME/.local/bin/krewd" 2>/dev/null)" == "$(readlink -f "$REPO/deploy/krewd-cli.sh")" ]] && ok "krewd command (~/.local/bin/krewd)" \
     || warn "the krewd command is not installed" "./master.sh setup (links ~/.local/bin/krewd to deploy/krewd-cli.sh)"
