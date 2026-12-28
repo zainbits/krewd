@@ -6,7 +6,7 @@
  * keyboard takes room, it is a card over the box instead, which also closes on a click outside.
  */
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Archive, CaretRight, Clock, EnvelopeSimple, Files, Folder, Globe, Plus, PushPin, PushPinSlash, Trash } from '@phosphor-icons/react'
+import { Archive, ArrowBendLeftUp, CaretRight, Clock, EnvelopeSimple, Files, Folder, Globe, Plus, PushPin, PushPinSlash, Trash } from '@phosphor-icons/react'
 import type { ConfigOption, EngineInfo, Session } from '../lib/models'
 import { sideLabel } from '../lib/models'
 import type { LinkedChat } from '../lib/linked'
@@ -240,6 +240,9 @@ function ChatTab({ session: s, linked, onRename, onProject, onSideSession, onLea
   const { list: files } = useChatFiles(s.id)
   const cards = useStore((st) => st.cards)
   const made = useMemo(() => madeIn(cards, s.id), [cards, s.id])
+  /** This chat is a card's, and another chat made that card. */
+  const from = cards.find((c) => c.session_id === s.id)?.from_chat
+  const fromTitle = useStore((st) => st.sessions.find((x) => x.id === from?.id)?.title)
   const row = (chat: Session | undefined, title: string, about: ReactNode) => (
     <button key={chat?.id ?? 'gone'} type="button" className="panel-row" disabled={!chat} onClick={() => navigate(`/chat/${chat!.id}`)}>
       {chat && <CrewFace look={lookFor(chat.engine, engines)} state={faceOf(chat, live[chat.id])} size={26} />}
@@ -269,6 +272,14 @@ function ChatTab({ session: s, linked, onRename, onProject, onSideSession, onLea
         <span className="grow min0 col"><span className="title-s">Files</span><span className="small muted ellipsis">{!files ? 'Everything this chat made' : files.total ? countWords(files.total, files.total) : 'None yet'}</span></span>
         <CaretRight className="muted" />
       </button>
+
+      {from && (
+        <button type="button" className="panel-row" onClick={() => navigate(`/chat/${from.id}`)}>
+          <ArrowBendLeftUp className="primary-ink" size={20} />
+          <span className="grow min0 col"><span className="title-s ellipsis">Added in {fromTitle ?? from.title}</span><span className="small muted ellipsis">The chat that made this card</span></span>
+          <CaretRight className="muted" />
+        </button>
+      )}
 
       {made.length > 0 && <>
         <div className="sheet-label">Cards made here</div>

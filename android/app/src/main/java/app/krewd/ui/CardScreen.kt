@@ -114,7 +114,7 @@ fun CardScreen(state: UiState, viewModel: KrewdViewModel, card: BoardCard, ui: B
                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp).semantics { heading(); contentDescription = card.title },
                 )
             }
-            CardChips(card, Modifier.padding(start = 6.dp, top = 6.dp), page = true, links = cardLinks(card, state, viewModel::openCardOrChat, viewModel::openSession, page = true))
+            CardChips(card, Modifier.padding(start = 6.dp, top = 6.dp), page = true, links = pageLinks(card, state, viewModel::openCardOrChat, viewModel::openSession))
             Row(Modifier.padding(start = 6.dp, top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box {
                     KrewdPill(onClick = { projects = true }, enabled = online, glass = false, height = 34.dp, color = colors.surfaceContainer) {

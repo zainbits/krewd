@@ -351,7 +351,6 @@ fun BoardScreen(state: UiState, viewModel: KrewdViewModel, padding: PaddingValue
                                     onMenu = { hold.menu = card.id },
                                     onAnswer = { card.sessionId?.let(viewModel::openSession) },
                                     onPause = { viewModel.pauseCard(card.id) },
-                                    onOpenCard = viewModel::openCardOrChat, onOpenChat = viewModel::openSession,
                                 )
                             }
                             KrewdMenu(hold.menu == card.id, onDismiss = { hold.menu = null }, backdrop = backdrop) {
@@ -535,7 +534,6 @@ private fun StageTitle(title: String, count: Int, link: String?, onLink: () -> U
 private fun CardRow(
     card: BoardCard, board: Board, state: UiState, now: java.time.Instant, place: String?, shape: RoundedCornerShape, starting: Boolean,
     onClick: () -> Unit, onMenu: () -> Unit, onAnswer: () -> Unit, onPause: () -> Unit,
-    onOpenCard: (BoardCard) -> Unit, onOpenChat: (String) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val krewd = LocalKrewdColors.current
@@ -558,7 +556,7 @@ private fun CardRow(
                     line, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     color = if (card.needsYou || card.asks) needsInk() else colors.onSurfaceVariant, modifier = Modifier.padding(top = 1.dp),
                 )
-                CardChips(card, Modifier.padding(top = 7.dp), links = cardLinks(card, state, onOpenCard, onOpenChat))
+                CardChips(card, Modifier.padding(top = 7.dp), links = boardLinks(card, state))
                 if (card.stage == Stage.Progress && card.progress != null) ProgressLine(card.progress / 100f, Modifier.padding(top = 9.dp, end = 40.dp))
                 if (card.needsYou) Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = onAnswer, colors = ButtonDefaults.buttonColors(containerColor = krewd.needs, contentColor = krewd.onNeeds)) { Text("Answer") }
@@ -610,33 +608,45 @@ internal fun CardChips(card: BoardCard, modifier: Modifier = Modifier, page: Boo
     FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         chips.forEach { (text, back, ink) -> BoardChip(text, back, ink) }
         links.forEach { link ->
+            val ink = if (link.onOpen != null) colors.onSecondaryContainer else colors.onSurfaceVariant
             Row(
-                Modifier.clip(RoundedCornerShape(8.dp)).background(colors.secondaryContainer).clickable(onClick = link.onOpen).padding(horizontal = 8.dp, vertical = 4.dp),
+                if (link.onOpen != null) Modifier.clip(RoundedCornerShape(8.dp)).background(colors.secondaryContainer).clickable(onClick = link.onOpen).padding(horizontal = 8.dp, vertical = 4.dp)
+                else Modifier.padding(vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(painterResource(link.icon), contentDescription = null, tint = colors.onSecondaryContainer, modifier = Modifier.size(13.dp))
-                Text(link.text, style = MaterialTheme.typography.labelMedium, color = colors.onSecondaryContainer, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Icon(painterResource(link.icon), contentDescription = null, tint = ink, modifier = Modifier.size(13.dp))
+                Text(link.text, style = MaterialTheme.typography.labelMedium, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
 }
 
-/** A chip that leads somewhere: to the card a card's chat made, or to the chat that made it. */
-internal class CardLink(val icon: Int, val text: String, val onOpen: () -> Unit)
+/** The way between a card and the chat that made it: a chip that opens it, or only words without [onOpen]. */
+internal class CardLink(val icon: Int, val text: String, val onOpen: (() -> Unit)? = null)
 
-internal fun cardLinks(card: BoardCard, state: UiState, onOpenCard: (BoardCard) -> Unit, onOpenChat: (String) -> Unit, page: Boolean = false): List<CardLink> = buildList {
+/** On the board only words: a tap anywhere on a card opens that card, and the links are inside. */
+internal fun boardLinks(card: BoardCard, state: UiState): List<CardLink> = buildList {
     val made = madeIn(state.cards, card.sessionId)
-    if (made.isNotEmpty()) add(
-        CardLink(R.drawable.ic_ph_arrow_bend_down_right_24, if (made.size == 1) "Made 1 card" else "Made ${made.size} cards") {
+    if (made.isNotEmpty()) add(CardLink(R.drawable.ic_ph_arrow_bend_down_right_24, madeWords(made)))
+    val from = card.fromChat
+    if (from != null && (card.stage == Stage.Backlog || card.stage == Stage.Assigned)) {
+        add(CardLink(R.drawable.ic_ph_arrow_bend_left_up_24, "From: ${state.session(from.id)?.title ?: from.title}"))
+    }
+}
+
+/** On a card's page, which has its own row for the chat it came from. */
+internal fun pageLinks(card: BoardCard, state: UiState, onOpenCard: (BoardCard) -> Unit, onOpenChat: (String) -> Unit): List<CardLink> {
+    val made = madeIn(state.cards, card.sessionId)
+    if (made.isEmpty()) return emptyList()
+    return listOf(
+        CardLink(R.drawable.ic_ph_arrow_bend_down_right_24, madeWords(made)) {
             // Several: its chat has them all.
             if (made.size == 1) onOpenCard(made[0]) else card.sessionId?.let(onOpenChat)
         },
     )
-    val from = card.fromChat
-    if (from != null && !page && (card.stage == Stage.Backlog || card.stage == Stage.Assigned)) {
-        add(CardLink(R.drawable.ic_ph_arrow_bend_left_up_24, "From: ${state.session(from.id)?.title ?: from.title}") { onOpenChat(from.id) })
-    }
 }
+
+private fun madeWords(made: List<BoardCard>) = if (made.size == 1) "Made 1 card" else "Made ${made.size} cards"
 
 @Composable
 internal fun BoardChip(text: String, back: Color, ink: Color) {

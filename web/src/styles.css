@@ -1033,7 +1033,8 @@ button.panel-row:hover:not(:disabled) { background: color-mix(in srgb, var(--sur
 [data-mode='light'] .card-chip.needs { background: color-mix(in srgb, var(--needs) 30%, transparent); color: var(--on-surface); }
 .card-chip.light { background: color-mix(in srgb, var(--ok) 16%, transparent); color: var(--ok); }
 button.card-chip { display: inline-flex; align-items: center; gap: 4px; background: var(--secondary-container); color: var(--on-secondary-container); }
-button.card-chip > svg { flex: none; font-size: 13px; }
+button.card-chip > svg, .card-origin > svg { flex: none; font-size: 13px; }
+.card-origin { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; font-size: 12px; line-height: 1.4; color: var(--on-surface-variant); }
 .card-from { max-width: 100%; margin-top: 14px; }
 .card-progress { margin-top: 10px; }
 .card-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }

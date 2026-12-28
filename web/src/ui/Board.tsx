@@ -4,7 +4,7 @@
  * one list by stage, what waits for the owner first. Only cards added to the board are here: other chats are one line
  * of the memory strip. Its dialogs are in BoardDialogs.tsx, a card's page in CardPage.tsx.
  */
-import { useEffect, useRef, useState, type DragEvent, type MouseEvent } from 'react'
+import { useEffect, useRef, useState, type DragEvent } from 'react'
 import { ArrowBendDownRight, ArrowBendLeftUp, ArrowsClockwise, DotsThree, Plus } from '@phosphor-icons/react'
 import {
   LIST_STAGES, STAGES, STAGE_TITLE, cardLine, cardTime, cardsByStage, madeIn, needsYou, outsideWords, placeOf, stagesFor, toCheck, usedWords, weightOf,
@@ -275,11 +275,13 @@ export function CardChips({ card, page, time }: { card: BoardCard; page?: boolea
   if (card.parked) chips.push(['Your changes wait', ''])
   if (card.stage === 'backlog' && files) chips.push([files === 1 ? '1 file' : `${files} files`, ''])
   if (!chips.length && !time && !made.length && !from) return null
-  const go = (path: string) => (e: MouseEvent) => { e.stopPropagation(); navigate(path) }
+  const madeWords = made.length === 1 ? 'Made 1 card' : `Made ${made.length} cards`
   return <div className="card-chips">{time && <span className="card-time">{time}</span>}{chips.map(([text, tone]) => <span key={text} className={cx('card-chip', tone)}>{text}</span>)}
-    {/* The two ways between a card and the chat that made it. */}
-    {made.length > 0 && <button type="button" className="card-chip link" title={made.map((c) => c.title).join('\n')}
-      onClick={go(made.length === 1 ? cardPath(made[0]) : `/chat/${card.session_id}`)}><ArrowBendDownRight />{made.length === 1 ? 'Made 1 card' : `Made ${made.length} cards`}</button>}
-    {from && <button type="button" className="card-chip link" title="The chat that made this card" onClick={go(`/chat/${from.id}`)}><ArrowBendLeftUp /><span className="ellipsis">From: {sessions.find((s) => s.id === from.id)?.title ?? from.title}</span></button>}
+    {/* The two ways between a card and the chat that made it. On the board only words: a press anywhere on a card opens that card, and the links are inside. */}
+    {made.length > 0 && (page
+      ? <button type="button" className="card-chip link" title={made.map((c) => c.title).join('\n')}
+        onClick={() => navigate(made.length === 1 ? cardPath(made[0]) : `/chat/${card.session_id}`)}><ArrowBendDownRight />{madeWords}</button>
+      : <span className="card-origin"><ArrowBendDownRight />{madeWords}</span>)}
+    {from && <span className="card-origin"><ArrowBendLeftUp /><span className="ellipsis">From: {sessions.find((s) => s.id === from.id)?.title ?? from.title}</span></span>}
   </div>
 }

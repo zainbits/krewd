@@ -252,6 +252,18 @@ private fun ChatTab(
         Icon(painterResource(R.drawable.ic_chevron_right_24), contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
     }
 
+    // This chat is a card's, and another chat made that card.
+    state.cards.firstOrNull { it.sessionId == session.id }?.fromChat?.let { from ->
+        PanelRow(onClick = { onLeave(); viewModel.openChatFrom(from.id) }) {
+            Icon(painterResource(R.drawable.ic_ph_arrow_bend_left_up_24), contentDescription = null, tint = colors.primary, modifier = Modifier.size(20.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Added in ${state.session(from.id)?.title ?: from.title}", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("The chat that made this card", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            }
+            Icon(painterResource(R.drawable.ic_chevron_right_24), contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
+        }
+    }
+
     val made = remember(state.cards, session.id) { madeIn(state.cards, session.id) }
     if (made.isNotEmpty()) {
         SheetLabel("Cards made here", compact = true)
