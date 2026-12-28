@@ -18,6 +18,7 @@ import { NewTask, askWith } from './NewTask'
 import { Pairing } from './Pairing'
 import { Palette } from './Palette'
 import { PreviewHost } from './Preview'
+import { ConnPill } from './ConnPill'
 import { Rail, connectionText } from './Rail'
 import { RoutineList, RoutinePage } from './Routines'
 import { Settings, useThemeChoice } from './Settings'
@@ -128,6 +129,7 @@ export function App() {
       <DiffViewerHost />
       <PreviewHost />
       <TapHost />
+      <ConnPill />
       <Toasts />
     </div>
   )

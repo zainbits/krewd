@@ -272,10 +272,10 @@ fun SettingsScreen(state: UiState, viewModel: KrewdViewModel, padding: PaddingVa
                 )
                 OutlinedButton(
                     onClick = { confirmRestart = true },
-                    enabled = state.connection is Connection.Online && !state.restarting,
+                    enabled = state.connection is Connection.Online && state.restartingSince == 0L,
                     modifier = Modifier.fillMaxWidth(),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                ) { Text(if (state.restarting) "Restarting…" else "Restart Krewd backend") }
+                ) { Text(if (state.restartingSince > 0) "Restarting…" else "Restart Krewd backend") }
             }
         }
     }

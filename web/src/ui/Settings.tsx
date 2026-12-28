@@ -241,8 +241,8 @@ export function Settings() {
           <div className="small muted">Server {version || '?'} · web app {__KREWD_VERSION__}{version && version !== __KREWD_VERSION__ ? ' · reload the page for the newer web app' : ''}</div>
           <Button onClick={async () => {
             if (!confirm('Restart the Krewd backend? Every running turn stops (it takes 10 to 15 s). Only for when something is stuck.')) return
+            // The server then says so to every open app (ConnPill).
             await store.api.call('POST', '/api/admin/restart', { retry: false }).catch((e) => store.toast(e.message, { error: true }))
-            store.kick()
           }}>Restart Krewd backend</Button>
         </div>
       </div>

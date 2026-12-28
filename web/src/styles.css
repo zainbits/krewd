@@ -308,6 +308,16 @@ kbd { font-family: var(--mono); font-size: 12px; background: var(--surface-conta
 .note-tray { display: flex; flex-direction: column; gap: 4px; padding: 6px 4px 6px; margin: 0 6px 2px; border-bottom: 1px solid var(--glass-edge); max-height: 40vh; overflow: auto; }
 .note-row { display: flex; align-items: flex-start; gap: 8px; padding: 4px 4px 4px 6px; border-radius: 12px; }
 .note-num { flex: none; min-width: 22px; height: 22px; margin-top: 1px; border-radius: 11px; border: 0; background: var(--primary); color: var(--on-primary); font-size: 12px; font-weight: 600; cursor: pointer; }
+.note-num.sent { align-self: flex-start; min-width: 20px; height: 20px; margin: 0; padding: 0 5px; line-height: 20px; text-align: center; cursor: inherit; }
+/* A note's number in the reply that answers it. */
+.note-num.ref { min-width: 19px; height: 19px; margin: 0 2px 0 0; padding: 0 5px; font: 600 11.5px/19px var(--font, inherit); vertical-align: 1px; position: relative; }
+.note-num.ref::after { content: ''; position: absolute; inset: -9px -5px; }
+.note-num.ref i { font-size: 0; }
+.note-num.ref[aria-expanded=true] { outline: 2px solid var(--primary); outline-offset: 2px; }
+.pop-card:has(> .note-card) { background: var(--surface-container-highest); } /* over text: solid, so only its own words read */
+.note-card { display: flex; flex-direction: column; gap: 6px; max-width: min(340px, calc(100vw - 48px)); font-size: 14px; }
+.note-card button.note-quote { text-align: left; border-width: 0 0 0 2px; background: none; padding-top: 0; padding-bottom: 0; font-family: inherit; max-height: 30vh; overflow: auto; }
+.note-card button.note-quote:not(:disabled) { cursor: pointer; }
 .note-quote { white-space: pre-line; font-size: 13px; font-style: italic; color: var(--on-surface-variant); border-left: 2px solid var(--primary); padding-left: 8px; }
 .ref-input.note-field { font-size: 14px; padding: 4px 0 2px 10px; max-height: 160px; }
 .ref-input.note-field.empty::before { left: 10px; top: 4px; }
@@ -724,6 +734,17 @@ button.panel-row:hover:not(:disabled) { background: color-mix(in srgb, var(--sur
 .lightbox.themed { background: var(--surface); }
 .lightbox.themed img { background: none; }
 .lightbox.themed .lightbox-bar, .lightbox.themed .lightbox-bar .icon-btn { color: var(--on-surface); }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+/* Krewd is away, or back (ConnPill.tsx): under a chat's title, on every page. */
+.conn-pill-slot { position: fixed; top: calc(env(safe-area-inset-top) + 64px); left: 0; right: 0; z-index: 69; display: flex; justify-content: center; pointer-events: none; }
+.conn-pill { display: inline-flex; align-items: center; gap: 9px; max-width: calc(100vw - 20px); min-height: 40px; padding: 0 16px 0 13px; border-radius: 999px; background: var(--surface-container-highest); color: var(--on-surface); box-shadow: var(--shadow-float); font-size: 14px; font-weight: 500; font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: auto; animation: conn-pill-in 0.18s ease-out; }
+.conn-pill:has(button) { padding-right: 6px; }
+.conn-pill > svg { flex: none; width: 18px; height: 18px; }
+.conn-pill .spinner { width: 15px; height: 15px; border-width: 2px; color: var(--primary); }
+.conn-pill.lost > svg { color: var(--needs); }
+.conn-pill.back > svg { color: var(--ok); }
+@keyframes conn-pill-in { from { opacity: 0; transform: translateY(-8px); } }
+@media (prefers-reduced-motion: reduce) { .conn-pill { animation: none; } }
 .toasts { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); z-index: 70; display: flex; flex-direction: column; gap: 8px; align-items: center; }
 .toast { display: flex; align-items: center; gap: 10px; min-width: 300px; max-width: 560px; padding: 8px 8px 8px 18px; border-radius: 16px; background: var(--inverse-surface); color: var(--inverse-on-surface); box-shadow: 0 8px 24px rgba(0,0,0,0.3); font-size: 14px; }
 .toast .btn.text { color: var(--inverse-primary); }

@@ -29,7 +29,6 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -295,15 +294,13 @@ fun KrewdApp(viewModel: KrewdViewModel) {
                 ),
         )
     }
-    if (state.restarting) {
-        RestartingPill(
-            glass = depth == 0,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .padding(top = ShellDimensions.TITLE_PILL_TOP_GAP + ShellDimensions.TITLE_PILL_HEIGHT + 8.dp),
-        )
-    }
+    ConnPill(
+        state, glass = depth == 0, onWhy = viewModel::toast,
+        modifier = Modifier
+            .align(Alignment.TopCenter)
+            .windowInsetsPadding(WindowInsets.statusBars)
+            .padding(top = ShellDimensions.TITLE_PILL_TOP_GAP + ShellDimensions.TITLE_PILL_HEIGHT + 8.dp),
+    )
     GlassMenuLayer(menuHost)
     // A project change can be made on Home, in its search or in a chat: its Undo and its sheets are over all of them.
     val projectUndo = state.projectUndo?.takeIf { state.pendingDelete == null }
@@ -351,21 +348,6 @@ private fun UndoPill(text: String, onUndo: () -> Unit, glass: Boolean, modifier:
                 modifier = Modifier.weight(1f, fill = false),
             )
             TextButton(onClick = onUndo) { Text("Undo") }
-        }
-    }
-}
-
-/** While the server restarts: a pill at the top until it answers again (the chat history is on the server). */
-@Composable
-private fun RestartingPill(glass: Boolean, modifier: Modifier = Modifier) {
-    KrewdPill(modifier, glass = glass) {
-        Row(
-            Modifier.padding(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-            Text("Restarting Krewd… reconnecting", style = MaterialTheme.typography.labelLarge)
         }
     }
 }

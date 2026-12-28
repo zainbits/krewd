@@ -100,3 +100,29 @@ async def test_client_log_is_written(hub, server):
     lines = (hub.settings.state_dir / "client-connection.log").read_text().splitlines()
     assert [json.loads(line)["kind"] for line in lines] == ["back", "online"]
     assert json.loads(lines[0])["from"].startswith("android/")
+
+
+async def test_a_stopping_server_tells_the_open_apps_once(hub, server):
+    hello = json.dumps({"type": "hello", "token": TOKEN, "after": 0})
+    async with connect(f"ws://{server}/api/live") as ws:
+        await ws.send(hello)
+        await receive(ws, "ready")
+        assert len(hub.live_apps) == 1
+        await hub.say_restarting()
+        await receive(ws, "restarting")
+        await hub.say_restarting()
+        with pytest.raises(asyncio.TimeoutError):
+            await receive(ws, "restarting", timeout=0.5)
+        async with connect(f"ws://{server}/api/live") as late:  # it came in the last seconds
+            await late.send(hello)
+            await receive(late, "ready")
+            await receive(late, "restarting")
+    await wait_until_gone(hub)
+
+
+async def wait_until_gone(hub) -> None:
+    for _ in range(100):
+        if not hub.live_apps:
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError("a closed connection is still in live_apps")

@@ -82,6 +82,8 @@ data class TextItem(
     val pictures: List<Attachment> = emptyList(),
     /** When its last words came (ISO). */
     val at: String? = null,
+    /** The margin notes it answers, by their numbers (NoteTags.kt). */
+    val noted: Noted? = null,
 ) : ChatItem {
     val isThought: Boolean get() = role == "thought"
 }
@@ -215,6 +217,8 @@ class Timeline {
     private val turnEdits = LinkedHashSet<String>()
     /** The running turn's replies (row keys, in order), for the pictures they name. */
     private val turnReplies = LinkedHashSet<String>()
+    /** The message whose margin notes the running turn answers. */
+    private val noted = NotedTurn<Noted>()
     /** Client ids the server has stored, so local "sending" rows can be dropped. */
     val clientIds = HashSet<String>()
     var lastSeq: Long = 0
@@ -263,7 +267,7 @@ class Timeline {
                     at = event.at,
                 )
                 add(item)
-                if (messageId != null) messages[messageId] = item.key
+                if (messageId != null) messages[messageId] = item.key else joined(item)
                 item.clientId?.let { clientIds.add(it) }
             }
             "message" -> {
@@ -290,7 +294,11 @@ class Timeline {
                 when {
                     // A message that waited joins the chat where it was sent to the agent (or stopped), not where
                     // it was written.
-                    (item.undelivered || item.state == "withdrawn") && !updated.undelivered && state != "withdrawn" -> { remove(at); add(updated) }
+                    (item.undelivered || item.state == "withdrawn") && !updated.undelivered && state != "withdrawn" -> {
+                        remove(at)
+                        add(updated)
+                        if (state == "delivered") joined(updated)
+                    }
                     else -> put(key, updated)
                 }
             }
@@ -300,9 +308,12 @@ class Timeline {
                 if (existing != null) {
                     put(key, existing.copy(text = existing.text + p.optString("text"), at = event.at))
                 } else {
-                    add(TextItem(key, p.optString("role", "assistant"), p.optString("text"), at = event.at))
+                    add(TextItem(key, p.optString("role", "assistant"), p.optString("text"), at = event.at, noted = noted.now))
                 }
-                if (p.optString("role", "assistant") == "assistant") turnReplies += key
+                if (p.optString("role", "assistant") == "assistant") {
+                    turnReplies += key
+                    noted.replied()
+                }
             }
             "tool" -> {
                 val key = "tool-" + p.optString("tool_call_id", event.seq.toString())
@@ -369,6 +380,7 @@ class Timeline {
             "phone_stop" -> add(NoticeItem("phone-stop-${event.seq}", "You stopped phone control on ${p.optString("phone", "the phone")}", isError = false))
             "turn_end" -> {
                 closePlan()
+                noted.ended()
                 items.forEachIndexed { i, it -> if (it is UserItem && it.state == "editing") items[i] = it.copy(passed = true) }
                 changes(event.seq)?.let(::add)
                 ChatRef.list(p.optJSONArray("chats")).takeIf { it.isNotEmpty() }?.let { add(NamedChatsItem("chats-${event.seq}", it)) }
@@ -384,6 +396,8 @@ class Timeline {
         }
         return true
     }
+
+    private fun joined(m: UserItem) = noted.joined(Noted(m.notes, m.attachments, m.chats), m.notes.size)
 
     /** Gives the turn's replies the pictures they name; what stays is for the row under them. */
     private fun placePictures(files: List<Attachment>): List<Attachment> {

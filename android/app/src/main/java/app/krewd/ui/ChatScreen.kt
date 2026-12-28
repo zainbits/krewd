@@ -1172,7 +1172,7 @@ private fun ChatRow(
             val pending = state.asks.firstOrNull { it.id == item.ask.id }
             if (pending != null) AskCard(pending, viewModel, RoundedCornerShape(20.dp)) else AskDoneRow(item.ask)
         }
-        is TextItem -> if (item.isThought) ThoughtRow(item.key, item.text) else ReplyText(item)
+        is TextItem -> if (item.isThought) ThoughtRow(item.key, item.text) else ReplyText(item, known, viewModel::openChatFrom, onJump)
         is WorkItem -> WorkRow(item, busy, live = busy && last, viewModel::toolImage)
         // Outside a run only as an edit that shows its changes.
         is ToolItem -> if (item.showsDiff()) EditCard(item, busy, awaiting) else WorkRow(WorkItem("work-" + item.key, listOf(item)), busy, live = false, viewModel::toolImage)
@@ -1259,7 +1259,10 @@ private fun UserRow(
 
 /** An agent's reply: its parts take margin notes (tap, swipe, or Note in the selection menu). */
 @Composable
-private fun ReplyText(item: TextItem) {
+private fun ReplyText(item: TextItem, known: (String) -> Boolean, onOpenChat: (String) -> Unit, onJump: (ReplyNote) -> Unit) {
+    val answers = remember(item.noted) {
+        item.noted?.let { noted -> Answers(noted.notes.size) { n, close -> NotedCard(noted, n, known, onOpenChat = { close(); onOpenChat(it) }, onJump = { close(); onJump(it) }) } }
+    }
     val hooks = LocalNoteHooks.current
     val live = LocalLiveReply.current
     val streaming = live.key == item.key
@@ -1270,7 +1273,7 @@ private fun ReplyText(item: TextItem) {
         val shown = if (item.role == "assistant") linkChats(smooth.text, titles) else smooth.text
         if (streaming || smooth.text.length < item.text.length) LiveMarkdown(shown, smooth.fade) else Markdown(shown, pictures = item.pictures)
     }
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+    CompositionLocalProvider(LocalAnswers provides answers) { Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         if (hooks == null || item.role != "assistant") {
             SelectionContainer { body() }
         } else {
@@ -1282,7 +1285,7 @@ private fun ReplyText(item: TextItem) {
         }
         // Its icon lines up with the text's edge.
         MessageFoot(item.text, item.at, MaterialTheme.colorScheme.onSurfaceVariant, Modifier.offset(x = (-4).dp), quiet = streaming || smooth.text.length < item.text.length)
-    }
+    } }
 }
 
 /** A routine's run, as Krewd sent it: a header with the full prompt behind a tap. */

@@ -106,6 +106,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.krewd.R
 import app.krewd.data.PendingFile
+import app.krewd.data.Noted
 import app.krewd.data.ReplyNote
 import app.krewd.data.UserItem
 import kotlin.math.abs
@@ -117,7 +118,7 @@ import kotlinx.coroutines.launch
 private val NOTE_COLORS = listOf(
     Color(0xFFFF8A3D), Color(0xFF5AC8FA), Color(0xFFB48CFF), Color(0xFF4CD98A), Color(0xFFFF6B8B), Color(0xFFF2C744),
 )
-private val NOTE_INK = Color(0xFF16120E)
+internal val NOTE_INK = Color(0xFF16120E)
 
 fun noteColor(number: Int): Color = NOTE_COLORS[(number - 1).mod(NOTE_COLORS.size)]
 
@@ -563,6 +564,23 @@ private fun NoteCard(
         ) {
             Icon(painterResource(R.drawable.ic_close_24), contentDescription = "Remove note", tint = colors.onSurfaceVariant, modifier = Modifier.size(16.dp))
         }
+    }
+}
+
+/** Note [n] of the message a reply answers, behind its number there: what it was on (a tap shows it), what it said. */
+@Composable
+fun NotedCard(noted: Noted, n: Int, known: (String) -> Boolean, onOpenChat: (String) -> Unit, onJump: (ReplyNote) -> Unit) {
+    val note = noted.notes.getOrNull(n - 1) ?: return
+    val colors = MaterialTheme.colorScheme
+    Column(
+        Modifier.clickable(enabled = note.ref != null, onClickLabel = "Show where it is") { onJump(note) }.heightIn(max = 320.dp).verticalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            NoteBadge(n)
+            Text(shownQuote(note.quote), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 6, overflow = TextOverflow.Ellipsis)
+        }
+        if (note.note.isNotBlank()) TypedMarkdown(note.note, noted.files, noted.chats, known, colors.onSurface, colors.surfaceContainerHighest, onOpenChat, small = true, selectable = false)
     }
 }
 

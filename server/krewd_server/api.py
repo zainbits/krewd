@@ -1901,7 +1901,8 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
         headers on a WebSocket). Then the server sends `{"type": "events", "events": [...], "last_seq": n}` whenever
         there are new events, and answers each `{"type": "ping", "id": x}` with `{"type": "pong", "id": x}`. Each ping
         checks the token again, so a session that ran out or a removed device ends with an `error` message and close
-        code 4401. No protocol-level pings: the client decides how often to check (rarely in the background).
+        code 4401. `{"type": "restarting"}` comes just before the server stops. No protocol-level pings: the client
+        decides how often to check (rarely in the background).
         """
         await ws.accept()
         host = ws.client.host if ws.client else None
@@ -1933,6 +1934,9 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
             except (TypeError, ValueError):
                 after = 0
             await send({"type": "ready", "last_seq": hub.last_seq, "version": __version__})
+            hub.live_apps.add(send)
+            if hub.restarting:  # it came in the seconds before the end
+                await send({"type": "restarting"})
 
             async def pump() -> None:
                 nonlocal after
@@ -1970,6 +1974,7 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
             with suppress(Exception):
                 await ws.close(4400)
         finally:
+            hub.live_apps.discard(send)
             with suppress(Exception):
                 await ws.close()
 

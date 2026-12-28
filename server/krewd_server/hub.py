@@ -60,6 +60,8 @@ CHAT_ID_RE = re.compile(r"(?<![0-9a-fA-F-])([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-
 SCHEDULER_TICK = 15  # seconds between looks for due routines
 PROBE_RETRY = 60.0  # seconds before probing an engine again after a failed probe
 RUN_SUMMARY_MAX = 2000
+# Before the server stops, how long an open app may take to be told.
+SAY_RESTARTING_SECONDS = 1.0
 BROWSER_VIEW_IDLE = 60.0  # seconds of agent work without the browser that fold a chat's picture-in-picture
 BROWSER_VIEW_TICK = 5.0  # seconds between looks at that clock
 ACTIVE_TOOL = (None, "pending", "in_progress")
@@ -317,7 +319,7 @@ def _with_notes(
     may place the message's [files] and [chats] in its text, like the message itself (refs.inline)."""
     if not notes:
         return text
-    lines = ["The owner left notes on parts of your earlier replies:"]
+    lines = ["The owner left notes on parts of your earlier replies (they see the same numbers, also where you write [1]):"]
     for i, n in enumerate(notes, 1):
         quote = "\n".join("> " + line for line in str(n.get("quote") or "").strip().splitlines())
         note = refs.inline(str(n.get("note") or ""), files, chats).strip()
@@ -403,6 +405,8 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles):
         self.settings = settings
         self.pool = pool
         self.alerts = Alerts(pool, self.emit)  # notifications, their levels and the Needs you items (alerts.py)
+        self.live_apps: set[Any] = set()  # each open live connection's `send` (api.py, live)
+        self.restarting = False
         self.procs: dict[str, AcpProcess] = {}
         self.proc_locks: dict[str, asyncio.Lock] = {}
         self.runtimes: dict[uuid.UUID, Runtime] = {}
@@ -2135,6 +2139,14 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles):
         await self.emit_session(rt.id)
         rt.wake.set()  # messages that waited behind it
 
+    async def say_restarting(self) -> None:
+        """Tell every open app that the server stops now, so it can say "Restarting" instead of guessing. Once."""
+        if self.restarting:
+            return
+        self.restarting = True
+        await asyncio.gather(*(asyncio.wait_for(send({"type": "restarting"}), SAY_RESTARTING_SECONDS) for send in list(self.live_apps)),
+                             return_exceptions=True)  # an app that is gone hears nothing: it sees the connection end
+
     def restart(self) -> None:
         """Emergency restart from the app: stop every agent process group, then exit.
 
@@ -2142,6 +2154,7 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles):
         a separate unit and is left alone.
         """
         async def go() -> None:
+            await self.say_restarting()
             await asyncio.sleep(0.5)  # let the HTTP answer go out
             log.warning("restart requested from the app: stopping agents and exiting")
             groups = [p.pid for p in self.procs.values() if p.pid]

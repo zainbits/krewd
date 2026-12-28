@@ -6,9 +6,12 @@
 import type { Approval, Ask, ChatRef, FileRef, KrewdEvent, Proposal, BrowserTabRef } from './models'
 import type { CardRef } from './board'
 import type { FileDiff } from './diff'
+import { NotedTurn } from './noteTags.ts'
 import { assignPictures } from './pictures.ts'
 
 export interface Note { quote: string; note?: string; ref?: string | null }
+/** A message's margin notes, with the files and chats placed in them. */
+export interface Noted { notes: Note[]; files: FileRef[]; chats: ChatRef[] }
 
 export type ChatItem =
   | {
@@ -48,6 +51,8 @@ export interface TextItem {
   pictures?: FileRef[]
   /** When its last words came (ISO). */
   at?: string
+  /** The margin notes it answers, by their numbers (lib/noteTags). */
+  noted?: Noted
 }
 export interface ToolItem {
   type: 'tool'; key: string; title: string; kind?: string; status?: string; input?: string | null; output?: string | null; images: string[]
@@ -97,6 +102,8 @@ export class Timeline {
   private turnEdits = new Set<string>()
   /** The running turn's replies (row keys, in order), for the pictures they name. */
   private turnReplies = new Set<string>()
+  /** The message whose margin notes the running turn answers. */
+  private noted = new NotedTurn<Noted>()
   clientIds = new Set<string>()
   lastSeq = 0
 
@@ -116,6 +123,7 @@ export class Timeline {
           notes: p.notes ?? [], voice: !!meta.voice, edited: !!p.edited, at: e.created_at,
         }
         this.add(item)
+        if (!item.messageId) this.joined(item)
         if (item.messageId) this.messages.set(item.messageId, item.key)
         if (item.clientId) this.clientIds.add(item.clientId)
         return true
@@ -137,6 +145,7 @@ export class Timeline {
           // A message that waited joins the chat where it was sent to the agent (or stopped), not where it was written.
           this.remove(at)
           this.add(updated)
+          if (updated.state === 'delivered') this.joined(updated)
         } else this.items[at] = updated
         return true
       }
@@ -145,8 +154,8 @@ export class Timeline {
         const at = this.index.get(key)
         const old = at !== undefined ? this.items[at] : undefined
         if (old?.type === 'text') this.items[at!] = { ...old, text: old.text + (p.text ?? ''), at: e.created_at }
-        else this.add({ type: 'text', key, role: p.role ?? 'assistant', text: p.text ?? '', at: e.created_at })
-        if ((p.role ?? 'assistant') === 'assistant') this.turnReplies.add(key)
+        else this.add({ type: 'text', key, role: p.role ?? 'assistant', text: p.text ?? '', at: e.created_at, noted: this.noted.now })
+        if ((p.role ?? 'assistant') === 'assistant') { this.turnReplies.add(key); this.noted.replied() }
         return true
       }
       case 'tool': {
@@ -192,6 +201,7 @@ export class Timeline {
         return true
       case 'turn_end': {
         this.closePlan()
+        this.noted.ended()
         this.items.forEach((it, i) => { if (it.type === 'user' && it.state === 'editing') this.items[i] = { ...it, passed: true } })
         const changes = this.changes(e.seq)
         if (changes) this.add(changes)
@@ -208,6 +218,10 @@ export class Timeline {
       default:
         return false
     }
+  }
+
+  private joined(m: { notes: Note[]; attachments: FileRef[]; chats: ChatRef[] }) {
+    this.noted.joined({ notes: m.notes, files: m.attachments, chats: m.chats }, m.notes.length)
   }
 
   snapshot(): ChatItem[] {

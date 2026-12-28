@@ -11,6 +11,7 @@ import type { ThemedToken } from 'shiki/core'
 import { highlight, languageOf } from '../lib/highlight'
 import { renderMermaid } from '../lib/mermaid'
 import type { FileRef } from '../lib/models'
+import { noteTags } from '../lib/noteTags'
 import { rehypePictures } from '../lib/pictures'
 import { store, useStore } from '../lib/store'
 import { remarkTyped, typedMarkdown } from '../lib/typed'
@@ -18,7 +19,7 @@ import { Copy, Check, TextAlignLeft, Code as CodeIcon, ArrowsOut } from '@phosph
 import { openLightbox } from './Lightbox'
 import { HandedImages } from './Pictures'
 import { navigate } from './nav'
-import { Button, IconButton } from './kit'
+import { Button, IconButton, PopCard, Popover } from './kit'
 
 const UUID = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 const CHAT_ID = new RegExp(`krewd://chat/(${UUID})|\`(${UUID})\`|(?<![\\w/(\\[-])(${UUID})(?![\\w-])`, 'gi')
@@ -157,8 +158,49 @@ function Placed(props: { children?: ReactNode }) {
 /** What a message of the owner's shows for a file or chat placed in its text, and its name where only words fit. */
 export interface TypedRefs { show: (kind: 'file' | 'chat', n: number) => ReactNode; nameOf: (kind: 'file' | 'chat', n: number) => string }
 const Refs = createContext<TypedRefs | null>(null)
+
+/** The margin notes a reply answers: how many, and each one's card. Where it writes their number, it is a button. */
+export interface Answers { count: number; show: (n: number) => ReactNode }
+const Answered = createContext<Answers | null>(null)
+function NoteNumber({ n }: { n: number }) {
+  const answers = useContext(Answered)
+  const [open, setOpen] = useState(false)
+  if (!answers) return <>[{n}]</>
+  return (
+    <Popover open={open} onClose={() => setOpen(false)} placement="up-start" trigger={
+      // The brackets are there for a copy and for a note on this part, not for the eye.
+      <button type="button" className="note-num ref" aria-label={`Your note ${n}`} aria-expanded={open} onClick={() => setOpen(!open)}><i>[</i>{n}<i>]</i></button>
+    }><PopCard label={`Your note ${n}`}>{answers.show(n)}</PopCard></Popover>
+  )
+}
+
+/** Puts a button in the place of each note number in a reply's words (lib/noteTags), outside code and links. */
+function rehypeNoteTags(count: number) {
+  return (tree: any) => {
+    const visit = (parent: any) => {
+      parent.children = (parent.children ?? []).flatMap((node: any) => {
+        if (node.type === 'element') { if (!['a', 'code', 'pre'].includes(node.tagName)) visit(node); return [node] }
+        if (node.type !== 'text') return [node]
+        const out: any[] = []
+        let from = 0
+        for (const tag of noteTags(node.value, count)) {
+          if (tag.start > from) out.push({ type: 'text', value: node.value.slice(from, tag.start) })
+          for (const n of tag.notes) out.push({ type: 'element', tagName: 'span', properties: { dataNote: String(n) }, children: [] })
+          from = tag.end
+        }
+        if (!from) return [node]
+        if (from < node.value.length) out.push({ type: 'text', value: node.value.slice(from) })
+        return out
+      })
+    }
+    visit(tree)
+  }
+}
+
 function Span({ children, className, ...rest }: { children?: ReactNode; className?: string }) {
   const refs = useContext(Refs)
+  const note = Number((rest as any)['data-note'])
+  if (note) return <NoteNumber n={note} />
   const ref = /^(file|chat):(\d+)$/.exec(String((rest as any)['data-ref'] ?? ''))
   return ref ? refs?.show(ref[1] as 'file' | 'chat', Number(ref[2])) : <span className={className}>{children}</span>
 }
@@ -232,9 +274,9 @@ function rehypeNoteParts() {
   }
 }
 
-const Block = memo(function Block({ text, closed, parts = false, paths = '' }: { text: string; closed: boolean; parts?: boolean; paths?: string }) {
+const Block = memo(function Block({ text, closed, parts = false, paths = '', noted = 0 }: { text: string; closed: boolean; parts?: boolean; paths?: string; noted?: number }) {
   return (
-    <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[...(parts ? [rehypeNoteParts] : []), ...(paths ? [() => rehypePictures(paths.split('\n'))] : [])]} urlTransform={urlTransform} components={components(closed)}>
+    <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[...(parts ? [rehypeNoteParts] : []), ...(paths ? [() => rehypePictures(paths.split('\n'))] : []), ...(noted ? [() => rehypeNoteTags(noted)] : [])]} urlTransform={urlTransform} components={components(closed)}>
       {text}
     </ReactMarkdown>
   )
@@ -260,16 +302,18 @@ function blocks(text: string): string[] {
 const NO_PICTURES: FileRef[] = []
 
 /** [notes]: a finished reply whose parts take margin notes (see rehypeNoteParts). [pictures]: files it handed back, shown
- *  where it names them (lib/pictures). */
-export function Markdown({ text, live = false, notes = false, pictures = NO_PICTURES }: { text: string; live?: boolean; notes?: boolean; pictures?: FileRef[] }) {
+ *  where it names them (lib/pictures). [answers]: the margin notes it answers. */
+export function Markdown({ text, live = false, notes = false, pictures = NO_PICTURES, answers }: { text: string; live?: boolean; notes?: boolean; pictures?: FileRef[]; answers?: Answers }) {
   const titles = useChatTitles()
   const shown = useMemo(() => linkChats(text, titles), [text, titles])
-  if (!live) return <Pictures value={pictures}><div className="md"><Block text={shown} closed parts={notes} paths={pictures.map((f) => f.path).join('\n')} /></div></Pictures>
+  if (!live) return <Answered value={answers ?? null}><Pictures value={pictures}><div className="md"><Block text={shown} closed parts={notes} paths={pictures.map((f) => f.path).join('\n')} noted={answers?.count} /></div></Pictures></Answered>
   const parts = blocks(shown)
   return (
-    <div className="md">
-      {parts.map((b, i) => <Block key={i} text={b} closed={i < parts.length - 1} />)}
-    </div>
+    <Answered value={answers ?? null}>
+      <div className="md">
+        {parts.map((b, i) => <Block key={i} text={b} closed={i < parts.length - 1} noted={answers?.count} />)}
+      </div>
+    </Answered>
   )
 }
 

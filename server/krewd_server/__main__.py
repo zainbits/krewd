@@ -155,9 +155,18 @@ async def serve() -> None:
         for server, _ in servers:
             server.should_exit = True
 
+    async def leave() -> None:
+        """Asked to stop: the open apps hear it first."""
+        try:
+            await hub.say_restarting()
+        finally:
+            stop()
+
     loop = asyncio.get_running_loop()
+    leaving: set[asyncio.Task] = set()
     for sig in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(sig, stop)
+        # Once: a Ctrl-C often comes twice, from the terminal and from the program that started this one.
+        loop.add_signal_handler(sig, lambda: None if leaving else leaving.add(loop.create_task(leave())))
     tasks = [asyncio.create_task(server.serve(sockets=socks)) for server, socks in servers]
     try:
         if announcer:

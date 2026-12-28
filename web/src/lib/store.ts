@@ -16,6 +16,7 @@ import { projectOf, type Project } from './projects'
 import type { Fold, Side } from './pip'
 import { clearAll as clearCache, forgetChat, readChat, readState, saveChat, saveState } from './cache'
 import { connLog, sendConnLog } from './connlog'
+import { isBack, RESTART_LOST_MS } from './connPill'
 import { clearDraft, saveDraft } from './draft'
 import { incoming } from './refs'
 import { IOS, isTouch, presenceName } from './device'
@@ -23,6 +24,8 @@ import { TapCancelled, withTap } from './tap'
 
 /** Not connected for this long: "Offline" with the reason (before it, "Reconnecting"). */
 const OFFLINE_AFTER_MS = 15_000
+/** "Krewd is back" stays this long. */
+const BACK_MS = 4000
 /** How often the live connection is checked while the tab is in front, and behind it. */
 const PING_VISIBLE_MS = 15_000
 const PING_HIDDEN_MS = 60_000
@@ -114,6 +117,11 @@ export interface State {
   boardResources: BoardResources | null
   workdir: string
   version: string
+  /** For the pill at the top (lib/connPill): when the server said it restarts, and when the connection was lost (0: neither). */
+  restartingSince: number
+  downSince: number
+  /** It answers again: said for a few seconds, or, with a newer web app to load, until that is done or dismissed. */
+  back: { version: string; reload: boolean } | null
   live: Record<string, LiveInfo>
   /** [fresh]: loaded from the server, not only from the copy kept here. */
   chat: { id: string; items: ChatItem[]; loading: boolean; fresh?: boolean; error?: string } | null
@@ -190,7 +198,7 @@ const faceKind = (kind?: string): LiveInfo['kind'] =>
 export class Store {
   state: State = {
     phase: 'loading', device: null, connection: { kind: 'connecting' }, engines: [], sessions: [], approvals: [], needs: [],
-    proposals: [], secrets: [], asks: [], routines: [], reminders: [], prefs: {}, board: null, cards: [], projects: null, folds: {}, flash: null, boardResources: null, workdir: '', version: '', live: {}, chat: null, outbox: readOutbox(), notes: readMap<Note[]>(NOTES_KEY), edits: readMap<MessageEdit>(EDITS_KEY), pipFolds: {}, goneTabs: [], archived: null, toasts: [],
+    proposals: [], secrets: [], asks: [], routines: [], reminders: [], prefs: {}, board: null, cards: [], projects: null, folds: {}, flash: null, boardResources: null, workdir: '', version: '', restartingSince: 0, downSince: 0, back: null, live: {}, chat: null, outbox: readOutbox(), notes: readMap<Note[]>(NOTES_KEY), edits: readMap<MessageEdit>(EDITS_KEY), pipFolds: {}, goneTabs: [], archived: null, toasts: [],
   }
   api = new Api(null)
   private listeners = new Set<() => void>()
@@ -344,7 +352,9 @@ export class Store {
         if ((e as Error).name === 'AbortError' && this.poll?.signal.aborted) continue // kicked: poll again at once
         this.down((e as Error).message || 'Cannot reach Krewd')
         await new Promise<void>((resolve) => {
-          const t = setTimeout(resolve, backoff(attempt, 500, 15_000))
+          // While the server restarts, every second, so this page is back as soon as it is.
+          const restarting = Date.now() - this.state.restartingSince < RESTART_LOST_MS
+          const t = setTimeout(resolve, restarting ? 1000 : backoff(attempt, 500, 15_000))
           this.wake = () => { clearTimeout(t); resolve() }
         })
         this.wake = null
@@ -353,11 +363,30 @@ export class Store {
     }
   }
 
+  dismissBack() { this.set({ back: null }) }
+
+  /** The live connection is there (again), on a server of this [version]. */
+  private answered(version: string) {
+    const { restartingSince, version: before } = this.state
+    const back = isBack(restartingSince, before, version)
+    this.set({ restartingSince: 0, ...(version ? { version } : {}) })
+    if (!back) return
+    const said = { version, reload: false }
+    this.set({ back: said })
+    setTimeout(() => { if (this.state.back === said) this.set({ back: null }) }, BACK_MS)
+    // The build this server hands out (./master.sh web leaves its version there): a newer one is offered.
+    void fetch('/version.txt', { cache: 'no-store', signal: AbortSignal.timeout(10_000) }).then(async (r) => {
+      const web = r.ok ? (await r.text()).trim() : ''
+      if (/^\d+\.\d+\.\d+$/.test(web) && web !== __KREWD_VERSION__) this.set({ back: { version: web, reload: true } })
+    }).catch((e) => connLog('version', { error: String(e) })) // asked again after the next restart
+  }
+
   /** Connected (again): the state says so at once, unsent messages go, and the log goes to the server. */
   private online(why: string, since?: number) {
     clearTimeout(this.offlineTimer)
     const downFor = this.downSince ? Date.now() - this.downSince : 0
     this.downSince = 0
+    if (this.state.downSince) this.set({ downSince: 0 })
     if (this.state.connection.kind !== 'online') {
       connLog('online', { why, down_ms: downFor, took_ms: since ? Date.now() - since : undefined, live: this.useLive })
       this.set({ phase: 'ready', connection: { kind: 'online' } })
@@ -372,7 +401,7 @@ export class Store {
    * computer has none, and "Offline" with the reason only after OFFLINE_AFTER_MS of failing.
    */
   private down(reason: string) {
-    if (!this.downSince) this.downSince = Date.now()
+    if (!this.downSince) this.set({ downSince: (this.downSince = Date.now()) })
     connLog('down', { reason, down_ms: Date.now() - this.downSince, online: navigator.onLine })
     const show = () => {
       const long = Date.now() - this.downSince >= OFFLINE_AFTER_MS
@@ -439,10 +468,14 @@ export class Store {
             connLog('live', { took_ms: Date.now() - t0 })
             this.checkLive = (deadline: number) => ping(deadline)
             this.online('live')
+            this.answered(String(msg.version ?? ''))
             pingTimer = setTimeout(() => ping(PONG_TIMEOUT_MS), PING_VISIBLE_MS)
           } else if (msg.type === 'events') {
             ;(msg.events as KrewdEvent[]).forEach((e) => this.handle(e))
             this.lastSeq = Math.max(this.lastSeq, msg.last_seq ?? 0)
+          } else if (msg.type === 'restarting') {
+            connLog('restarting', {})
+            this.set({ restartingSince: Date.now(), back: null })
           } else if (msg.type === 'pong') {
             clearTimeout(pongTimer)
             pongTimer = undefined

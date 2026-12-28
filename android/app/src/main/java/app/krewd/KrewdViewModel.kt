@@ -81,6 +81,8 @@ import app.krewd.data.FrameStream
 import app.krewd.data.TabLive
 import app.krewd.data.PendingFile
 import app.krewd.data.ImageRef
+import app.krewd.data.RESTART_LOST_MS
+import app.krewd.data.isBack
 import app.krewd.data.isImageFile
 import app.krewd.data.ProfilesState
 import app.krewd.data.Prefs
@@ -221,7 +223,11 @@ data class UiState(
     /** Failed tries of the live view in a row (after 3 it says "No connection" instead of "Reconnecting…"). */
     val streamFailures: Int = 0,
     val highQuality: Boolean = false,
-    val restarting: Boolean = false,
+    /** For the pill at the top (data/ConnPill.kt): when the server said it restarts, and when the connection was lost
+     *  (elapsedRealtime; 0: neither), and the version that answers again, for a few seconds. */
+    val restartingSince: Long = 0,
+    val downSince: Long = 0,
+    val back: String? = null,
     val confirmStop: String? = null,
     /** The new-task card's text, kept while you look at other screens. */
     val newTaskText: String = "",
@@ -649,8 +655,6 @@ class KrewdViewModel(private val app: Application) {
         }
     }
 
-    private var sawDown = false
-
     // The live connection (see /api/live in docs/api.md)
 
     /** The connection service runs (Krewd is in Recents): the live connection stays while the app is away. */
@@ -665,6 +669,8 @@ class KrewdViewModel(private val app: Application) {
     @Volatile private var lastSeq = 0L
     /** When the connection was lost (0: it is not), for Reconnecting vs Offline. */
     @Volatile private var downSince = 0L
+    /** The version that last answered, to see that another one does. */
+    @Volatile private var serverVersion = ""
     /** The last failure was a refusal (the token or the certificate): Offline at once, and not cleared on return. */
     @Volatile private var refused = false
     /** When the lists were last loaded, to load them again (instead of replaying events) after a long time away. */
@@ -721,7 +727,7 @@ class KrewdViewModel(private val app: Application) {
         val c = _state.value.connection
         if (refused || (c !is Connection.Offline && c !is Connection.Reconnecting && c !is Connection.NoNetwork)) return
         downSince = android.os.SystemClock.elapsedRealtime()
-        _state.update { it.copy(connection = if (network.hasNetwork) Connection.Reconnecting() else Connection.NoNetwork) }
+        _state.update { it.copy(downSince = downSince, connection = if (network.hasNetwork) Connection.Reconnecting() else Connection.NoNetwork) }
     }
 
     /** Connected (again): the state says so, the clock of [downSince] stops, and the connection log goes to the server. */
@@ -731,16 +737,16 @@ class KrewdViewModel(private val app: Application) {
         val now = android.os.SystemClock.elapsedRealtime()
         val downFor = if (downSince > 0) now - downSince else 0L
         downSince = 0L
-        val wasRestarting = _state.value.restarting && sawDown
         val before = _state.value.connection
+        val back = version.takeIf { isBack(_state.value.restartingSince, serverVersion, it) }
+        if (version.isNotBlank()) serverVersion = version
         _state.update {
             it.copy(
                 connection = Connection.Online(client.label, version.ifBlank { (it.connection as? Connection.Online)?.version.orEmpty() }, client.secure),
-                restarting = if (wasRestarting) false else it.restarting,
-                message = if (wasRestarting) "Krewd is back" else it.message,
+                restartingSince = 0, downSince = 0, back = back ?: it.back,
             )
         }
-        if (wasRestarting) sawDown = false
+        if (back != null) scope.launch { delay(Timing.BACK_MS); _state.update { it.copy(back = null) } }
         if (before !is Connection.Online || downFor > 0) {
             connLog.add("online", "why" to why, "route" to client.label, "down_ms" to downFor, "live" to useLive, "front" to inForeground)
         }
@@ -765,7 +771,7 @@ class KrewdViewModel(private val app: Application) {
             loadedAt > 0 -> Connection.Reconnecting(reason)
             else -> Connection.Connecting
         }
-        _state.update { it.copy(connection = connection) }
+        _state.update { it.copy(connection = connection, downSince = downSince) }
         connLog.add("down", "reason" to reason, "down_ms" to now - downSince, "network" to network.hasNetwork, "front" to inForeground)
         offlineFlip?.cancel()
         val left = Timing.OFFLINE_AFTER_MS - (now - downSince)
@@ -956,7 +962,6 @@ class KrewdViewModel(private val app: Application) {
                     e is java.net.UnknownHostException -> "The server's name was not found (${e.message})"
                     else -> e.message ?: e.javaClass.simpleName
                 }
-                if (_state.value.restarting) sawDown = true
                 markDown(reason, refusal)
                 if (e is ApiException && e.code == 401) {
                     if (!creds.paired) return
@@ -967,7 +972,8 @@ class KrewdViewModel(private val app: Application) {
                     }
                 }
                 // While the server restarts, try every second so the app is back as soon as it is.
-                val wait = if (_state.value.restarting) 1_000L else Timing.backoff(Timing.RETRY_DELAYS_MS, attempt)
+                val restarting = _state.value.restartingSince.let { it > 0 && android.os.SystemClock.elapsedRealtime() - it < RESTART_LOST_MS }
+                val wait = if (restarting) 1_000L else Timing.backoff(Timing.RETRY_DELAYS_MS, attempt)
                 // A network change or the app coming back ends the wait early.
                 withTimeoutOrNull(wait) { wake.receive() }
                 attempt++
@@ -1040,6 +1046,10 @@ class KrewdViewModel(private val app: Application) {
                         val events = m.optJSONArray("events").objects().map(Event::from)
                         events.forEach(::handle)
                         lastSeq = maxOf(lastSeq, m.optLong("last_seq", lastSeq))
+                    }
+                    "restarting" -> {
+                        connLog.add("restarting")
+                        _state.update { it.copy(restartingSince = android.os.SystemClock.elapsedRealtime(), back = null) }
                     }
                     "pong" -> {}
                     "error" -> {
@@ -3739,20 +3749,9 @@ class KrewdViewModel(private val app: Application) {
 
     fun toast(text: String) = _state.update { it.copy(message = text) }
 
-    /** Emergency: the server stops its agents and exits; systemd starts it again. The app reconnects by itself. */
-    fun restartBackend() = act { client ->
-        sawDown = false
-        _state.update { it.copy(restarting = true) }
-        try {
-            client.restartServer()
-        } catch (e: Exception) {
-            // The server may already be gone; the loop notices either way.
-        }
-        scope.launch {
-            delay(90_000)
-            if (_state.value.restarting) _state.update { it.copy(restarting = false, message = "Krewd did not come back yet; still retrying") }
-        }
-    }
+    /** Emergency: the server stops its agents and exits; systemd starts it again. It tells every open app first, this
+     *  one too ("restarting" on the live connection), which then reconnects by itself. */
+    fun restartBackend() = act { it.restartServer() }
 
     // the agents' browser
 

@@ -1,10 +1,10 @@
 /** A chat's rows (the app's ChatScreen.kt rows and ToolCard.kt). */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  ArrowsClockwise, BellSimpleRinging, CalendarBlank, Check, Checks, ChatsCircle, DownloadSimple, File as FileIcon, Globe, Microphone, Quotes, ArrowsLeftRight, Eye,
+  ArrowsClockwise, BellSimpleRinging, CalendarBlank, Check, Checks, ChatsCircle, DownloadSimple, File as FileIcon, Globe, Microphone, ArrowsLeftRight, Eye,
   ArrowBendDownRight, CaretRight, Kanban,
 } from '@phosphor-icons/react'
-import type { ChatItem } from '../lib/timeline'
+import type { ChatItem, Noted } from '../lib/timeline'
 import type { ChatRef, EngineInfo, FileRef } from '../lib/models'
 import { store, useStore, type OutboxMsg } from '../lib/store'
 import { bytes } from '../lib/format'
@@ -121,7 +121,7 @@ export function UserBubble({ item, busy, local }: { item: Extract<ChatItem, { ty
                   e.stopPropagation()
                   if (!(e.target as Element).closest('button, a')) jumpToPart(n.ref!) // a picture, file or link in the note opens itself
                 } : undefined}>
-                <Quotes /><div><div className="quote">{shownQuote(n.quote)}</div>{n.note && <OwnText text={n.note} files={item.attachments} chats={item.chats} />}</div>
+                <span className="note-num sent">{i + 1}</span><div><div className="quote">{shownQuote(n.quote)}</div>{n.note && <OwnText text={n.note} files={item.attachments} chats={item.chats} />}</div>
               </div>
             ))}
           </div>
@@ -274,7 +274,7 @@ export function ChatRow({ item, busy, engines, live, last, local, awaiting }: { 
       if (item.purpose === 'result' || item.purpose === 'prompt') return <FromChat item={item} />
       return <UserBubble item={item} busy={busy} local={local} />
     case 'text':
-      return item.role === 'thought' ? <Thought text={item.text} /> : <StreamedReply itemKey={item.key} text={item.text} at={item.at} pictures={item.pictures} live={live} last={!!last} />
+      return item.role === 'thought' ? <Thought text={item.text} /> : <StreamedReply itemKey={item.key} text={item.text} at={item.at} pictures={item.pictures} noted={item.noted} live={live} last={!!last} />
     case 'work':
       return <WorkCard item={item} busy={busy} live={live} images={toolImages} />
     case 'tool':
@@ -378,13 +378,25 @@ function useSmoothText(text: string, live: boolean): string {
   return live ? text.slice(0, shown) : text
 }
 
-function StreamedReply({ itemKey, text, at, pictures, live, last }: { itemKey: string; text: string; at?: string; pictures?: FileRef[]; live: boolean; last: boolean }) {
+/** Note [n] of the message a reply answers, behind its number there: what it was on (a click shows it) and what it said. */
+function NoteCard({ noted, n }: { noted: Noted; n: number }) {
+  const note = noted.notes[n - 1]
+  return (
+    <div className="note-card">
+      <button type="button" className="note-quote" disabled={!note.ref} title={note.ref ? 'Show where it is' : undefined} onClick={() => jumpToPart(note.ref!)}>{shownQuote(note.quote)}</button>
+      {note.note && <OwnText text={note.note} files={noted.files} chats={noted.chats} />}
+    </div>
+  )
+}
+
+function StreamedReply({ itemKey, text, at, pictures, noted, live, last }: { itemKey: string; text: string; at?: string; pictures?: FileRef[]; noted?: Noted; live: boolean; last: boolean }) {
   const shown = useSmoothText(text, live)
   const streaming = live || shown.length < text.length
+  const answers = useMemo(() => noted && { count: noted.notes.length, show: (n: number) => <NoteCard noted={noted} n={n} /> }, [noted])
   // A finished reply takes margin notes (Notes.tsx): its parts carry ids, the reply its timeline key.
   return (
     <div className="reply-row">
-      <div className="reply" data-item={streaming ? undefined : itemKey}><Markdown text={shown} live={streaming} notes={!streaming} pictures={streaming ? undefined : pictures} /></div>
+      <div className="reply" data-item={streaming ? undefined : itemKey}><Markdown text={shown} live={streaming} notes={!streaming} pictures={streaming ? undefined : pictures} answers={answers} /></div>
       {/* Written once the agent went on to its next step, also while the turn runs. */}
       <MessageFoot text={text} at={at} quiet={(live && last) || shown.length < text.length} />
     </div>

@@ -54,6 +54,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.withAnnotation
 import androidx.compose.ui.unit.isSpecified
@@ -79,6 +80,14 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
+import app.krewd.data.noteTags
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
@@ -164,7 +173,11 @@ private val TABLE_MAX_COLUMN = 280.dp
 private const val COPIED_MS = 1_500L
 
 /** Theme-derived values the (non-composable) inline builder needs. */
-private data class MdStyle(val codeBackground: Color, val links: TextLinkStyles, val uriHandler: UriHandler)
+private data class MdStyle(val codeBackground: Color, val links: TextLinkStyles, val uriHandler: UriHandler, val noted: Int = 0)
+
+/** The margin notes the reply being drawn answers: how many, and each one's card, shown at its number there. */
+class Answers(val count: Int, val card: @Composable (n: Int, close: () -> Unit) -> Unit)
+val LocalAnswers = staticCompositionLocalOf<Answers?> { null }
 
 /** The handed-back pictures of the reply being drawn; its [PictureBlock]s name them by index. */
 private val LocalReplyPictures = staticCompositionLocalOf<List<Attachment>> { emptyList() }
@@ -237,11 +250,13 @@ internal fun MarkdownTree(document: Node) = Markdown(document, Modifier, notes =
 private fun Markdown(document: Node, modifier: Modifier, notes: Boolean) {
     val colors = MaterialTheme.colorScheme
     val uriHandler = LocalUriHandler.current
-    val style = remember(colors, uriHandler) {
+    val noted = LocalAnswers.current?.count ?: 0
+    val style = remember(colors, uriHandler, noted) {
         MdStyle(
             codeBackground = colors.surfaceContainerHighest,
             links = TextLinkStyles(style = SpanStyle(color = colors.primary, textDecoration = TextDecoration.Underline)),
             uriHandler = uriHandler,
+            noted = noted,
         )
     }
     Box(modifier) { Blocks(document, style, depth = 0, targets = notes) }
@@ -696,6 +711,7 @@ private const val CODE_TAG = "code-span"
 private const val CODE_PAD = "\u2009"
 private val CODE_RADIUS = 4.dp
 private const val COMMAND_TAG = "command"
+private const val NOTE_TAG = "note"
 
 /**
  * [Text] that draws a rounded background behind inline code spans (a span background is a sharp rectangle).
@@ -732,6 +748,11 @@ private fun MarkedText(
     typed: TypedLook?,
     refs: List<String>,
 ) {
+    val answers = LocalAnswers.current
+    if (answers != null && text.hasStringAnnotations(NOTE_TAG, 0, text.length)) {
+        NumberedText(text, style, color, codeBackground, modifier, textAlign, answers)
+        return
+    }
     val spans = remember(text) { text.getStringAnnotations(CODE_TAG, 0, text.length) }
     val commands = remember(text) { text.getStringAnnotations(COMMAND_TAG, 0, text.length).map { it.start until it.end } }
     if (spans.isEmpty() && commands.isEmpty() && refs.isEmpty()) {
@@ -745,25 +766,8 @@ private fun MarkedText(
             val l = layout ?: return@drawBehind
             val radius = CornerRadius(CODE_RADIUS.toPx())
             val em = (style.fontSize.takeIf { it.isSpecified }?.toPx() ?: 16.sp.toPx()) * 0.9f
-            for (span in spans) {
-                val end = minOf(span.end, l.layoutInput.text.length)
-                if (span.start >= end) continue
-                for (line in l.getLineForOffset(span.start)..l.getLineForOffset(end - 1)) {
-                    val from = maxOf(span.start, l.getLineStart(line))
-                    val to = minOf(end, l.getLineEnd(line))
-                    if (from >= to) continue
-                    val a = l.getBoundingBox(from)
-                    val b = l.getBoundingBox(to - 1)
-                    val baseline = l.getLineBaseline(line)
-                    val left = minOf(a.left, b.left)
-                    val right = maxOf(a.right, b.right)
-                    drawRoundRect(
-                        codeBackground,
-                        topLeft = Offset(left, baseline - em * 1.0f),
-                        size = Size(right - left, em * 1.3f),
-                        cornerRadius = radius,
-                    )
-                }
+            for (span in spans) for (box in l.boxes(span.start, span.end, em * 1.0f, em * 1.3f)) {
+                drawRoundRect(codeBackground, box.topLeft, box.size, radius)
             }
         },
         style = style,
@@ -772,6 +776,69 @@ private fun MarkedText(
         inlineContent = typed?.refs?.inline.orEmpty(),
         onTextLayout = { layout = it },
     )
+}
+
+/** Where [start] until [end] stands, line by line, from [above] the baseline and [tall] high. */
+private fun TextLayoutResult.boxes(start: Int, end: Int, above: Float, tall: Float): List<Rect> {
+    val last = minOf(end, layoutInput.text.length)
+    if (start >= last) return emptyList()
+    return (getLineForOffset(start)..getLineForOffset(last - 1)).mapNotNull { line ->
+        val from = maxOf(start, getLineStart(line))
+        val to = minOf(last, getLineEnd(line))
+        if (from >= to) return@mapNotNull null
+        val a = getBoundingBox(from)
+        val b = getBoundingBox(to - 1)
+        val top = getLineBaseline(line) - above
+        Rect(minOf(a.left, b.left), top, maxOf(a.right, b.right), top + tall)
+    }
+}
+
+/** A reply's text with margin notes' numbers in it: each a badge in its note's color, a tap shows the note above it. */
+@Composable
+private fun NumberedText(text: AnnotatedString, style: TextStyle, color: Color, codeBackground: Color, modifier: Modifier, textAlign: TextAlign, answers: Answers) {
+    val numbers = remember(text) { text.getStringAnnotations(NOTE_TAG, 0, text.length) }
+    val codes = remember(text) { text.getStringAnnotations(CODE_TAG, 0, text.length) }
+    var open by remember(text) { mutableStateOf<Int?>(null) }
+    val linked = remember(text) {
+        AnnotatedString.Builder(text).apply {
+            numbers.forEachIndexed { i, at -> addLink(LinkAnnotation.Clickable("note-${at.item}") { open = i }, at.start, at.end) }
+        }.toAnnotatedString()
+    }
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    val em = with(LocalDensity.current) { (style.fontSize.takeIf { it.isSpecified } ?: 16.sp).toPx() }
+    Box(modifier) {
+        Text(
+            linked,
+            modifier = Modifier.drawBehind {
+                val l = layout ?: return@drawBehind
+                val radius = CornerRadius(CODE_RADIUS.toPx())
+                for (at in codes) for (box in l.boxes(at.start, at.end, em * 0.9f, em * 1.17f)) drawRoundRect(codeBackground, box.topLeft, box.size, radius)
+                for (at in numbers) for (box in l.boxes(at.start, at.end, em * 0.88f, em * 1.14f)) {
+                    drawRoundRect(noteColor(at.item.toInt()), box.topLeft, box.size, CornerRadius(box.height / 2))
+                }
+            },
+            style = style, color = color, textAlign = textAlign, onTextLayout = { layout = it },
+        )
+        val at = open?.let(numbers::getOrNull)
+        val box = at?.let { a -> layout?.boxes(a.start, a.end, em * 0.88f, em * 1.14f)?.firstOrNull() }
+        if (at != null && box != null) Popup(remember(box) { AboveBox(box) }, onDismissRequest = { open = null }, properties = PopupProperties(focusable = true)) {
+            DisableSelection {
+                Surface(
+                    shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest, shadowElevation = 6.dp,
+                    modifier = Modifier.padding(6.dp).widthIn(max = 320.dp),
+                ) { answers.card(at.item.toInt()) { open = null } }
+            }
+        }
+    }
+}
+
+/** Above [box] of the anchor, or under it when there is no room; always on the screen. */
+private class AboveBox(private val box: Rect) : PopupPositionProvider {
+    override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
+        val above = anchorBounds.top + box.top.toInt() - popupContentSize.height
+        val x = (anchorBounds.left + box.left.toInt()).coerceIn(0, maxOf(0, windowSize.width - popupContentSize.width))
+        return IntOffset(x, if (above >= 0) above else anchorBounds.top + box.bottom.toInt())
+    }
 }
 
 private fun inlineText(parent: Node, style: MdStyle): AnnotatedString = buildAnnotatedString { appendInlines(parent, style) }
@@ -783,7 +850,7 @@ private fun AnnotatedString.Builder.appendInlines(parent: Node, style: MdStyle) 
 
 private fun AnnotatedString.Builder.appendInline(node: Node, style: MdStyle) {
     when (node) {
-        is MdText -> append(node.literal.orEmpty())
+        is MdText -> appendWords(node.literal.orEmpty(), style.noted)
         is Emphasis -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { appendInlines(node, style) }
         is StrongEmphasis -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { appendInlines(node, style) }
         is Strikethrough -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) { appendInlines(node, style) }
@@ -795,7 +862,7 @@ private fun AnnotatedString.Builder.appendInline(node: Node, style: MdStyle) {
                 append(CODE_PAD)
             }
         }
-        is Link -> appendLink(node.destination, style) { appendInlines(node, style) }
+        is Link -> appendLink(node.destination, style) { appendInlines(node, if (style.noted > 0) style.copy(noted = 0) else style) }
         is MdImage -> appendLink(node.destination, style) {
             val alt = markdownPlain(node)
             append(alt.ifBlank { node.destination.orEmpty() })
@@ -807,6 +874,22 @@ private fun AnnotatedString.Builder.appendInline(node: Node, style: MdStyle) {
         is CommandNode -> withAnnotation(COMMAND_TAG, "") { withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(node.literal) } }
         else -> appendInlines(node, style)
     }
+}
+
+/** The words of a reply; a margin note's number in them ([noteTags]) stands as its badge, drawn by [MarkedText]. */
+private fun AnnotatedString.Builder.appendWords(text: String, noted: Int) {
+    var from = 0
+    for (tag in noteTags(text, noted)) {
+        append(text, from, tag.start)
+        for (n in tag.notes) {
+            withAnnotation(NOTE_TAG, n.toString()) {
+                withStyle(SpanStyle(fontSize = 0.72.em, fontWeight = FontWeight.Bold, color = NOTE_INK, textDecoration = TextDecoration.None)) { append("\u00a0\u00a0$n\u00a0\u00a0") }
+            }
+            append("\u200a") // two badges stand apart
+        }
+        from = tag.end
+    }
+    append(text, from, text.length)
 }
 
 private fun AnnotatedString.Builder.appendLink(url: String?, style: MdStyle, content: AnnotatedString.Builder.() -> Unit) {

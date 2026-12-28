@@ -37,6 +37,8 @@ object Timing {
     const val HOME_CHECK_MS = 30_000L
     /** Not connected for this long shows Offline with the reason; before it, Reconnecting (Connecting the first time). */
     const val OFFLINE_AFTER_MS = 15_000L
+    /** "Krewd is back" stays this long. */
+    const val BACK_MS = 4_000L
     /** The live connection is checked this often while the app is on screen, and while it is in Recents. */
     const val LIVE_PING_FRONT_MS = 15_000L
     const val LIVE_PING_BACK_MS = 240_000L
