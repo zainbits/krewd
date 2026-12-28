@@ -1174,9 +1174,10 @@ private fun RoutineEditor(
                 options = options,
                 selected = { picks[it.id] ?: it.current },
                 enabled = true,
-                onPick = { option, value -> picks = picks + (option.id to value) },
+                onPick = { option, value -> picks = picks + (option.id to value); null },
                 autoApprove = autoApprove,
-                onAutoApprove = { autoApprove = it },
+                onAutoApprove = { autoApprove = it; null },
+                modifier = Modifier.padding(top = 8.dp),
             )
             Text(
                 if (autoApprove) "During runs, agent prompts are answered for you." else "During runs, you OK each agent prompt (the run waits for you).",

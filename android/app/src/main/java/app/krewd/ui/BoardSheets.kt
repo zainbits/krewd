@@ -446,7 +446,7 @@ private fun BoardAgentSheet(state: UiState, board: Board, viewModel: KrewdViewMo
                 AgentOptions(
                     options = engine?.config.orEmpty(), selected = { boardPick(it, picks?.config) }, enabled = online,
                     onPick = { option, value -> viewModel.boardSettings(JSONObject().put("config", JSONObject().put(option.id, value))) },
-                    autoApprove = picks?.autoApprove == true, onAutoApprove = { viewModel.boardSettings(JSONObject().put("auto_approve", it)) }, compact = true,
+                    autoApprove = picks?.autoApprove == true, onAutoApprove = { viewModel.boardSettings(JSONObject().put("auto_approve", it)) },
                 )
             }
         }

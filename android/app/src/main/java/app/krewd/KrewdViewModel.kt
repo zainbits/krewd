@@ -1744,7 +1744,7 @@ class KrewdViewModel(private val app: Application) {
     fun compactManager() = act { it.compactManager(); _state.update { s -> s.copy(message = "The manager is compacting") } }
     fun freshManager() = act { it.freshManager(); _state.update { s -> s.copy(message = "The manager starts fresh from the board") } }
 
-    fun boardSettings(changes: JSONObject) = act { client ->
+    fun boardSettings(changes: JSONObject): Job? = track { client ->
         val board = client.boardSettings(changes)
         _state.update { it.copy(board = board) }
     }
@@ -2983,17 +2983,19 @@ class KrewdViewModel(private val app: Application) {
 
     fun decide(approval: Approval, optionId: String) = act { it.decide(approval.id, optionId) }
 
-    fun setAutoApprove(id: String, on: Boolean) = act { client ->
+    fun setAutoApprove(id: String, on: Boolean): Job? = track { client ->
         val session = client.updateSession(id, JSONObject().put("auto_approve", on))
         prefs.updateEngine(session.engine) { it.copy(autoApprove = on) }
+        _state.update { it.copy(sessions = upsert(it.sessions, session)) }
     }
 
-    fun setMode(id: String, mode: String) = act { client ->
+    fun setMode(id: String, mode: String): Job? = track { client ->
         val session = client.updateSession(id, JSONObject().put("mode", mode))
         prefs.updateEngine(session.engine) { it.copy(mode = mode) }
+        _state.update { it.copy(sessions = upsert(it.sessions, session)) }
     }
 
-    fun setConfig(id: String, configId: String, value: String) = act { client ->
+    fun setConfig(id: String, configId: String, value: String): Job? = track { client ->
         val session = client.updateSession(id, JSONObject().put("config", JSONObject().put(configId, value)))
         prefs.updateEngine(session.engine) { it.copy(config = it.config + (configId to value)) }
         _state.update { it.copy(sessions = upsert(it.sessions, session)) }
@@ -4520,13 +4522,17 @@ class KrewdViewModel(private val app: Application) {
         _state.update { s -> s.copy(secrets = s.secrets.filterNot { it.id == ask.id }) }
     }
 
-    private fun act(block: (KrewdApi) -> Unit) {
+    /** Runs [block] with the server's API; a problem shows as a message. */
+    private fun act(block: (KrewdApi) -> Unit) { track(block) }
+
+    /** [act], for a control that shows a pick until the request is done. Null when there is no server to ask. */
+    private fun track(block: (KrewdApi) -> Unit): Job? {
         val client = api
         if (client == null) {
             _state.update { it.copy(message = "Not connected to Krewd") }
-            return
+            return null
         }
-        scope.launch(Dispatchers.IO) {
+        return scope.launch(Dispatchers.IO) {
             try {
                 block(client)
             } catch (e: Exception) {

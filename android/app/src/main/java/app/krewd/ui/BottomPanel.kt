@@ -1,24 +1,36 @@
 package app.krewd.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -35,16 +47,26 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import app.krewd.Connection
 import app.krewd.KrewdViewModel
@@ -52,16 +74,18 @@ import app.krewd.LiveInfo
 import app.krewd.LocalKrewdColors
 import app.krewd.R
 import app.krewd.UiState
-import app.krewd.data.contextLine
-import app.krewd.data.ConfigChoice
+import app.krewd.data.LEGACY_MODE
 import app.krewd.data.LinkState
 import app.krewd.data.LinkedChat
 import app.krewd.data.SessionInfo
 import app.krewd.data.canHaveProject
+import app.krewd.data.contextLine
+import app.krewd.data.countWords
 import app.krewd.data.madeIn
 import app.krewd.data.madeLine
-import app.krewd.data.countWords
 import app.krewd.data.projectOf
+import app.krewd.data.tokensShort
+import app.krewd.data.withModes
 import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
@@ -86,59 +110,19 @@ fun ChatPanel(
     tab: PanelTab, onTab: (PanelTab) -> Unit, state: UiState, viewModel: KrewdViewModel, session: SessionInfo, linked: List<LinkedChat>,
     onRename: () -> Unit, onSideSession: () -> Unit, onFiles: () -> Unit, onLeave: () -> Unit,
 ) {
-    Column(Modifier.fillMaxSize().padding(start = 16.dp, end = 16.dp, top = 12.dp)) {
-        PanelSegments(listOf("Agent", "This chat"), tab.ordinal, onPick = { onTab(PanelTab.entries[it]) }, quiet = true)
-        key(tab) {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 16.dp)) {
-                if (tab == PanelTab.Agent) AgentTab(state, viewModel, session) else ChatTab(state, viewModel, session, linked, onRename, onSideSession, onFiles, onLeave)
-            }
-        }
-    }
-}
-
-/** Who works in this chat and how. Changes apply from the agent's next step. */
-@Composable
-private fun ColumnScope.AgentTab(state: UiState, viewModel: KrewdViewModel, session: SessionInfo) {
     var switchTo by remember { mutableStateOf<String?>(null) }
-    val online = state.connection is Connection.Online
-    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
-    if (state.engines.size > 1) {
-        SheetLabel("Who", compact = true)
-        CrewPicker(crewMembers(state), session.engine, onPick = { if (it != session.engine) switchTo = it }, compact = true)
-    }
-    AgentOptions(
-        options = session.config,
-        selected = { it.current },
-        enabled = online,
-        onPick = { option, value -> viewModel.setConfig(session.id, option.id, value) },
-        autoApprove = session.autoApprove,
-        onAutoApprove = { viewModel.setAutoApprove(session.id, it) },
-        compact = true,
-    )
-    // Agents that only offer the older ACP modes list.
-    if (session.config.none { it.isMode } && session.modes.isNotEmpty()) {
-        SheetLabel("Mode", compact = true)
-        ListChoice(session.modes.map { ConfigChoice(it.id, it.name, it.description) }, session.mode, online) { viewModel.setMode(session.id, it) }
-    }
-    val used = session.contextUsed
-    val size = session.contextSize
-    if (used != null && size != null && size > 0) {
-        val fraction = (used.toFloat() / size).coerceIn(0f, 1f)
-        PanelRow(Modifier.padding(top = 12.dp)) {
-            Column(Modifier.weight(1f)) {
-                Text("Context ${(fraction * 100).toInt()}% used", style = MaterialTheme.typography.titleSmall, color = if (fraction >= 0.7f) contextTone(fraction) else Color.Unspecified)
-                Text(contextLine(used, size), style = MaterialTheme.typography.bodySmall, color = quiet)
-                Text(
-                    if (session.compact == "native") "Compact runs the agent's /compact after this turn." else "Compact starts a fresh session after this turn.",
-                    style = MaterialTheme.typography.bodySmall, color = quiet,
-                )
+    Column(Modifier.fillMaxSize()) {
+        PanelHead {
+            Row(Modifier.weight(1f).selectableGroup(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                PanelHeading("Agent", tab == PanelTab.Agent) { onTab(PanelTab.Agent) }
+                PanelHeading("This chat", tab == PanelTab.Chat) { onTab(PanelTab.Chat) }
             }
-            TextButton(onClick = { viewModel.compact(session.id) }, enabled = online) { Text("Compact now") }
+            if (tab == PanelTab.Agent && state.engines.size > 1) CrewFaces(crewMembers(state), session.engine, onPick = { if (it != session.engine) switchTo = it })
+        }
+        PanelScroll(tab) {
+            if (tab == PanelTab.Agent) AgentTab(state, viewModel, session) else ChatTab(state, viewModel, session, linked, onRename, onSideSession, onFiles, onLeave)
         }
     }
-    val facts = listOfNotNull(session.agent?.let { "Harness: ${it.label}" }, session.modelUsed?.let { "Last step ran on $it" })
-    if (facts.isNotEmpty()) Text(facts.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = quiet, modifier = Modifier.padding(start = 4.dp, top = 12.dp))
-
     switchTo?.let { target ->
         val current = state.engine(session.engine)?.name ?: session.engine
         val next = state.engine(target)?.name ?: target
@@ -154,6 +138,79 @@ private fun ColumnScope.AgentTab(state: UiState, viewModel: KrewdViewModel, sess
     }
 }
 
+/** The bottom panel's first line: what it is about, and the agents' faces at its end. */
+@Composable
+fun PanelHead(content: @Composable RowScope.() -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(start = 18.dp, end = 12.dp, top = 10.dp, bottom = 8.dp).heightIn(min = 40.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically, content = content,
+    )
+}
+
+/** The rest of the bottom panel, which scrolls; it starts at its top again for another [about]. */
+@Composable
+fun PanelScroll(about: Any?, content: @Composable ColumnScope.() -> Unit) = key(about) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp), content = content,
+    )
+}
+
+/** One of the panel's tabs, in words with a line under the open one. */
+@Composable
+private fun PanelHeading(words: String, on: Boolean, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Box(
+        Modifier.offset(x = (-8).dp).clip(RoundedCornerShape(10.dp)).selectable(on, role = Role.Tab, onClick = onClick).height(40.dp).padding(horizontal = 8.dp).width(IntrinsicSize.Max),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(words, style = MaterialTheme.typography.titleSmall, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium, color = if (on) colors.onSurface else colors.onSurfaceVariant, maxLines = 1)
+        if (on) Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 4.dp).fillMaxWidth().height(3.dp).background(colors.primary, CircleShape))
+    }
+}
+
+/** How the agent of this chat works. Changes apply from its next step. */
+@Composable
+private fun AgentTab(state: UiState, viewModel: KrewdViewModel, session: SessionInfo) {
+    val online = state.connection is Connection.Online
+    val colors = MaterialTheme.colorScheme
+    val listing = remember { mutableStateOf(false) }
+    val options = withModes(session.config, session.modes, session.mode)
+    if (options.isEmpty()) Text("The agent has not listed its settings for this chat yet.", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp))
+    AgentOptions(
+        options = options,
+        selected = { it.current },
+        enabled = online,
+        onPick = { option, value -> if (option.id == LEGACY_MODE) viewModel.setMode(session.id, value) else viewModel.setConfig(session.id, option.id, value) },
+        autoApprove = session.autoApprove,
+        onAutoApprove = { viewModel.setAutoApprove(session.id, it) },
+        listing = listing,
+    )
+    val used = session.contextUsed
+    val size = session.contextSize
+    if (listing.value || used == null || size == null || size <= 0) return
+    val fraction = (used.toFloat() / size).coerceIn(0f, 1f)
+    Row(Modifier.fillMaxWidth().padding(start = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+        CircularProgressIndicator(
+            progress = { fraction }, modifier = Modifier.size(20.dp).clearAndSetSemantics { }, color = contextTone(fraction),
+            trackColor = colors.onSurface.copy(alpha = 0.14f), strokeWidth = 3.dp, gapSize = 0.dp, strokeCap = StrokeCap.Butt,
+        )
+        Text(
+            buildAnnotatedString {
+                withStyle(SpanStyle(color = if (fraction >= 0.7f) contextTone(fraction) else colors.onSurface, fontWeight = FontWeight.Bold)) { append("${(fraction * 100).toInt()}%") }
+                append(" context used · ${tokensShort((size - used).coerceIn(0, Int.MAX_VALUE.toLong()).toInt())} left")
+            },
+            style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).semantics { contentDescription = "Context: ${contextLine(used, size)}" },
+        )
+        TextButton(
+            onClick = { viewModel.compact(session.id) }, enabled = online, contentPadding = PaddingValues(horizontal = 12.dp), modifier = Modifier.height(36.dp).semantics {
+                onClick(if (session.compact == "native") "run the agent's /compact after this turn" else "start a fresh session after this turn", null)
+            },
+        ) { Text("Compact") }
+    }
+}
+
 /** The chat itself: its name, the chats linked to it, and what can be done with it. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -163,7 +220,7 @@ private fun ChatTab(
 ) {
     val online = state.connection is Connection.Online
     val colors = MaterialTheme.colorScheme
-    PanelRow(Modifier.padding(top = 8.dp)) {
+    PanelRow {
         Column(Modifier.weight(1f)) {
             Text(session.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
             chatStarted(session.createdAt)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant) }
@@ -173,7 +230,7 @@ private fun ChatTab(
     if (canHaveProject(session, state.projects)) {
         val project = projectOf(session, state.projects)
         val ui = LocalProjectUi.current
-        PanelRow(Modifier.padding(top = 6.dp), onClick = { ui.sheet = ProjectSheet.Pick(session.id) }.takeIf { online }) {
+        PanelRow(onClick = { ui.sheet = ProjectSheet.Pick(session.id) }.takeIf { online }) {
             Icon(painterResource(R.drawable.ic_ph_folder_24), contentDescription = null, tint = if (project != null) colors.primary else colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
             Column(Modifier.weight(1f)) {
                 Text(project?.name ?: "No project", style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -183,7 +240,7 @@ private fun ChatTab(
         }
     }
     val files = rememberChatFiles(state, viewModel, session).list
-    PanelRow(Modifier.padding(top = 6.dp), onClick = onFiles) {
+    PanelRow(onClick = onFiles) {
         Icon(painterResource(R.drawable.ic_ph_files_24), contentDescription = null, tint = if (files != null && files.total > 0) colors.primary else colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
         Column(Modifier.weight(1f)) {
             Text("Files", style = MaterialTheme.typography.titleSmall)
@@ -238,7 +295,7 @@ private fun ChatTab(
             LinkedRow(state, l.session, l.session.title, if (l.child) l.session.sideLabel ?: "Side" else "Asked by this chat", word to ink, onOpen = { onLeave(); viewModel.openChatFrom(l.session.id) })
         }
         Surface(
-            onClick = onSideSession, shape = PANEL_SHAPE, color = Color.Transparent, border = BorderStroke(1.dp, colors.outlineVariant), modifier = Modifier.fillMaxWidth(),
+            onClick = onSideSession, shape = CARD_SHAPE, color = Color.Transparent, border = BorderStroke(1.dp, colors.outlineVariant), modifier = Modifier.fillMaxWidth(),
         ) {
             Row(Modifier.heightIn(min = 46.dp), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                 Text("+ New side session", style = MaterialTheme.typography.labelLarge)
@@ -262,9 +319,9 @@ private fun ChatTab(
             }
         }
     }
+    val facts = listOfNotNull(session.agent?.let { "Harness: ${it.label}" }, session.modelUsed?.let { "Last step ran on $it" })
+    if (facts.isNotEmpty()) Text(facts.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp, top = 4.dp))
 }
-
-private val PANEL_SHAPE = RoundedCornerShape(16.dp)
 
 /** A solid line of the panel: words on the left, a control or nothing on the right. */
 @Composable
@@ -273,8 +330,8 @@ private fun PanelRow(modifier: Modifier = Modifier, onClick: (() -> Unit)? = nul
     val body: @Composable () -> Unit = {
         Row(Modifier.heightIn(min = 56.dp).padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp), content = content)
     }
-    if (onClick == null) Surface(shape = PANEL_SHAPE, color = colors.surfaceContainerHighest, modifier = modifier.fillMaxWidth()) { body() }
-    else Surface(onClick = onClick, shape = PANEL_SHAPE, color = colors.surfaceContainerHighest, modifier = modifier.fillMaxWidth()) { body() }
+    if (onClick == null) Surface(shape = CARD_SHAPE, color = colors.surfaceContainerHighest, modifier = modifier.fillMaxWidth()) { body() }
+    else Surface(onClick = onClick, shape = CARD_SHAPE, color = colors.surfaceContainerHighest, modifier = modifier.fillMaxWidth()) { body() }
 }
 
 @Composable
@@ -295,7 +352,7 @@ private fun LinkedRow(state: UiState, chat: SessionInfo?, title: String, about: 
 
 @Composable
 private fun ActionTile(icon: Int, label: String, modifier: Modifier, onClick: () -> Unit) {
-    Surface(onClick = onClick, shape = PANEL_SHAPE, color = MaterialTheme.colorScheme.surfaceContainerHighest, modifier = modifier) {
+    Surface(onClick = onClick, shape = CARD_SHAPE, color = MaterialTheme.colorScheme.surfaceContainerHighest, modifier = modifier) {
         Row(Modifier.heightIn(min = 46.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(18.dp))
             Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)

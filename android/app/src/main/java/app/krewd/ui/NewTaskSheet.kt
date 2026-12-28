@@ -49,6 +49,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.krewd.Connection
@@ -215,37 +216,40 @@ fun NewTaskSheet(
     GlassSheet(
         backdrop = backdrop, onDismiss = onDismiss, state = sheet, slot = slot,
         panel = {
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(start = 16.dp, end = 16.dp, bottom = 16.dp)) {
-                if (state.engines.isNotEmpty()) {
-                    SheetLabel("Who", compact = true)
-                    CrewPicker(crewMembers(state), engine?.id, onPick = {
+            Column(Modifier.fillMaxSize()) {
+                PanelHead {
+                    Text(engine?.name ?: "Agent", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    if (state.engines.size > 1) CrewFaces(crewMembers(state), engine?.id, onPick = {
                         engineId = it
                         viewModel.setNewTaskEngine(it)
-                    }, compact = true)
+                    })
                 }
-                if (engine != null) {
-                    if (options.isEmpty()) {
-                        Text(
-                            "${engine.name} has not listed its settings yet. They appear here once it has started.",
-                            style = MaterialTheme.typography.bodySmall, color = quiet, modifier = Modifier.padding(start = 4.dp, top = 10.dp),
+                PanelScroll(engine?.id) {
+                    if (engine != null) {
+                        if (options.isEmpty()) {
+                            Text(
+                                "${engine.name} has not listed its settings yet. They appear here once it has started.",
+                                style = MaterialTheme.typography.bodySmall, color = quiet, modifier = Modifier.padding(start = 4.dp),
+                            )
+                        }
+                        // Krewd remembers the picks per agent.
+                        AgentOptions(
+                            options = options,
+                            selected = selected,
+                            enabled = online,
+                            onPick = { option, value ->
+                                picks = if (value == option.current) picks - option.id else picks + (option.id to value)
+                                viewModel.rememberPick(engine.id, option.id, value)
+                                null
+                            },
+                            autoApprove = autoApprove,
+                            onAutoApprove = {
+                                autoApprove = it
+                                viewModel.rememberAutoApprove(engine.id, it)
+                                null
+                            },
                         )
                     }
-                    // Krewd remembers the picks per agent.
-                    AgentOptions(
-                        options = options,
-                        selected = selected,
-                        enabled = online,
-                        onPick = { option, value ->
-                            picks = if (value == option.current) picks - option.id else picks + (option.id to value)
-                            viewModel.rememberPick(engine.id, option.id, value)
-                        },
-                        autoApprove = autoApprove,
-                        onAutoApprove = {
-                            autoApprove = it
-                            viewModel.rememberAutoApprove(engine.id, it)
-                        },
-                        compact = true,
-                    )
                 }
             }
         },

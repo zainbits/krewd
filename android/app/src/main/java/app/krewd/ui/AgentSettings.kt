@@ -1,5 +1,7 @@
 package app.krewd.ui
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -7,58 +9,69 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.krewd.R
 import app.krewd.data.ConfigChoice
 import app.krewd.data.ConfigOption
 import app.krewd.data.EngineInfo
-import kotlin.math.roundToInt
+import app.krewd.data.splitModels
+import app.krewd.data.toggleOf
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 /** One agent in a picker: who it is, how it looks, what it is doing, and a short note ("2 running"). */
 data class CrewMember(val engine: EngineInfo, val look: KrewdLook, val state: FaceState, val note: String)
 
-/** Agents as tiles with their faces; the picked one is outlined. [compact]: one line each, for the bottom panel. */
+/** Agents as tiles with their faces; the picked one is outlined. */
 @Composable
-fun CrewPicker(members: List<CrewMember>, selected: String?, onPick: (String) -> Unit, modifier: Modifier = Modifier, compact: Boolean = false) {
-    if (compact) {
-        CompactCrew(members, selected, onPick, modifier)
-        return
-    }
+fun CrewPicker(members: List<CrewMember>, selected: String?, onPick: (String) -> Unit, modifier: Modifier = Modifier) {
     val scroll = members.size > 3
     Row(
         modifier.fillMaxWidth().then(if (scroll) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
@@ -102,36 +115,28 @@ fun CrewPicker(members: List<CrewMember>, selected: String?, onPick: (String) ->
     }
 }
 
+/** The agents as faces alone, for the bottom panel's head. */
 @Composable
-private fun CompactCrew(members: List<CrewMember>, selected: String?, onPick: (String) -> Unit, modifier: Modifier) {
-    val scroll = members.size > 2
+fun CrewFaces(members: List<CrewMember>, selected: String?, onPick: (String) -> Unit, modifier: Modifier = Modifier) {
+    val colors = MaterialTheme.colorScheme
     Row(
-        modifier.fillMaxWidth().then(if (scroll) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier.clip(RoundedCornerShape(14.dp)).background(colors.surfaceContainerHighest).horizontalScroll(rememberScrollState()).padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         members.forEach { m ->
-            CompactTile(m.engine.id == selected, enabled = true, onClick = { onPick(m.engine.id) }, modifier = if (scroll) Modifier else Modifier.weight(1f)) {
-                CrewFace(m.look, m.state, 26.dp, description = m.state.label)
-                Text(m.engine.name, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val picked = m.engine.id == selected
+            Surface(
+                onClick = { onPick(m.engine.id) },
+                shape = RoundedCornerShape(11.dp),
+                color = if (picked) colors.primary.copy(alpha = 0.16f) else Color.Transparent,
+                border = if (picked) BorderStroke(2.dp, colors.primary) else null,
+                modifier = Modifier.size(width = 46.dp, height = 34.dp).semantics { this.selected = picked; role = Role.RadioButton },
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    CrewFace(m.look, m.state, 26.dp, Modifier.alpha(if (picked) 1f else 0.6f), description = "${m.engine.name}, ${m.state.label}")
+                }
             }
         }
-    }
-}
-
-/** One choice in the bottom panel: a line tall, outlined when picked. */
-@Composable
-private fun CompactTile(picked: Boolean, enabled: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        shape = RoundedCornerShape(16.dp),
-        color = if (picked) colors.secondaryContainer else colors.surfaceContainerHighest,
-        contentColor = if (picked) colors.onSecondaryContainer else colors.onSurface,
-        border = if (picked) BorderStroke(2.dp, colors.primary) else null,
-        modifier = modifier.height(44.dp).semantics { this.selected = picked },
-    ) {
-        Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) { content() }
     }
 }
 
@@ -170,79 +175,7 @@ fun SheetLabel(text: String, modifier: Modifier = Modifier, trailing: String? = 
     }
 }
 
-/**
- * Models as cards that scroll sideways, the picked one outlined: the bottom panel of a chat, the new-task
- * sheet, chat settings and the routine editor all pick models this way. Cards are solid so they read on glass.
- */
-@Composable
-fun ModelCards(
-    option: ConfigOption,
-    selected: String?,
-    enabled: Boolean,
-    onPick: (String) -> Unit,
-    modifier: Modifier = Modifier,
-    contentPadding: androidx.compose.foundation.layout.PaddingValues = androidx.compose.foundation.layout.PaddingValues(0.dp),
-) {
-    val picked = option.choices.indexOfFirst { it.value == selected }.coerceAtLeast(0)
-    val list = androidx.compose.foundation.lazy.rememberLazyListState(initialFirstVisibleItemIndex = (picked - 1).coerceAtLeast(0))
-    androidx.compose.foundation.lazy.LazyRow(
-        state = list,
-        modifier = modifier,
-        contentPadding = contentPadding,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        items(option.choices.size, key = { option.choices[it].value }) { i ->
-            val choice = option.choices[i]
-            val isPicked = choice.value == selected
-            Surface(
-                onClick = { if (!isPicked) onPick(choice.value) },
-                enabled = enabled,
-                shape = RoundedCornerShape(18.dp),
-                color = if (isPicked) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                contentColor = if (isPicked) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurface,
-                border = if (isPicked) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
-                // One size for every card, so the row (and what is under it) never jumps while it scrolls.
-                modifier = Modifier.width(148.dp).height(76.dp),
-            ) {
-                Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        choice.name,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = if (isPicked) FontWeight.Bold else FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    choice.description?.takeIf { it.isNotBlank() && it != choice.name }?.let {
-                        Text(it, style = MaterialTheme.typography.labelSmall, color = LocalContentColor.current.copy(alpha = 0.7f), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** The models in the bottom panel: their names in a row that scrolls sideways, and what the agent says of the picked one. */
-@Composable
-private fun CompactModels(option: ConfigOption, selected: String?, enabled: Boolean, onPick: (String) -> Unit) {
-    val picked = option.choices.indexOfFirst { it.value == selected }
-    val list = androidx.compose.foundation.lazy.rememberLazyListState(initialFirstVisibleItemIndex = (picked - 1).coerceAtLeast(0))
-    androidx.compose.foundation.lazy.LazyRow(state = list, modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(option.choices.size, key = { option.choices[it].value }) { i ->
-            val choice = option.choices[i]
-            CompactTile(i == picked, enabled, onClick = { if (i != picked) onPick(choice.value) }) {
-                Text(choice.name, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1)
-            }
-        }
-    }
-    option.choices.getOrNull(picked)?.let { c -> c.description?.takeIf { it.isNotBlank() && it != c.name } }?.let {
-        Text(
-            it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(start = 4.dp, top = 6.dp),
-        )
-    }
-}
-
-/** A short list as one bar of segments, the picked one filled (the bottom panel's effort and approvals, and its tabs). */
+/** A short list as one bar of segments, the picked one filled (an agent's setting with short names, Grid and List). */
 @Composable
 fun PanelSegments(labels: List<String>, picked: Int, onPick: (Int) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, quiet: Boolean = false) {
     val colors = MaterialTheme.colorScheme
@@ -253,7 +186,7 @@ fun PanelSegments(labels: List<String>, picked: Int, onPick: (Int) -> Unit, modi
                 onClick = { if (!on) onPick(i) },
                 enabled = enabled,
                 shape = RoundedCornerShape(12.dp),
-                color = if (!on) androidx.compose.ui.graphics.Color.Transparent else if (quiet) colors.secondaryContainer else colors.primary,
+                color = if (!on) Color.Transparent else if (quiet) colors.secondaryContainer else colors.primary,
                 contentColor = if (!on) colors.onSurface else if (quiet) colors.onSecondaryContainer else colors.onPrimary,
                 modifier = Modifier.weight(1f).height(38.dp).semantics { selected = on },
             ) {
@@ -266,116 +199,196 @@ fun PanelSegments(labels: List<String>, picked: Int, onPick: (Int) -> Unit, modi
 }
 
 /** Whether these names fit side by side in [PanelSegments] on a phone. */
-private fun fitSegments(names: List<String>) = names.size in 2..6 && names.sumOf { it.length + 3 } <= 50
+private fun fitSegments(names: List<String>) = names.sumOf { it.length + 3 } <= 36
 
-/** A solid card around a control on glass (a slider, segmented buttons), so it does not melt into the glass. */
-@Composable
-private fun OnGlassCard(content: @Composable () -> Unit) {
-    if (!LocalOnGlass.current) { content(); return }
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        modifier = Modifier.fillMaxWidth(),
-    ) { Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) { content() } }
-}
+/** By the ids Claude Code and Codex use; a mode of another agent shows its first letter. */
+private val MODE_ICONS = mapOf(
+    "default" to R.drawable.ic_ph_hand_24, "acceptEdits" to R.drawable.ic_ph_pencil_24, "plan" to R.drawable.ic_ph_list_checks_24,
+    "auto" to R.drawable.ic_ph_magic_wand_24, "bypassPermissions" to R.drawable.ic_ph_lock_open_24,
+    "read-only" to R.drawable.ic_ph_eye_24, "workspace-write" to R.drawable.ic_ph_folder_24,
+    "agent" to R.drawable.ic_ph_magic_wand_24, "agent-full-access" to R.drawable.ic_ph_lock_open_24,
+)
+private val TILE_ICONS = mapOf(
+    "ultracode" to R.drawable.ic_ph_lightning_24, "fast-mode" to R.drawable.ic_ph_gauge_24, "collaboration_mode" to R.drawable.ic_ph_list_checks_24,
+)
+private val MODE_WORD = Regex(" mode$", RegexOption.IGNORE_CASE)
+private const val AUTO_APPROVE = "krewd:auto-approve"
 
 /**
- * Every setting the agent advertises over ACP, each with the control that fits it: a list for models,
- * a stepped slider for effort, segmented buttons for a short list of modes. Plus Krewd's own auto-approve.
+ * Whatever settings the agent advertises over ACP (model, effort, approvals, its own switches), turned into controls: the
+ * model as a headline that opens the list, effort as a track under it, approvals as icons, and every switch as a tile.
+ * Nothing here knows a model's name: the list is the agent's (data/AgentOptions.kt sorts it).
+ *
+ * [onPick] and [onAutoApprove] may return the request they started: the pick shows until it is done, then what
+ * [selected] says. [listing] is whether the models stand in the settings' place; the panel hides the rest meanwhile.
  */
 @Composable
-fun ColumnScope.AgentOptions(
+fun AgentOptions(
     options: List<ConfigOption>,
     selected: (ConfigOption) -> String?,
     enabled: Boolean,
-    onPick: (ConfigOption, String) -> Unit,
+    onPick: (ConfigOption, String) -> Job?,
     autoApprove: Boolean,
-    onAutoApprove: (Boolean) -> Unit,
-    /** The bottom panel's lower controls, so most of them fit in the keyboard's height. */
-    compact: Boolean = false,
+    onAutoApprove: (Boolean) -> Job?,
+    modifier: Modifier = Modifier,
+    listing: MutableState<Boolean> = remember { mutableStateOf(false) },
 ) {
-    ConfigOption.ordered(options).forEach { option ->
-        val toggle = toggleOf(option)
-        if (toggle != null) {
-            val (on, off) = toggle
-            ToggleRow(option.name, option.description, selected(option) == on.value, enabled) { onPick(option, if (it) on.value else off.value) }
-            return@forEach
-        }
-        val label = when (option.category) {
-            "model" -> "Model"
-            "thought_level" -> "Effort"
-            "mode" -> "Approvals"
-            else -> option.name
-        }
-        SheetLabel(label, compact = compact)
-        val value = selected(option)
-        val names = option.choices.map { if (option.isMode) modeLabel(it.name) else it.name }
-        when {
-            compact && option.category == "model" && option.choices.size > 1 -> CompactModels(option, value, enabled) { onPick(option, it) }
-            compact && option.category != "model" && fitSegments(names) ->
-                PanelSegments(names, option.choices.indexOfFirst { it.value == value }, onPick = { onPick(option, option.choices[it].value) }, enabled = enabled)
-            option.category == "model" && option.choices.size > 1 -> ModelCards(option, value, enabled, onPick = { onPick(option, it) })
-            option.category == "thought_level" && option.choices.size in 2..7 -> OnGlassCard { StepChoice(option, value, enabled) { onPick(option, it) } }
-            option.isMode && option.choices.size <= 4 && option.choices.all { it.name.length <= 14 } -> OnGlassCard { SegmentChoice(option, value, enabled) { onPick(option, it) } }
-            else -> ListChoice(option.choices, value, enabled) { onPick(option, it) }
-        }
+    val scope = rememberCoroutineScope()
+    val held = remember { mutableStateMapOf<String, String>() }
+    fun hold(id: String, value: String, sent: Job?) {
+        if (sent == null) return
+        held[id] = value
+        // A newer pick of the same setting keeps its own hold.
+        scope.launch { sent.join(); if (held[id] == value) held.remove(id) }
     }
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-        modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
-    ) {
-        Row(Modifier.clip(RoundedCornerShape(20.dp)).clickable { onAutoApprove(!autoApprove) }.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Auto-approve", style = MaterialTheme.typography.titleSmall)
-                Text(
-                    if (autoApprove) "Krewd answers the agent's prompts for you" else "You OK each prompt from the Krewd tab",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Spacer(Modifier.width(12.dp))
-            Switch(checked = autoApprove, onCheckedChange = onAutoApprove)
+    val valueOf = { o: ConfigOption -> held[o.id] ?: selected(o) }
+    val pick = { o: ConfigOption, value: String -> if (value != valueOf(o)) hold(o.id, value, onPick(o, value)) }
+
+    val all = ConfigOption.ordered(options)
+    val model = all.firstOrNull { it.category == "model" }
+    val effort = all.firstOrNull { it.category == "thought_level" }
+    val mode = all.firstOrNull { it.isMode }
+    val others = all.filter { it !== model && it !== effort && it !== mode }
+    val auto = held[AUTO_APPROVE]?.let { it == "on" } ?: autoApprove
+    // Back from the longer list, the model picked there is in sight.
+    val hero = remember { BringIntoViewRequester() }
+    var wasListing by remember { mutableStateOf(false) }
+    LaunchedEffect(listing.value) { if (wasListing && !listing.value) hero.bringIntoView(); wasListing = listing.value }
+
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (listing.value && model != null) {
+            ModelList(model, valueOf(model), enabled, onBack = { listing.value = false }) { pick(model, it); listing.value = false }
+            return@Column
         }
-    }
-}
-
-private val ON_NAMES = setOf("on", "enabled", "yes", "true")
-private val OFF_NAMES = setOf("off", "disabled", "no", "false")
-
-/** A setting with exactly an on and an off choice, as (on, off); null for anything else. */
-private fun toggleOf(option: ConfigOption): Pair<ConfigChoice, ConfigChoice>? {
-    if (option.choices.size != 2) return null
-    val on = option.choices.firstOrNull { it.name.lowercase() in ON_NAMES || it.value.lowercase() in ON_NAMES } ?: return null
-    val off = option.choices.firstOrNull { it.name.lowercase() in OFF_NAMES || it.value.lowercase() in OFF_NAMES } ?: return null
-    return on to off
-}
-
-/** An on/off setting as one row with a switch. */
-@Composable
-private fun ToggleRow(title: String, description: String?, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) {
-    Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHighest,
-        modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
-    ) {
-        Row(Modifier.clickable(enabled = enabled) { onChange(!checked) }.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(title, style = MaterialTheme.typography.titleSmall)
-                if (!description.isNullOrBlank()) {
-                    Text(description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (model != null || effort != null) {
+            Surface(shape = CARD_SHAPE, color = MaterialTheme.colorScheme.surfaceContainerHighest, contentColor = MaterialTheme.colorScheme.onSurface, modifier = Modifier.fillMaxWidth().bringIntoViewRequester(hero)) {
+                Column(Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val head: @Composable (Int) -> Unit = { step ->
+                        AgentHead(model, model?.let(valueOf), effort?.choices?.getOrNull(step)?.name ?: "No".takeIf { effort != null }, enabled) { listing.value = true }
+                    }
+                    if (effort == null) head(-1)
+                    else StepTrack("Effort", effort.choices.map { it.name }, effort.choices.indexOfFirst { it.value == valueOf(effort) }, enabled, onPick = { pick(effort, effort.choices[it].value) }, head = head)
                 }
             }
-            Spacer(Modifier.width(12.dp))
-            Switch(checked = checked, onCheckedChange = onChange, enabled = enabled)
+        }
+        if (mode != null) {
+            IconSegments(mode.choices.map { IconSegment(it.value, modeLabel(it.name), it.description, MODE_ICONS[it.value]) }, valueOf(mode), enabled) { pick(mode, it) }
+        }
+        others.filter { toggleOf(it) == null }.forEach { o ->
+            Column {
+                SheetLabel(o.name, compact = true)
+                if (fitSegments(o.choices.map { it.name })) PanelSegments(o.choices.map { it.name }, o.choices.indexOfFirst { it.value == valueOf(o) }, onPick = { pick(o, o.choices[it].value) }, enabled = enabled)
+                else ListChoice(o.choices, valueOf(o), enabled) { pick(o, it) }
+            }
+        }
+        ToggleTiles(
+            others.mapNotNull { o ->
+                val toggle = toggleOf(o) ?: return@mapNotNull null
+                val on = valueOf(o) == toggle.on.value
+                ToggleItem(TILE_ICONS[o.id] ?: R.drawable.ic_ph_sliders_24, o.name.replace(MODE_WORD, ""), (if (on) toggle.on else toggle.off).name, o.description, on) { pick(o, (if (it) toggle.on else toggle.off).value) }
+            } + ToggleItem(
+                R.drawable.ic_ph_shield_check_24, "Auto-approve", if (auto) "On" else "Off",
+                if (auto) "Krewd answers the agent's prompts for you" else "You OK each prompt from the Krewd tab", auto,
+            ) { hold(AUTO_APPROVE, if (it) "on" else "off", onAutoApprove(it)) },
+            enabled,
+        )
+    }
+}
+
+/** The model as a headline that opens the list, and the effort in words at its end. */
+@Composable
+private fun AgentHead(model: ConfigOption?, value: String?, effort: String?, enabled: Boolean, onList: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.weight(1f)) {
+            if (model != null) {
+                val name = model.nameOf(value) ?: "Model"
+                val opens = model.choices.size > 1
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .then(if (opens) Modifier.clickable(enabled, onClickLabel = "Change the model", role = Role.Button, onClick = onList).semantics { contentDescription = "Model: $name" } else Modifier)
+                        .heightIn(min = 34.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        name, style = MaterialTheme.typography.titleLarge, fontSize = 19.sp, lineHeight = 24.sp, letterSpacing = (-0.2).sp, fontWeight = FontWeight.Bold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (opens) Icon(painterResource(R.drawable.ic_ph_caret_down_24), contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(16.dp))
+                }
+            }
+        }
+        if (effort != null) {
+            Text(
+                buildAnnotatedString {
+                    withStyle(SpanStyle(color = colors.primary, fontWeight = FontWeight.Bold)) { append(effort) }
+                    append(" effort")
+                },
+                style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant, maxLines = 1,
+            )
+        }
+    }
+}
+
+/** The agent's models in the settings' place, with the older versions folded away. Back returns to the settings. */
+@Composable
+private fun ModelList(option: ConfigOption, value: String?, enabled: Boolean, onBack: () -> Unit, onPick: (String) -> Unit) {
+    val (current, older) = remember(option.choices) { splitModels(option.choices) }
+    var unfolded by remember { mutableStateOf(older.any { it.value == value }) }
+    val top = remember { BringIntoViewRequester() }
+    LaunchedEffect(Unit) { top.bringIntoView() }
+    BackHandler(onBack = onBack)
+    Row(
+        Modifier.bringIntoViewRequester(top).clip(RoundedCornerShape(12.dp)).clickable(onClickLabel = "Back to the settings", role = Role.Button, onClick = onBack).heightIn(min = 40.dp).padding(start = 2.dp, end = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(painterResource(R.drawable.ic_ph_caret_left_24), contentDescription = null, modifier = Modifier.size(18.dp))
+        Text("Model", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+    }
+    PickList(current, value, enabled, onPick)
+    if (older.isEmpty()) return
+    val turn by animateFloatAsState(if (unfolded) 180f else 0f, label = "fold")
+    Row(
+        Modifier.fillMaxWidth().clip(CARD_SHAPE).clickable(role = Role.Button) { unfolded = !unfolded }.semantics { stateDescription = if (unfolded) "Open" else "Closed" }.heightIn(min = 42.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+    ) {
+        val ink = MaterialTheme.colorScheme.primary
+        Text("${older.size} older model${if (older.size == 1) "" else "s"}", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = ink)
+        Icon(painterResource(R.drawable.ic_ph_caret_down_24), contentDescription = null, tint = ink, modifier = Modifier.size(16.dp).rotate(turn))
+    }
+    if (unfolded) PickList(older, value, enabled, onPick)
+}
+
+/** A list to pick one from: rounded at its ends, tight between. Picking the one it has only leaves the list. */
+@Composable
+private fun PickList(choices: List<ConfigChoice>, picked: String?, enabled: Boolean, onPick: (String) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth().clip(CARD_SHAPE), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        choices.forEach { c ->
+            val on = c.value == picked
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(if (on) colors.secondaryContainer else colors.surfaceContainerHighest)
+                    .selectable(on, enabled, Role.RadioButton) { onPick(c.value) }
+                    .heightIn(min = 52.dp)
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(c.name, style = MaterialTheme.typography.titleSmall, color = if (on) colors.onSecondaryContainer else colors.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (!c.description.isNullOrBlank() && c.description != c.name) Text(c.description, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+                if (on) Icon(painterResource(R.drawable.ic_ph_check_24), contentDescription = null, tint = colors.primary, modifier = Modifier.size(18.dp))
+            }
         }
     }
 }
 
 /** Choices as a connected list: rounded at the ends, tight in the middle. */
 @Composable
-fun ListChoice(choices: List<ConfigChoice>, selected: String?, enabled: Boolean, onPick: (String) -> Unit) {
+private fun ListChoice(choices: List<ConfigChoice>, selected: String?, enabled: Boolean, onPick: (String) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         choices.forEachIndexed { i, choice ->
             val top = if (i == 0) 20.dp else 6.dp
@@ -398,65 +411,5 @@ fun ListChoice(choices: List<ConfigChoice>, selected: String?, enabled: Boolean,
                 }
             }
         }
-    }
-}
-
-/** An ordered scale (effort): a stepped slider with the choice names under it, in [LocalContentColor]. */
-@Composable
-fun StepChoice(option: ConfigOption, selected: String?, enabled: Boolean, onPick: (String) -> Unit) {
-    val n = option.choices.size
-    val index = option.choices.indexOfFirst { it.value == selected }.coerceAtLeast(0)
-    var drag by remember(index) { mutableFloatStateOf(index.toFloat()) }
-    val ink = LocalContentColor.current
-    Column(Modifier.padding(horizontal = 4.dp)) {
-        Slider(
-            value = drag,
-            onValueChange = { drag = it },
-            onValueChangeFinished = {
-                val i = drag.roundToInt().coerceIn(0, n - 1)
-                if (i != index) onPick(option.choices[i].value)
-            },
-            valueRange = 0f..(n - 1).toFloat(),
-            steps = (n - 2).coerceAtLeast(0),
-            enabled = enabled,
-            colors = SliderDefaults.colors(),
-        )
-        Row(Modifier.fillMaxWidth()) {
-            option.choices.forEachIndexed { i, c ->
-                Text(
-                    c.name,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = if (i == drag.roundToInt()) FontWeight.Bold else FontWeight.Normal,
-                    color = if (i == drag.roundToInt()) ink else ink.copy(alpha = 0.7f),
-                    textAlign = when (i) { 0 -> TextAlign.Start; n - 1 -> TextAlign.End; else -> TextAlign.Center },
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
-        option.choices.getOrNull(drag.roundToInt())?.description?.takeIf { it.isNotBlank() }?.let {
-            Text(it, style = MaterialTheme.typography.bodySmall, color = ink.copy(alpha = 0.7f), modifier = Modifier.padding(top = 6.dp))
-        }
-    }
-}
-
-/** A short list of modes as segmented buttons. */
-@Composable
-private fun ColumnScope.SegmentChoice(option: ConfigOption, selected: String?, enabled: Boolean, onPick: (String) -> Unit) {
-    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-        option.choices.forEachIndexed { i, c ->
-            SegmentedButton(
-                selected = c.value == selected,
-                onClick = { if (c.value != selected) onPick(c.value) },
-                enabled = enabled,
-                shape = SegmentedButtonDefaults.itemShape(i, option.choices.size),
-                label = { Text(modeLabel(c.name), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium) },
-                modifier = Modifier.widthIn(min = 0.dp),
-            )
-        }
-    }
-    option.choices.firstOrNull { it.value == selected }?.description?.takeIf { it.isNotBlank() }?.let {
-        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp, start = 4.dp))
     }
 }
