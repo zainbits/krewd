@@ -217,7 +217,7 @@ function ToolImages({ names }: { names: string[] }) {
   return <div className="thumbs">{all.map((p, i) => <Thumb key={p.path} path={p.path} name={p.name} all={all} at={i} />)}</div>
 }
 
-/** The turn's files that no reply shows itself (lib/pictures). Each takes a margin note, as part `f<i>` of the row. */
+/** The turn's files that no reply shows itself (lib/handed). Each takes a margin note, as part `f<i>` of the row. */
 /** The chat moved to another agent. Before 0.66 the agent that left wrote a handover (`summary`): behind a click. */
 function SwitchRow({ item }: { item: Extract<ChatItem, { type: 'switch' }> }) {
   const [open, setOpen] = useState(false)
