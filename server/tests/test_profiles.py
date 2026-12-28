@@ -169,20 +169,52 @@ def gateway():
 
 @pytest.fixture
 def fake_codex(tmp_path):
+    """A Codex command line: one sign-in per CODEX_HOME, for the account `next-account` names. An account in `revoked`
+    is one OpenAI no longer takes."""
     catalog = write(tmp_path / "bundled.json", json.dumps(BUNDLED))
-    mark = tmp_path / "codex-signed-in"
-    script = write(tmp_path / "codex", f"""#!/bin/sh
-case "$1 $2 $3" in
-  "debug models --bundled") exec cat {catalog} ;;
-  "login status ") if [ -f {mark} ]; then echo "Logged in using ChatGPT"; else echo "Not logged in"; exit 1; fi ;;
-  "login --device-auth ") echo "1. Open this link in your browser and sign in to your account"
-    echo "   https://auth.example.com/codex/device"
-    echo "2. Enter this one-time code (expires in 15 minutes)"
-    echo "   ABCD-EFG12"
-    sleep 1; touch {mark}; echo "Successfully logged in"; exit 0 ;;
-  "logout  ") rm -f {mark} ;;
-  *) exit 2 ;;
-esac
+    script = write(tmp_path / "codex", f"""#!{sys.executable}
+import json, os, sys, time
+from pathlib import Path
+here, args = Path({str(tmp_path)!r}), sys.argv[1:]
+home = Path(os.environ["CODEX_HOME"])
+auth = home / "auth.json"
+def named(name):
+    return (here / name).read_text().split() if (here / name).exists() else []
+if args == ["debug", "models", "--bundled"]:
+    print(Path({str(catalog)!r}).read_text())
+elif args == ["login", "status"]:
+    print("Logged in using ChatGPT" if auth.exists() else "Not logged in")
+    sys.exit(0 if auth.exists() else 1)
+elif args == ["login", "--device-auth"]:
+    print("1. Open this link in your browser and sign in to your account")
+    print("   https://auth.example.com/codex/device")
+    print("2. Enter this one-time code (expires in 15 minutes)")
+    print("   ABCD-EFG12", flush=True)
+    time.sleep(0.5)
+    home.mkdir(parents=True, exist_ok=True)
+    auth.write_text(json.dumps({{"email": (named("next-account") or ["owner@example.com"])[0], "at": time.time()}}))
+    print("Successfully logged in")
+elif args == ["logout"]:
+    auth.unlink(missing_ok=True)
+elif args == ["app-server"] and not (here / "old-codex").exists():
+    for line in sys.stdin:
+        asked = json.loads(line)
+        if "id" not in asked:
+            continue
+        email = json.loads(auth.read_text())["email"] if auth.exists() else None
+        answer = {{"result": {{}}}}
+        if email in named("revoked"):
+            answer = {{"error": {{"code": -32603, "message": "Your access token could not be refreshed. Please log out and sign in again."}}}}
+        elif asked["method"] == "account/read" and email:
+            answer = {{"result": {{"account": {{"type": "chatgpt", "email": email, "planType": "plus"}}, "userId": "user-" + email,
+                                 "workspaceRouting": {{"chatgptAccountId": "acct-" + email}}}}}}
+        elif asked["method"] == "account/rateLimits/read":
+            answer = {{"result": {{"rateLimits": {{"primary": {{"usedPercent": 41.6, "windowDurationMins": 300, "resetsAt": 1798470065}},
+                                                 "secondary": {{"usedPercent": 7, "windowDurationMins": 10080, "resetsAt": None}}}}}}}}
+        print(json.dumps({{"method": "account/updated", "params": {{}}}}))
+        print(json.dumps({{"id": asked["id"], **(answer if asked["method"] != "initialize" else {{"result": {{}}}})}}), flush=True)
+else:
+    sys.exit(2)
 """)
     script.chmod(0o755)
     return str(script)

@@ -18,6 +18,8 @@ interface AgentUsage {
   text?: string
   command?: string
   profile?: string
+  /** Whose limits these are, for an agent that can have several accounts (Codex). */
+  account?: string | null
   error?: string
   checked_at?: string
 }
@@ -76,7 +78,7 @@ function AgentCard({ agent }: { agent: AgentUsage }) {
   const checked = checkedAt(agent.checked_at)
   const line = (() => {
     switch (agent.state) {
-      case 'ok': return [agent.command && `From its ${agent.command}`, checked].filter(Boolean).join(' · ')
+      case 'ok': return [agent.account, agent.command && `From its ${agent.command}`, checked].filter(Boolean).join(' · ')
       case 'profile': return `Runs on ${agent.profile ? `the ${agent.profile} profile` : 'a profile'}: billed by that gateway, so no plan limits. Switch it to its sign-in account in the phone app (Settings > Agents) to see them.`
       case 'signed_out': return 'Not signed in. Sign in from the phone app (Settings > Agents) to see its plan limits.'
       case 'none': return ['This agent has no usage command, so Krewd cannot ask it.', checked].filter(Boolean).join(' · ')

@@ -16,12 +16,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -41,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -50,11 +53,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.krewd.Connection
 import app.krewd.KrewdViewModel
+import app.krewd.R
 import app.krewd.UiState
+import app.krewd.data.AgentAccount
 import app.krewd.data.AgentLogin
 import app.krewd.data.ContextLimit
 import app.krewd.data.ProfileInfo
@@ -250,15 +256,32 @@ private fun ProfileEditorSheet(
 /**
  * Settings > Agents: each agent's sign-in account (sign in and out here) and the profile it runs on. The sign-in
  * account is one choice among the profiles; signing in never changes which one is picked. Chats, routines and new
- * tasks just name the agent: they follow it.
+ * tasks just name the agent: they follow it. An agent that can have several accounts (Codex) has a choice for each.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SignInsCard(state: UiState, viewModel: KrewdViewModel) {
     var signingIn by remember { mutableStateOf<String?>(null) }
+    var starting by remember { mutableStateOf(false) }
     var confirmSignOut by remember { mutableStateOf<AgentLogin?>(null) }
+    var confirmLeave by remember { mutableStateOf<Pair<AgentLogin, AgentAccount>?>(null) }
     val online = state.connection is Connection.Online
     if (state.logins.isEmpty()) return
+
+    fun signIn(login: AgentLogin) {
+        signingIn = login.engine
+        starting = true // until then the last sign-in's end is still there
+        viewModel.startLogin(login.engine) { problem ->
+            starting = false
+            if (problem != null) { signingIn = null; viewModel.toast(problem) }
+        }
+    }
+    // The server is asking the agents about their accounts, or a switch waits for a turn to end: follow it.
+    val soon = online && state.logins.any { it.checking }
+    val later = online && state.logins.any { it.waiting }
+    if (soon || later) LaunchedEffect(soon) {
+        while (true) { delay(if (soon) 1_500 else 5_000); viewModel.refreshLogins() }
+    }
 
     SectionCard {
         Text("Agents", style = MaterialTheme.typography.titleMedium)
@@ -282,16 +305,20 @@ fun SignInsCard(state: UiState, viewModel: KrewdViewModel) {
                         color = if (login.loggedIn == false && login.profile == null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                when {
+                if (login.accounts.isEmpty() || login.flow?.active == true) when {
                     login.flow?.active == true -> TextButton(onClick = { signingIn = login.engine }, enabled = online) { Text("Continue") }
                     login.loggedIn == true -> TextButton(onClick = { confirmSignOut = login }, enabled = online) { Text("Sign out") }
-                    else -> Button(onClick = {
-                        signingIn = login.engine
-                        viewModel.startLogin(login.engine) { problem -> if (problem != null) viewModel.toast(problem) }
-                    }, enabled = online) { Text("Sign in") }
+                    else -> Button(onClick = { signIn(login) }, enabled = online) { Text("Sign in") }
                 }
             }
-            if (login.profileChoices.isNotEmpty()) {
+            if (login.accounts.isNotEmpty()) AgentAccounts(
+                login, online,
+                profileName = { id -> state.profiles.profiles.firstOrNull { it.id == id }?.name ?: id },
+                onAccount = { if (it.needsSignIn) signIn(login) else viewModel.setAgentAccount(login.engine, it.id) },
+                onProfile = { viewModel.setAgentProfile(login.engine, it) },
+                onAdd = { signIn(login) },
+                onLeave = { confirmLeave = login to it },
+            ) else if (login.profileChoices.isNotEmpty()) {
                 Text("Runs on", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     (listOf<String?>(null) + login.profileChoices).forEach { choice ->
@@ -310,8 +337,31 @@ fun SignInsCard(state: UiState, viewModel: KrewdViewModel) {
 
     signingIn?.let { engine ->
         state.logins.firstOrNull { it.engine == engine }?.let { login ->
-            SignInSheet(login, viewModel, onDismiss = { signingIn = null })
+            SignInSheet(login, starting, viewModel, onDismiss = { signingIn = null })
         }
+    }
+    confirmLeave?.let { (login, account) ->
+        val out = account.loggedIn == true
+        AlertDialog(
+            onDismissRequest = { confirmLeave = null },
+            title = { Text(if (out) "Sign ${account.label} out?" else "Remove ${account.label}?") },
+            text = {
+                Text(
+                    when {
+                        !out -> "It leaves the list. ${login.name}'s chats stay."
+                        account.active && login.profile == null -> "${login.name} runs on this account, so its chats cannot run until you sign in again or pick another account."
+                        else -> "${login.name} does not run on this account now, so nothing changes for its chats."
+                    } + if (out && account.main) " It is also the sign-in of ${login.name} in a terminal on the server." else "",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmLeave = null
+                    if (out) viewModel.logout(login.engine, account.id) else viewModel.removeAgentAccount(login.engine, account.id)
+                }) { Text(if (out) "Sign out" else "Remove") }
+            },
+            dismissButton = { TextButton(onClick = { confirmLeave = null }) { Text("Cancel") } },
+        )
     }
     confirmSignOut?.let { login ->
         AlertDialog(
@@ -321,6 +371,69 @@ fun SignInsCard(state: UiState, viewModel: KrewdViewModel) {
             confirmButton = { TextButton(onClick = { confirmSignOut = null; viewModel.logout(login.engine) }) { Text("Sign out") } },
             dismissButton = { TextButton(onClick = { confirmSignOut = null }) { Text("Cancel") } },
         )
+    }
+}
+
+/**
+ * What an agent with several accounts runs on: a pill for each account and profile, and under them each account's used
+ * limits with its Sign out (Remove once it is signed out). Tapping an account that is signed out starts its sign-in.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun AgentAccounts(
+    login: AgentLogin,
+    online: Boolean,
+    profileName: (String) -> String,
+    onAccount: (AgentAccount) -> Unit,
+    onProfile: (String) -> Unit,
+    onAdd: () -> Unit,
+    onLeave: (AgentAccount) -> Unit,
+) {
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    val empty = login.accounts.all { it.email == null && it.loggedIn == false }
+    Text("Runs on", style = MaterialTheme.typography.labelMedium, color = quiet)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        login.accounts.forEach { account ->
+            val on = account.active && login.profile == null
+            FilterChip(
+                selected = on,
+                onClick = { if (!on || account.needsSignIn) onAccount(account) },
+                enabled = online,
+                label = { Text(account.pill, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                leadingIcon = if (on && !account.needsSignIn) ({ Icon(painterResource(R.drawable.ic_check_24), contentDescription = null, modifier = Modifier.size(16.dp)) }) else null,
+            )
+        }
+        login.profileChoices.forEach { choice ->
+            FilterChip(
+                selected = login.profile == choice,
+                onClick = { if (login.profile != choice) onProfile(choice) },
+                enabled = online,
+                label = { Text(profileName(choice)) },
+                leadingIcon = if (login.profile == choice) ({ Icon(painterResource(R.drawable.ic_check_24), contentDescription = null, modifier = Modifier.size(16.dp)) }) else null,
+            )
+        }
+        if (!empty) AssistChip(
+            onClick = onAdd,
+            enabled = online && login.flow?.active != true,
+            label = { Text("Add account") },
+            leadingIcon = { Icon(painterResource(R.drawable.ic_add_24), contentDescription = null, modifier = Modifier.size(16.dp)) },
+        )
+    }
+    if (login.waiting) Text(
+        "${login.name} is working. The switch happens when no ${login.name} chat is working any more.",
+        style = MaterialTheme.typography.bodySmall, color = quiet,
+    )
+    if (!empty) login.accounts.forEach { account ->
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(account.label, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(account.status, style = MaterialTheme.typography.bodySmall, color = if (account.needsSignIn) MaterialTheme.colorScheme.error else quiet)
+            }
+            when {
+                account.loggedIn == true -> TextButton(onClick = { onLeave(account) }, enabled = online) { Text("Sign out") }
+                account.loggedIn == false && !account.main && !account.active -> TextButton(onClick = { onLeave(account) }, enabled = online) { Text("Remove") }
+            }
+        }
     }
 }
 
@@ -377,10 +490,10 @@ private fun ContextLimitSetting(login: AgentLogin, limit: ContextLimit, online: 
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun SignInSheet(login: AgentLogin, viewModel: KrewdViewModel, onDismiss: () -> Unit) {
+private fun SignInSheet(login: AgentLogin, starting: Boolean, viewModel: KrewdViewModel, onDismiss: () -> Unit) {
     val uri = LocalUriHandler.current
     val clipboard = LocalClipboardManager.current
-    val flow = login.flow
+    val flow = login.flow.takeIf { !starting }
     var code by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -407,6 +520,10 @@ private fun SignInSheet(login: AgentLogin, viewModel: KrewdViewModel, onDismiss:
                 }
                 "waiting", "finishing" -> {
                     Text("1. Open the sign-in page and sign in with your subscription account.", style = MaterialTheme.typography.bodyLarge)
+                    if (login.accounts.any { it.loggedIn == true }) Text(
+                        "Check which account the page shows: your browser may start with the one it is signed in to.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                     Button(onClick = { flow.url?.let(uri::openUri) }, enabled = flow.url != null, modifier = Modifier.fillMaxWidth()) { Text("Open sign-in page") }
                     if (flow.code != null) {
                         Text("2. Enter this code on that page:", style = MaterialTheme.typography.bodyLarge)
@@ -440,7 +557,16 @@ private fun SignInSheet(login: AgentLogin, viewModel: KrewdViewModel, onDismiss:
                     TextButton(onClick = { viewModel.cancelLogin(login.engine); onDismiss() }) { Text("Cancel sign-in") }
                 }
                 "done" -> {
-                    Text("Signed in" + (login.account?.let { " as $it" } ?: "") + ". Pick \"Sign-in account\" under Runs on to use it for ${login.name}.", style = MaterialTheme.typography.bodyLarge)
+                    val who = flow.account ?: login.account
+                    val active = login.accounts.firstOrNull { it.active }
+                    Text(
+                        "Signed in" + (who?.let { " as $it" } ?: "") + ". " + when {
+                            login.accounts.isEmpty() -> "Pick \"Sign-in account\" under Runs on to use it for ${login.name}."
+                            login.profile == null && (active?.email == null || who?.startsWith(active.email) == true) -> "${login.name} runs on it."
+                            else -> "Tap it under Runs on to use it for ${login.name}."
+                        },
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
                     Button(onClick = onDismiss, modifier = Modifier.fillMaxWidth()) { Text("Done") }
                 }
                 else -> {

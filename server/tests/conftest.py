@@ -32,6 +32,13 @@ def _no_push_key_from_the_machine(monkeypatch, tmp_path):
     monkeypatch.setenv("KREWD_FCM_KEY", str(tmp_path / "no-fcm-key.json"))
 
 
+@pytest.fixture(autouse=True)
+def _no_codex_sign_in_from_the_machine(monkeypatch, tmp_path):
+    # Codex's main account is the machine's own ~/.codex: a sign-in in a test must never land there.
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-home"))
+    monkeypatch.delenv("CODEX_SQLITE_HOME", raising=False)
+
+
 BINARIES = ["/opt/brave.com/brave/brave", "brave-browser", "chromium", "chromium-browser", "google-chrome"]
 
 

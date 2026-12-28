@@ -115,7 +115,7 @@ private fun AgentUsageCard(agent: PlanUsage) {
         Text(agent.name, style = MaterialTheme.typography.titleMedium)
         val muted = MaterialTheme.colorScheme.onSurfaceVariant
         val line: String? = when (agent.state) {
-            "ok" -> listOfNotNull(agent.command?.let { "From its $it" }, checkedAt(agent.checkedAt)).joinToString(" · ")
+            "ok" -> listOfNotNull(agent.account, agent.command?.let { "From its $it" }, checkedAt(agent.checkedAt)).joinToString(" · ")
             "profile" -> "Runs on ${agent.profile?.let { "the $it profile" } ?: "a profile"}: billed by that gateway, so no plan limits. " +
                 "Switch it to its sign-in account under Settings > Agents to see them."
             "signed_out" -> "Not signed in. Sign in under Settings > Agents to see its plan limits."

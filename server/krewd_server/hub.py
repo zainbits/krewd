@@ -15,9 +15,10 @@ import re
 import signal
 import time
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
+from pathlib import Path
 from typing import Any, Callable
 
 import asyncpg
@@ -34,7 +35,8 @@ from .tool_images import ToolImages, is_empty, named_in, split as split_images
 from . import refs
 from .attachments import Attachments, UnknownUpload, prompt_blocks
 from . import storage as store
-from .config import Profile, Settings
+from .codex_accounts import MAIN, AccountError, CodexAccounts
+from .config import Engine, Profile, Settings
 from .logins import LoginError, Logins
 from .plan_usage import PlanUsage
 from .profiles import (PRESETS, Gateways, ProfileError, check_gateway, set_key, slug, valid_url,
@@ -449,9 +451,11 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles):
         self.listed_on: dict[str, str] = {}  # agent -> the profile ("" its sign-in account) its options were listed on
         self.profiles_lock = asyncio.Lock()  # one profile change at a time
         self.logins = Logins()
+        # Codex can have several sign-ins, one of them active (codex_accounts.py).
+        self.accounts = CodexAccounts(settings.data_dir / "codex-accounts", settings.codex_dir)
         # Plan usage (Settings > Plan usage): each agent's own usage command, in a short-lived process of its own.
         self.plan_usage = PlanUsage(settings.state_dir / "usage", settings.state_dir)
-        self.checking: set[str] = set()  # agents whose sign-in status is being checked
+        self.checking: set[str] = set()  # sign-ins being checked (`_refresh_login`)
         self.voice = Voice(self, settings.voice)  # voice input: the phone listening in a chat (voice.py)
 
     # lifecycle
@@ -474,6 +478,8 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles):
                 self.context_limits[engine_id] = min(limit, context.MOST)
         for engine in self.settings.engines.values():
             self.windows[engine.id] = self._window(engine)
+            if engine.gateway == "codex":
+                self.accounts.sweep(engine)
         await self._board_load()
         await self._recover()
         await self._files_start()
@@ -702,29 +708,88 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles):
             return "Not signed in: sign in, or pick a profile, under Settings > Agents"
         return None
 
+    # an agent's accounts: Codex can have several sign-ins, every other agent has one
+
+    def _on_account(self, engine: Engine, account_id: str | None = None) -> Engine:
+        """The agent as one of its accounts (None: the active one): that account's home in its environment, and an id
+        of its own for `logins`, so each account has its own status. The main account keeps the agent's id."""
+        if engine.gateway != "codex":
+            return engine
+        account_id = account_id or self.accounts.active(engine.id)
+        return replace(engine, id=engine.id if account_id == MAIN else f"{engine.id}-{account_id}",
+                       env={**engine.env, **self.accounts.env(engine, account_id)})
+
+    async def _check_login(self, engine: Engine, account_id: str | None = None, full: bool = False) -> dict[str, Any]:
+        """Ask the CLI about one account now, and keep who it is."""
+        if engine.gateway != "codex":
+            return await self.logins.check(engine, full)
+        account_id = account_id or self.accounts.active(engine.id)
+        await asyncio.to_thread(self.accounts.link, engine, account_id)
+        status = await self.logins.check(self._on_account(engine, account_id), full)
+        if self.accounts.get(engine.id, account_id):  # not removed meanwhile
+            self.accounts.remember(engine.id, account_id, status)
+        return status
+
+    def _refresh_login(self, engine: Engine, account_id: str | None = None, full: bool = False) -> bool:
+        """Check a sign-in in the background when what is known is old. True while a check runs."""
+        if engine.gateway == "codex":
+            account_id = account_id or self.accounts.active(engine.id)
+        on = self._on_account(engine, account_id)
+        name = f"{on.id} full" if full else on.id
+        if name in self.checking:
+            return True
+        if self.closing or not (self.logins.stale_full(on.id) if full else self.logins.stale(on.id)):
+            return False
+        self.checking.add(name)
+
+        async def check() -> None:
+            try:
+                await self._check_login(engine, account_id, full)
+            except (AccountError, OSError) as exc:
+                log.warning("could not check the sign-in of %s: %s", on.id, exc)
+            finally:
+                self.checking.discard(name)
+
+        task = asyncio.create_task(check())
+        self.probe_tasks.add(task)
+        task.add_done_callback(self.probe_tasks.discard)
+        return True
+
     def _signed_in(self, engine: Any) -> bool | None:
-        """Cached sign-in state of an agent with a gateway kind; refreshed in the background when old."""
+        """Cached sign-in state of an agent with a gateway kind (its active account); refreshed in the background."""
         if not engine.gateway:
             return None
-        if self.logins.stale(engine.id) and engine.id not in self.checking and not self.closing:
-            self.checking.add(engine.id)
+        self._refresh_login(engine)
+        return self.logins.known(self._on_account(engine).id)
 
-            async def check() -> None:
-                try:
-                    await self.logins.check(engine)
-                finally:
-                    self.checking.discard(engine.id)
-
-            asyncio.create_task(check())
-        return self.logins.known(engine.id)
+    def _account_list(self, engine: Engine) -> list[dict[str, Any]]:
+        listing = []
+        for account in self.accounts.all(engine.id):
+            status = self.logins.status.get(self._on_account(engine, account["id"]).id) or {}
+            listing.append({
+                "id": account["id"],
+                "main": account["id"] == MAIN,  # the machine's own Codex sign-in: never removed
+                "active": account["id"] == self.accounts.active(engine.id),
+                "email": account.get("email"),
+                "plan": account.get("plan"),
+                "logged_in": status.get("logged_in"),
+                "expired": bool(status.get("expired")),
+                "usage": status.get("usage"),
+                "error": status.get("error"),
+            })
+        return listing
 
     def agents(self) -> dict[str, Any]:
         agents = []
         for engine in self.settings.engines.values():
             if not engine.gateway:
                 continue
-            status = self.logins.status.get(engine.id) or {}
-            self._signed_in(engine)
+            codex = engine.gateway == "codex"
+            if codex:  # the list shows each account's email and used limits, so all of them are asked
+                checking = any([self._refresh_login(engine, a["id"], full=True) for a in self.accounts.all(engine.id)])
+            else:
+                checking = self._refresh_login(engine)
+            status = self.logins.status.get(self._on_account(engine).id) or {}
             profile = self._profile_of(engine)
             agents.append({
                 "engine": engine.id,
@@ -733,12 +798,93 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles):
                 "logged_in": status.get("logged_in"),
                 "account": status.get("account"),
                 "error": status.get("error"),
+                "accounts": self._account_list(engine) if codex else None,
+                "checking": checking,  # ask again in a moment: a sign-in is being checked
+                "waiting": engine.id in self.restart_after_turn,  # a turn still runs on what it ran on before
                 "profile": profile.id if profile else None,
                 "profile_choices": [p.id for p in self.settings.profiles.values() if p.url_for(engine.gateway)],
                 "flow": self.logins.flow(engine.id),
                 "context_limit": self._context_limit(engine),
             })
         return {"agents": agents}
+
+    def _agent_entry(self, engine_id: str) -> dict[str, Any]:
+        return next(a for a in self.agents()["agents"] if a["engine"] == engine_id)
+
+    def _with_accounts(self, engine_id: str, account_id: str | None = None) -> Engine:
+        engine = self._agent(engine_id)
+        if account_id is not None and (engine.gateway != "codex" or not self.accounts.get(engine_id, account_id)):
+            raise NotFound("no such account")
+        return engine
+
+    async def set_account(self, engine_id: str, account_id: str) -> dict[str, Any]:
+        """Run an agent on one of its accounts, and off any profile. Every chat and routine on it follows, as with
+        a profile: a running turn finishes on the account it started on."""
+        engine = self._with_accounts(engine_id, account_id)
+        async with self.profiles_lock:
+            status = await self._check_login(engine, account_id)
+            if not status["logged_in"]:
+                raise Conflict(status["error"] or "That account is signed out: sign in to it again first")
+            if not self.accounts.get(engine_id, account_id):
+                raise NotFound("no such account")
+            changed = self.accounts.active(engine_id) != account_id
+            if engine_id in self.settings.agent_profiles:
+                if self.settings.profiles_file is None:
+                    raise Conflict("Profiles are not managed from the app on this server")
+                self.settings.agent_profiles.pop(engine_id)
+                write_profiles(self.settings.profiles_file, self.settings.profiles, self.settings.agent_profiles)
+                changed = True
+            if self.accounts.active(engine_id) != account_id:
+                self.accounts.activate(engine_id, account_id)
+        if changed:
+            log.info("%s now runs on account %s", engine_id, account_id)
+            await self._restart_agent(engine_id)
+        return self._agent_entry(engine_id)
+
+    async def remove_account(self, engine_id: str, account_id: str) -> dict[str, Any]:
+        """Sign an added account out and forget it. Its chats stay: they are the agent's, not the account's."""
+        engine = self._with_accounts(engine_id, account_id)
+        if account_id == MAIN:
+            raise Conflict(f"This is {engine.name}'s own sign-in on this machine: it can be signed out, not removed")
+        async with self.profiles_lock:
+            if self.accounts.active(engine_id) == account_id:
+                raise Conflict(f"{engine.name} runs on this account: switch to another one first")
+            on = self._on_account(engine, account_id)
+            try:
+                if (await self.logins.check(on))["logged_in"]:
+                    await self.logins.logout(on)
+                async with self.logins.lock(on.id):  # no check is using its home
+                    await asyncio.to_thread(self.accounts.remove, engine, account_id)
+                    self.logins.status.pop(on.id, None)
+            except (LoginError, AccountError) as exc:
+                raise Conflict(str(exc)) from None
+        return self._agent_entry(engine_id)
+
+    async def _adopt_login(self, engine: Engine, home: Path) -> dict[str, Any]:
+        """A finished Codex sign-in, made in a home of its own, goes where it belongs: over the account it is, when
+        that is here already; to the main account, when that never had one; else to a new account."""
+        told = await self.logins.check(replace(engine, id=f"{engine.id}-{home.name}", env={**engine.env, "CODEX_HOME": str(home)}), full=True)
+        self.logins.status.pop(f"{engine.id}-{home.name}", None)
+        if not told["logged_in"]:
+            return told
+        async with self.profiles_lock:
+            for account in self.accounts.all(engine.id):
+                if not account.get("key"):  # who it is was never asked
+                    await self._check_login(engine, account["id"], full=True)
+            main = self.accounts.get(engine.id, MAIN) or {}
+            empty = not main.get("key") and not self.logins.known(self._on_account(engine, MAIN).id)
+            account_id = self.accounts.by_key(engine.id, told["key"]) or (MAIN if empty else self.accounts.new_id())
+            on = self._on_account(engine, account_id)
+            async with self.logins.lock(on.id):
+                await asyncio.to_thread(self.accounts.place, engine, home, account_id)
+                self.accounts.remember(engine.id, account_id, told)
+            status = await self._check_login(engine, account_id, full=True)
+        if not status["logged_in"]:
+            raise LoginError("Codex does not see the sign-in Krewd put in its home: its config.toml may keep sign-ins "
+                             "outside auth.json (cli_auth_credentials_store)")
+        if account_id == self.accounts.active(engine.id):
+            await self._signed_in_changed(engine.id)
+        return status
 
     async def usage(self, refresh: bool = False) -> dict[str, Any]:
         """Plan usage of every agent (Settings > Plan usage). Only an agent on its sign-in account has plan limits:
@@ -752,9 +898,12 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles):
                 return {**entry, "state": "profile", "profile": profile.name}
             if self._signed_in(engine) is False:
                 return {**entry, "state": "signed_out"}
-            env = dict(engine.env)
+            on = self._on_account(engine)
+            if engine.gateway == "codex":  # whose limits these are
+                entry["account"] = (self.accounts.get(engine.id, self.accounts.active(engine.id)) or {}).get("email")
+            env = dict(on.env)
             env.setdefault("BH_AGENT_WORKSPACE", str(self.harness_workspace))
-            return {**entry, **await self.plan_usage.get(engine, env, refresh)}
+            return {**entry, **await self.plan_usage.get(on, env, refresh)}
 
         if self.closing:
             raise Conflict("Krewd is shutting down")
@@ -767,11 +916,24 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles):
         return engine
 
     async def start_login(self, engine_id: str) -> dict[str, Any]:
+        """Start a sign-in. Codex: in a home of its own, so the accounts here stay as they are until it is done."""
         engine = self._agent(engine_id)
         try:
-            return await self.logins.start(engine, self._signed_in_changed)
-        except LoginError as exc:
+            if engine.gateway != "codex":
+                return await self.logins.start(engine, self._signed_in_changed)
+            home = await asyncio.to_thread(self.accounts.new_home, engine)
+            try:
+                return await self.logins.start(
+                    replace(engine, env={**engine.env, "CODEX_HOME": str(home)}), self._login_kept,
+                    adopt=partial(self._adopt_login, engine, home), discard=partial(self.accounts.discard, home))
+            except (LoginError, OSError):
+                self.accounts.discard(home)
+                raise
+        except (LoginError, OSError) as exc:
             raise Invalid(str(exc)) from None
+
+    async def _login_kept(self, engine_id: str) -> None:
+        """`_adopt_login` has done it all."""
 
     async def submit_login(self, engine_id: str, code: str) -> dict[str, Any]:
         self._agent(engine_id)
@@ -784,13 +946,16 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles):
         self._agent(engine_id)
         await self.logins.cancel(engine_id)
 
-    async def logout(self, engine_id: str) -> dict[str, Any]:
-        engine = self._agent(engine_id)
+    async def logout(self, engine_id: str, account_id: str | None = None) -> dict[str, Any]:
+        """Sign an agent out (Codex: one of its accounts, by default the active one, which stays in the list)."""
+        engine = self._with_accounts(engine_id, account_id)
+        on = self._on_account(engine, account_id)
         try:
-            status = await self.logins.logout(engine)
+            status = await self.logins.logout(on)
         except LoginError as exc:
             raise Invalid(str(exc)) from None
-        await self._signed_in_changed(engine_id)
+        if on.id == self._on_account(engine).id:
+            await self._signed_in_changed(engine_id)
         return status
 
     async def set_profile(self, engine_id: str, profile_id: str | None) -> dict[str, Any]:
@@ -810,7 +975,7 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles):
             write_profiles(path, self.settings.profiles, self.settings.agent_profiles)
         await self._restart_agent(engine_id)
         await self.sync_claude_cli()
-        return next(a for a in self.agents()["agents"] if a["engine"] == engine_id)
+        return self._agent_entry(engine_id)
 
     # the context limit (context.py)
 
@@ -855,7 +1020,7 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles):
                    on conflict (key) do update set value = $2, updated_at = now()""", context.PREF, picks)
             self.context_limits = picks
         await self._restart_agent(engine_id, relist=False)
-        return next(a for a in self.agents()["agents"] if a["engine"] == engine_id)
+        return self._agent_entry(engine_id)
 
     async def _take_window(self, engine_id: str) -> None:
         """The agent's chats run with the current limit from now on: their context rings show it."""
@@ -2466,7 +2631,11 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles):
             try:
                 if profile:
                     env.update(await self.gateways.engine_env(engine, profile))
-            except ProfileError as exc:
+                elif engine.gateway == "codex":
+                    account = self.accounts.active(engine_id)
+                    await asyncio.to_thread(self.accounts.link, engine, account)
+                    env.update(self.accounts.env(engine, account))
+            except (ProfileError, AccountError, OSError) as exc:
                 raise AcpError(f"Could not start {engine.name}: {exc}") from exc
             if context.has_limit(engine):
                 env[context.VARIABLE] = str(self._picked_limit(engine))

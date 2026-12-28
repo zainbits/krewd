@@ -630,12 +630,12 @@ data class ProfilePreset(val id: String, val name: String, val openai: String?, 
 data class ProfilesState(val profiles: List<ProfileInfo> = emptyList(), val presets: List<ProfilePreset> = emptyList(), val managed: Boolean = false)
 
 /** A sign-in in progress: the page to open, and a code to type there (Codex) or a code to paste back (Claude Code). */
-data class LoginFlow(val state: String, val url: String?, val code: String?, val paste: Boolean, val error: String?, val expiresIn: Int) {
+data class LoginFlow(val state: String, val url: String?, val code: String?, val paste: Boolean, val error: String?, val expiresIn: Int, val account: String? = null) {
     val active: Boolean get() = state == "starting" || state == "waiting" || state == "finishing"
 
     companion object {
         fun from(o: JSONObject?) = o?.let {
-            LoginFlow(it.optString("state"), it.optStringOrNull("url"), it.optStringOrNull("code"), it.optBoolean("paste"), it.optStringOrNull("error"), it.optInt("expires_in"))
+            LoginFlow(it.optString("state"), it.optStringOrNull("url"), it.optStringOrNull("code"), it.optBoolean("paste"), it.optStringOrNull("error"), it.optInt("expires_in"), it.optStringOrNull("account"))
         }
     }
 }
@@ -663,7 +663,10 @@ fun tokensShort(n: Int): String = if (n >= 1_000_000) "${(n / 10_000 / 100.0).to
 /** The context card's line: what is used, the window, and what is left of it. */
 fun contextLine(used: Long, size: Long): String = "%,d of %,d tokens · %,d left".format(java.util.Locale.US, used, size, (size - used).coerceAtLeast(0))
 
-/** An agent's sign-in account, and the profile it runs on (null: its sign-in account). */
+/**
+ * An agent's sign-in account, and the profile it runs on (null: its sign-in account). [accounts]: all its sign-ins, for
+ * an agent that can have several (Codex); empty for the others and from a server before 0.75.
+ */
 data class AgentLogin(
     val engine: String,
     val name: String,
@@ -674,6 +677,11 @@ data class AgentLogin(
     val profileChoices: List<String>,
     val flow: LoginFlow?,
     val contextLimit: ContextLimit? = null,
+    val accounts: List<AgentAccount> = emptyList(),
+    /** The server is asking about a sign-in right now: read again in a moment. */
+    val checking: Boolean = false,
+    /** A turn still runs on the account or profile the agent had before. */
+    val waiting: Boolean = false,
 ) {
     companion object {
         fun from(o: JSONObject) = AgentLogin(
@@ -686,6 +694,9 @@ data class AgentLogin(
             profileChoices = o.optJSONArray("profile_choices").strings(),
             flow = LoginFlow.from(o.optJSONObject("flow")),
             contextLimit = o.optJSONObject("context_limit")?.let(ContextLimit::from),
+            accounts = o.optJSONArray("accounts").objects().map(AgentAccount::from),
+            checking = o.optBoolean("checking"),
+            waiting = o.optBoolean("waiting"),
         )
     }
 }

@@ -26,9 +26,11 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+from .codex_accounts import CodexAccounts
 from .config import Engine, Profile
 
 MODELS_TTL = 60.0  # seconds a gateway's model list is reused
@@ -442,7 +444,8 @@ class Gateways:
 
 
 async def check(engines: dict[str, Engine], profiles: dict[str, Profile],
-                agent_profiles: dict[str, str], claude_settings: Path | None = None) -> list[tuple[str, str, str]]:
+                agent_profiles: dict[str, str], claude_settings: Path | None = None,
+                accounts: CodexAccounts | None = None) -> list[tuple[str, str, str]]:
     """(status, label, detail) for each agent (what it runs on, its sign-in), each profile it could use, and
     whether the owner's own `claude` (`claude_settings`) follows the Claude agent."""
     from .logins import Logins
@@ -453,7 +456,13 @@ async def check(engines: dict[str, Engine], profiles: dict[str, Profile],
     for engine in engines.values():
         if not engine.gateway:
             continue
-        status = await logins.check(engine)
+        others = 0
+        if accounts and engine.gateway == "codex":  # the account it runs on, of those it has
+            others = len(accounts.all(engine.id)) - 1
+            engine = replace(engine, env={**engine.env, **accounts.env(engine, accounts.active(engine.id))})
+        status = await logins.check(engine, full=True)
+        if others:
+            status["account"] = f"{status['account'] or 'its active account'}, 1 of {others + 1} accounts"
         signed = "signed in" + (f" ({status['account']})" if status["account"] else "") if status["logged_in"] else "not signed in"
         profile = profiles.get(agent_profiles.get(engine.id, ""))
         if profile and profile.url_for(engine.gateway):
@@ -518,7 +527,8 @@ def main() -> None:
     profiles = load_profiles(path)
     if len(sys.argv) < 2 or sys.argv[1] != "check":
         sys.exit("usage: python -m krewd_server.profiles check")
-    rows = asyncio.run(check(engines, profiles, load_agent_profiles(path), claude_settings_path()))
+    rows = asyncio.run(check(engines, profiles, load_agent_profiles(path), claude_settings_path(),
+                             CodexAccounts(Path(os.path.expanduser(os.environ.get("KREWD_DATA_DIR", "~/.krewd"))) / "codex-accounts")))
     for status, engine_id, detail in rows:
         print(status, engine_id, detail, sep="\t")
 

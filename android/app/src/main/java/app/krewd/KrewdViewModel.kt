@@ -3114,8 +3114,19 @@ class KrewdViewModel(private val app: Application) {
         _state.update { it.copy(logins = client.logins()) }
     }
 
-    fun logout(engine: String) = act { client ->
-        client.logout(engine)
+    fun setAgentAccount(engine: String, account: String) = act { client ->
+        client.setAgentAccount(engine, account)
+        reloadProfiles(client)
+        followRelist(engine)
+    }
+
+    fun removeAgentAccount(engine: String, account: String) = act { client ->
+        client.removeAgentAccount(engine, account)
+        _state.update { it.copy(logins = client.logins()) }
+    }
+
+    fun logout(engine: String, account: String? = null) = act { client ->
+        client.logout(engine, account)
         reloadProfiles(client)
         followRelist(engine)
     }

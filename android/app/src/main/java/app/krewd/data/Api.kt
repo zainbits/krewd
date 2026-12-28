@@ -852,8 +852,19 @@ class KrewdApi(
         call("DELETE", "/api/agents/$engine/login", null)
     }
 
-    fun logout(engine: String) {
-        call("POST", "/api/agents/$engine/logout", null, readTimeoutMs = 60_000)
+    /** Signs an agent out: [account] of an agent with several, else its one sign-in. */
+    fun logout(engine: String, account: String? = null) {
+        call("POST", "/api/agents/$engine/logout" + (account?.let { "?account=$it" } ?: ""), null, readTimeoutMs = 60_000)
+    }
+
+    /** Run an agent on one of its accounts, and off any profile; its chats and routines follow. */
+    fun setAgentAccount(engine: String, account: String) {
+        call("PUT", "/api/agents/$engine/account", JSONObject().put("account", account), readTimeoutMs = 60_000)
+    }
+
+    /** Forget an added account (signs it out first). */
+    fun removeAgentAccount(engine: String, account: String) {
+        call("DELETE", "/api/agents/$engine/accounts/$account", null, readTimeoutMs = 60_000)
     }
 
     /** Run an agent on a profile (null: its sign-in account); its chats and routines follow. */

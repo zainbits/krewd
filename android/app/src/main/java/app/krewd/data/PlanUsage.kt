@@ -17,6 +17,8 @@ data class PlanUsage(
     val error: String?,
     /** When Krewd last asked the agent (ISO 8601), or null when it was not asked. */
     val checkedAt: String?,
+    /** Whose limits these are, for an agent that can have several accounts (Codex). */
+    val account: String? = null,
 ) {
     companion object {
         fun from(o: JSONObject) = PlanUsage(
@@ -28,6 +30,7 @@ data class PlanUsage(
             profile = o.optString("profile").takeIf { o.has("profile") && !o.isNull("profile") },
             error = o.optString("error").takeIf { o.has("error") && !o.isNull("error") },
             checkedAt = o.optString("checked_at").takeIf { o.has("checked_at") && !o.isNull("checked_at") },
+            account = o.optStringOrNull("account"),
         )
     }
 }

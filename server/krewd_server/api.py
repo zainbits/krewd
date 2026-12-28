@@ -432,6 +432,10 @@ class AgentProfile(BaseModel):
     profile: str | None = Field(default=None, max_length=40)
 
 
+class AgentAccount(BaseModel):
+    account: str = Field(max_length=40)
+
+
 class ContextLimit(BaseModel):
     limit: int | None = Field(default=None, ge=1)
 
@@ -1422,8 +1426,16 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
         return {"ok": True}
 
     @app.post("/api/agents/{engine_id}/logout", dependencies=auth)
-    async def logout(engine_id: str) -> dict[str, Any]:
-        return await hub.logout(engine_id)
+    async def logout(engine_id: str, account: str | None = Query(default=None, max_length=40)) -> dict[str, Any]:
+        return await hub.logout(engine_id, account)
+
+    @app.put("/api/agents/{engine_id}/account", dependencies=auth)
+    async def set_account(engine_id: str, body: AgentAccount) -> dict[str, Any]:
+        return await hub.set_account(engine_id, body.account)
+
+    @app.delete("/api/agents/{engine_id}/accounts/{account_id}", dependencies=auth)
+    async def remove_account(engine_id: str, account_id: str) -> dict[str, Any]:
+        return await hub.remove_account(engine_id, account_id)
 
     @app.get("/api/sessions", dependencies=auth)
     async def sessions(archived: bool = False) -> list[dict[str, Any]]:
