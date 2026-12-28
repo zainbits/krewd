@@ -1,7 +1,7 @@
 /** A chat's rows (the app's ChatScreen.kt rows and ToolCard.kt). */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  ArrowsClockwise, BellSimpleRinging, CalendarBlank, Check, Checks, ChatsCircle, DownloadSimple, File as FileIcon, Globe, Microphone, ArrowsLeftRight, Eye,
+  ArrowsClockwise, BellSimpleRinging, CalendarBlank, Check, Checks, ChatsCircle, File as FileIcon, Globe, Microphone, ArrowsLeftRight,
   ArrowBendDownRight, CaretRight, Kanban,
 } from '@phosphor-icons/react'
 import type { ChatItem, Noted } from '../lib/timeline'
@@ -19,12 +19,12 @@ import { MessageFoot } from './MessageFoot'
 import { jumpToPart, shownQuote } from './Notes'
 import { navigate } from './nav'
 import { reviewProposal } from './NewTask'
-import { HandedImages, NoteHere, Thumb } from './Pictures'
-import { openPreview } from './Preview'
+import { Thumb } from './Pictures'
+import { HandedRest } from './Handed'
 import { Button, Chip, Chips } from './kit'
 import { sentText } from '../lib/message'
 import { segments } from '../lib/refs'
-import { fileQuote, isPicture, showsInline } from '../lib/pictures'
+import { isPicture } from '../lib/handed'
 
 const baseName = (p: string) => p.split('/').pop() ?? p
 
@@ -218,28 +218,6 @@ function ToolImages({ names }: { names: string[] }) {
 }
 
 /** The turn's files that no reply shows itself (lib/pictures). Each takes a margin note, as part `f<i>` of the row. */
-function Files({ itemKey, files: given }: { itemKey: string; files: FileRef[] }) {
-  const pictures = given.filter(showsInline)
-  return (
-    <div className="handed-files" data-item={itemKey}>
-      {pictures.length > 0 && <HandedImages files={pictures} ids={pictures.map((f) => given.indexOf(f))} />}
-      {given.map((f, i) => {
-        if (pictures.includes(f)) return null
-        const path = `/api/files?path=${encodeURIComponent(f.path)}`
-        return (
-          <div key={f.path} className="handed artifact" data-part={`f${i}`} data-quote={fileQuote(f)}>
-            <FileIcon size={22} />
-            <div className="grow col min0"><span className="ellipsis title-s">{f.name}</span><span className="small muted handed-path">{bytes(f.size)} · {f.path}</span></div>
-            <NoteHere what="file" />
-            {openPreview.can(f) && <Button size="s" onClick={() => openPreview(f, path)}><Eye /> Open</Button>}
-            <Button size="s" onClick={() => store.download(path, f.name)}><DownloadSimple /> Download</Button>
-          </div>
-        )
-      })}
-    </div>
-  )
-}
-
 /** The chat moved to another agent. Before 0.66 the agent that left wrote a handover (`summary`): behind a click. */
 function SwitchRow({ item }: { item: Extract<ChatItem, { type: 'switch' }> }) {
   const [open, setOpen] = useState(false)
@@ -274,7 +252,7 @@ export function ChatRow({ item, busy, engines, live, last, local, awaiting }: { 
       if (item.purpose === 'result' || item.purpose === 'prompt') return <FromChat item={item} />
       return <UserBubble item={item} busy={busy} local={local} />
     case 'text':
-      return item.role === 'thought' ? <Thought text={item.text} /> : <StreamedReply itemKey={item.key} text={item.text} at={item.at} pictures={item.pictures} noted={item.noted} live={live} last={!!last} />
+      return item.role === 'thought' ? <Thought text={item.text} /> : <StreamedReply itemKey={item.key} text={item.text} at={item.at} shows={item.shows} names={item.names} noted={item.noted} live={live} last={!!last} />
     case 'work':
       return <WorkCard item={item} busy={busy} live={live} images={toolImages} />
     case 'tool':
@@ -296,7 +274,7 @@ export function ChatRow({ item, busy, engines, live, last, local, awaiting }: { 
     case 'chats':
       return <ChatChips chats={item.chats} />
     case 'files':
-      return <Files itemKey={item.key} files={item.files} />
+      return <HandedRest itemKey={item.key} files={item.files} />
     case 'cards':
       return <MadeCards cards={item.cards} />
     case 'link': {
@@ -389,14 +367,14 @@ function NoteCard({ noted, n }: { noted: Noted; n: number }) {
   )
 }
 
-function StreamedReply({ itemKey, text, at, pictures, noted, live, last }: { itemKey: string; text: string; at?: string; pictures?: FileRef[]; noted?: Noted; live: boolean; last: boolean }) {
+function StreamedReply({ itemKey, text, at, shows, names, noted, live, last }: { itemKey: string; text: string; at?: string; shows?: FileRef[]; names?: FileRef[]; noted?: Noted; live: boolean; last: boolean }) {
   const shown = useSmoothText(text, live)
   const streaming = live || shown.length < text.length
   const answers = useMemo(() => noted && { count: noted.notes.length, show: (n: number) => <NoteCard noted={noted} n={n} /> }, [noted])
   // A finished reply takes margin notes (Notes.tsx): its parts carry ids, the reply its timeline key.
   return (
     <div className="reply-row">
-      <div className="reply" data-item={streaming ? undefined : itemKey}><Markdown text={shown} live={streaming} notes={!streaming} pictures={streaming ? undefined : pictures} answers={answers} /></div>
+      <div className="reply" data-item={streaming ? undefined : itemKey}><Markdown text={shown} live={streaming} notes={!streaming} shows={streaming ? undefined : shows} names={streaming ? undefined : names} answers={answers} /></div>
       {/* Written once the agent went on to its next step, also while the turn runs. */}
       <MessageFoot text={text} at={at} quiet={(live && last) || shown.length < text.length} />
     </div>

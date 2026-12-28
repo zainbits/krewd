@@ -16,7 +16,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-MAX_FILES = 10
+MAX_FILES = 40
 # An absolute or ~ path; it stops at whitespace, quotes, brackets and Markdown marks.
 PATH_RE = re.compile(r"(?<![\w/~.])(~?/[^\s`'\"<>()\[\]{}|*]+)")
 TRAILING = ".,;:!?"

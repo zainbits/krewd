@@ -133,7 +133,8 @@ class Runtime:
     run_counter: int = 0
     last_role: str | None = None
     assistant_run: str | None = None
-    assistant_text: str = ""
+    assistant_text: str = ""  # the turn's last message
+    earlier_texts: list[str] = field(default_factory=list)  # and those before it, for the files they name
     usage: dict[str, Any] | None = None
     last_error: str | None = None  # the running turn's error, for its alert
     turn_messages: list[uuid.UUID] = field(default_factory=list)  # messages the running turn started with or took in
@@ -2073,7 +2074,7 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles):
     async def _agent_turn_started(self, rt: Runtime) -> None:
         rt.agent_turn, rt.agent_turn_tools = True, set()
         rt.running, rt.cancel_requested = True, False
-        rt.assistant_run, rt.assistant_text = None, ""
+        rt.assistant_run, rt.assistant_text, rt.earlier_texts = None, "", []
         rt.turn_tabs = set()
         rt.view_used, rt.turn_key = False, None
         rt.last_error = None
@@ -2120,7 +2121,7 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles):
             rt.id, rt.usage, preview,
         )
         end: dict[str, Any] = {"stop_reason": stop_reason, "usage": None, "preview": preview, "by": "agent"}
-        handed = shared_files.mentioned(rt.assistant_text, self.settings.shared)
+        handed = shared_files.mentioned("\n\n".join([*rt.earlier_texts, rt.assistant_text]), self.settings.shared)
         if handed:
             end["files"] = handed
         named = await self.named_chats(rt.assistant_text, exclude=rt.id)
@@ -2733,7 +2734,7 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles):
         chats: list[dict[str, Any]] | None = None,
     ) -> None:
         self._agent_turn_over(rt)  # a prompt now: this turn carries on what the agent was doing by itself
-        rt.assistant_run, rt.assistant_text = None, ""
+        rt.assistant_run, rt.assistant_text, rt.earlier_texts = None, "", []
         rt.running, rt.cancel_requested = True, False
         rt.turn_tabs = set()
         rt.view_used, rt.turn_key = False, None
@@ -2803,7 +2804,7 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles):
             preview,
         )
         end: dict[str, Any] = {"stop_reason": stop_reason, "usage": usage, "preview": preview}
-        handed = shared_files.mentioned(rt.assistant_text, self.settings.shared)
+        handed = shared_files.mentioned("\n\n".join([*rt.earlier_texts, rt.assistant_text]), self.settings.shared)
         if handed:
             end["files"] = handed
         named = await self.named_chats(rt.assistant_text, exclude=rt.id)
@@ -2995,6 +2996,8 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles):
         rt.text["text"] += text
         if role == "assistant":
             if run_id != rt.assistant_run:
+                if rt.assistant_text:
+                    rt.earlier_texts.append(rt.assistant_text)
                 rt.assistant_run, rt.assistant_text = run_id, ""
             rt.assistant_text += text
         if rt.flush_task is None:

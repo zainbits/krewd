@@ -31,6 +31,7 @@ from .security import Principal, Security, SecurityError
 from . import files as shared_files
 from .attachments import TooLarge
 from .downloads import Downloads, TooMany, clean_name
+from .file_previews import PLAY_COOKIE, PLAY_SECONDS, playable
 from .browser import KEEPALIVE, BrowserUnavailable, TabGone, Viewer, merge_inputs
 from .browsers import MAIN, BrowserError, Fleet, valid_name
 from .hub import Conflict, Hub, NotFound, TabTaken
@@ -379,6 +380,10 @@ class SkipRuns(BaseModel):
 class RunResult(BaseModel):
     result: Literal["failed", "waiting"]
     reason: str = Field(min_length=1, max_length=300)
+
+
+class PlayAsk(BaseModel):
+    path: str = Field(min_length=1, max_length=4096)
 
 
 class NotesChange(BaseModel):
@@ -2016,13 +2021,42 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
 
     @app.get("/api/files/thumb", dependencies=auth)
     async def shared_thumb(path: str = Query(min_length=1, max_length=4096), w: int = Query(default=480, ge=1, le=4096)) -> Response:
-        """A small WebP copy of a picture in the shared folders. The apps add the file's `version`, so it is kept for good."""
+        """A small WebP picture of a file in the shared folders (file_previews.py). The apps add the file's `version`, so it is kept for good."""
         real = shared_files.resolve(path, hub.settings.shared)
         small = await hub.thumbs.get(real, w) if real is not None else None
         if small is None:
             raise HTTPException(404, "no such picture")
         return Response(small, media_type="image/webp",
                         headers={"Cache-Control": "private, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff"})
+
+    @app.get("/api/files/about", dependencies=auth)
+    async def shared_about(path: str = Query(min_length=1, max_length=4096)) -> dict[str, Any]:
+        """What a file's preview says: its version, and by kind its shape, length, pages, first words, an app's name."""
+        real = shared_files.resolve(path, hub.settings.shared)
+        if real is None:
+            raise HTTPException(404, "no such shared file")
+        return await hub.file_about(real)
+
+    @app.post("/api/files/play", dependencies=auth)
+    async def play_file(body: PlayAsk, request: Request, response: Response) -> dict[str, str]:
+        """An address a browser's own player can use for a video or a sound (file_previews.py, Plays)."""
+        real = shared_files.resolve(body.path, hub.settings.shared)
+        if real is None or not playable(shared_files.describe(real)["mime"]):
+            raise HTTPException(404, "no such video or sound")
+        name, key = hub.plays.start(real)
+        response.set_cookie(PLAY_COOKIE, key, max_age=PLAY_SECONDS, path=f"/api/files/play/{name}", httponly=True, samesite="strict",
+                            secure=request.url.scheme == "https")
+        return {"url": f"/api/files/play/{name}"}
+
+    @app.get("/api/files/play/{name}")
+    async def played_file(name: str, request: Request) -> FileResponse:
+        """The file, in the pieces the player asks for. Its cookie is the key, not the token."""
+        path = hub.plays.get(name, request.cookies.get(PLAY_COOKIE, ""))
+        real = shared_files.resolve(str(path), hub.settings.shared) if path is not None else None
+        if real is None:
+            raise HTTPException(404, "no such video or sound")
+        return FileResponse(real, media_type=shared_files.describe(real)["mime"], headers={
+            "Cache-Control": "private, no-cache", "X-Content-Type-Options": "nosniff", "Cross-Origin-Resource-Policy": "same-origin"})
 
     downloads = Downloads()
 

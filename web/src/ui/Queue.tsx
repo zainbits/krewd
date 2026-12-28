@@ -11,7 +11,7 @@ import { store, type OutboxMsg } from '../lib/store'
 import type { ChatItem, Note } from '../lib/timeline'
 import { attachmentUrl } from './Composer'
 import { Button, Chip, IconButton } from './kit'
-import { isPicture } from '../lib/pictures'
+import { isPicture } from '../lib/handed'
 import { useBlob } from './Pictures'
 
 export type UserItem = Extract<ChatItem, { type: 'user' }>

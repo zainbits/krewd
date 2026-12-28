@@ -68,7 +68,14 @@ private fun extensionOf(name: String): String = EXTENSION.find(name)?.groupValue
 fun typeName(name: String): String = extensionOf(name).uppercase(Locale.ROOT).ifEmpty { "File" }
 
 /** A picture tile's height for its width: the picture's own shape, but a very long or flat one is cut. */
-fun tileShape(width: Int, height: Int): Float = if (width > 0 && height > 0) (height.toFloat() / width).coerceIn(0.45f, 1.8f) else 1f
+fun tileShape(width: Int, height: Int, name: String = ""): Float =
+    if (width > 0 && height > 0) (height.toFloat() / width).coerceIn(0.45f, 1.8f) else SHAPES[FileKind.of(name)] ?: 1f
+
+/** Of a file whose own shape is not in the list. */
+private val SHAPES = mapOf(FileKind.Video to 0.5625f, FileKind.Pdf to 1.3f, FileKind.Page to 1.25f)
+
+/** The server makes a small picture of it. */
+fun hasPicture(name: String): Boolean = FileKind.of(name).let { it == FileKind.Picture || it in SHAPES }
 
 /** "1 file", "12 files", "the newest 500 of 730 files". */
 fun countWords(shown: Int, total: Int): String =

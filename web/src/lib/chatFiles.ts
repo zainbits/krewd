@@ -45,8 +45,12 @@ export function fileKind(name: string): FileKind {
 export const typeName = (name: string) => extOf(name).toUpperCase() || 'File'
 
 /** A picture tile's height for its width: the picture's own shape, but a very long or flat one is cut. */
-export const tileShape = (f: { width?: number; height?: number }) =>
-  f.width && f.height ? Math.min(1.8, Math.max(0.45, f.height / f.width)) : 1
+export const tileShape = (f: { name?: string; width?: number; height?: number }) =>
+  f.width && f.height ? Math.min(1.8, Math.max(0.45, f.height / f.width)) : SHAPES[fileKind(f.name ?? '')] ?? 1
+/** Of a file whose own shape is not in the list. */
+const SHAPES: Partial<Record<FileKind, number>> = { video: 0.5625, pdf: 1.3, page: 1.25 }
+/** The server makes a small picture of it. */
+export const hasPicture = (name: string) => fileKind(name) === 'picture' || fileKind(name) in SHAPES
 
 /** Masonry: each tile, in order, goes to the column that is shortest so far. [heights] in column widths. */
 export function masonry(heights: number[], columns: number): number[][] {

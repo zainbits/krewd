@@ -12,12 +12,12 @@ import { highlight, languageOf } from '../lib/highlight'
 import { renderMermaid } from '../lib/mermaid'
 import type { FileRef } from '../lib/models'
 import { noteTags } from '../lib/noteTags'
-import { rehypePictures } from '../lib/pictures'
+import { rehypeFileLinks, rehypeFiles } from '../lib/handed'
 import { store, useStore } from '../lib/store'
 import { remarkTyped, typedMarkdown } from '../lib/typed'
 import { Copy, Check, TextAlignLeft, Code as CodeIcon, ArrowsOut } from '@phosphor-icons/react'
 import { openLightbox } from './Lightbox'
-import { HandedImages } from './Pictures'
+import { HandedGroup, openFile } from './Handed'
 import { navigate } from './nav'
 import { Button, IconButton, PopCard, Popover } from './kit'
 
@@ -147,13 +147,21 @@ function textOf(node: ReactNode): string {
   return ''
 }
 
-/** The handed-back pictures the reply shows where it names them; rehypePictures puts a figure in each place. */
-const Pictures = createContext<FileRef[]>([])
+/** The handed-back files the reply shows where it names them (rehypeFiles puts a figure in each place), and all it names. */
+interface HandedBack { shows: FileRef[]; names: FileRef[] }
+const NO_FILES: FileRef[] = []
+const Handed = createContext<HandedBack>({ shows: NO_FILES, names: NO_FILES })
 function Placed(props: { children?: ReactNode }) {
-  const pictures = useContext(Pictures)
-  const ids = String((props as any)['data-pictures'] ?? '').split(',').map(Number).filter((n) => pictures[n])
-  return ids.length ? <HandedImages files={ids.map((n) => pictures[n])} ids={ids} /> : null
+  const { shows } = useContext(Handed)
+  const ids = String((props as any)['data-files'] ?? '').split(',').map(Number).filter((n) => shows[n])
+  return ids.length ? <HandedGroup files={ids.map((n) => shows[n])} ids={ids} /> : null
 }
+function FileMention({ n, children }: { n: number; children: ReactNode }) {
+  const file = useContext(Handed).names[n]
+  if (!file) return <>{children}</>
+  return <a href="#" title={`Open ${file.name}`} onClick={(e) => { e.preventDefault(); openFile(file) }}>{children}</a>
+}
+const pathsOf = (files: FileRef[]) => files.map((f) => f.path).join('\n')
 
 /** What a message of the owner's shows for a file or chat placed in its text, and its name where only words fit. */
 export interface TypedRefs { show: (kind: 'file' | 'chat', n: number) => ReactNode; nameOf: (kind: 'file' | 'chat', n: number) => string }
@@ -208,7 +216,10 @@ function Span({ children, className, ...rest }: { children?: ReactNode; classNam
 const components = (closed: boolean): Components => ({
   figure: Placed,
   span: Span,
-  a: ({ href, children }) => <Link href={href}>{children}</Link>,
+  a: ({ href, children, ...rest }) => {
+    const file = (rest as any)['data-file']
+    return file === undefined ? <Link href={href}>{children}</Link> : <FileMention n={Number(file)}>{children}</FileMention>
+  },
   img: ({ src, alt }) => (src ? <a href={String(src)} target="_blank" rel="noopener noreferrer">[image: {alt || src}]</a> : null),
   pre: ({ children, ...rest }) => {
     const child: any = Array.isArray(children) ? children[0] : children
@@ -274,9 +285,9 @@ function rehypeNoteParts() {
   }
 }
 
-const Block = memo(function Block({ text, closed, parts = false, paths = '', noted = 0 }: { text: string; closed: boolean; parts?: boolean; paths?: string; noted?: number }) {
+const Block = memo(function Block({ text, closed, parts = false, shows = '', names = '', noted = 0 }: { text: string; closed: boolean; parts?: boolean; shows?: string; names?: string; noted?: number }) {
   return (
-    <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[...(parts ? [rehypeNoteParts] : []), ...(paths ? [() => rehypePictures(paths.split('\n'))] : []), ...(noted ? [() => rehypeNoteTags(noted)] : [])]} urlTransform={urlTransform} components={components(closed)}>
+    <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[...(parts ? [rehypeNoteParts] : []), ...(shows ? [() => rehypeFiles(shows.split('\n'))] : []), ...(names ? [() => rehypeFileLinks(names.split('\n'))] : []), ...(noted ? [() => rehypeNoteTags(noted)] : [])]} urlTransform={urlTransform} components={components(closed)}>
       {text}
     </ReactMarkdown>
   )
@@ -299,14 +310,14 @@ function blocks(text: string): string[] {
   return out
 }
 
-const NO_PICTURES: FileRef[] = []
 
-/** [notes]: a finished reply whose parts take margin notes (see rehypeNoteParts). [pictures]: files it handed back, shown
- *  where it names them (lib/pictures). [answers]: the margin notes it answers. */
-export function Markdown({ text, live = false, notes = false, pictures = NO_PICTURES, answers }: { text: string; live?: boolean; notes?: boolean; pictures?: FileRef[]; answers?: Answers }) {
+/** [notes]: a finished reply whose parts take margin notes (see rehypeNoteParts). [shows]: files it handed back, shown
+ *  where it names them, and [names]: all it names, which are links elsewhere (lib/handed). [answers]: the margin notes it answers. */
+export function Markdown({ text, live = false, notes = false, shows = NO_FILES, names = NO_FILES, answers }: { text: string; live?: boolean; notes?: boolean; shows?: FileRef[]; names?: FileRef[]; answers?: Answers }) {
   const titles = useChatTitles()
   const shown = useMemo(() => linkChats(text, titles), [text, titles])
-  if (!live) return <Answered value={answers ?? null}><Pictures value={pictures}><div className="md"><Block text={shown} closed parts={notes} paths={pictures.map((f) => f.path).join('\n')} noted={answers?.count} /></div></Pictures></Answered>
+  const handed = useMemo(() => ({ shows, names }), [shows, names])
+  if (!live) return <Answered value={answers ?? null}><Handed value={handed}><div className="md"><Block text={shown} closed parts={notes} shows={pathsOf(shows)} names={pathsOf(names)} noted={answers?.count} /></div></Handed></Answered>
   const parts = blocks(shown)
   return (
     <Answered value={answers ?? null}>

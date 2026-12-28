@@ -387,11 +387,23 @@ A message's `text` may place its files and @ chats where the owner put them: `[[
 
 ## Files from the agent
 
-An agent hands a file back by saving it in a shared folder (`KREWD_SHARE_DIRS`, colon-separated; default `$KREWD_WORKDIR/outputs`) and writing its path in the reply. At the end of the turn, every absolute or `~` path in the reply that names a regular file inside a shared folder is listed on `turn_end` as `files: [{path, name, size, mime}]` (at most 10).
+An agent hands a file back by saving it in a shared folder (`KREWD_SHARE_DIRS`, colon-separated; default `$KREWD_WORKDIR/outputs`) and writing its path in the reply. At the end of the turn, every absolute or `~` path in any of the turn's messages that names a regular file inside a shared folder is listed on `turn_end` as `files: [{path, name, size, mime}]` (at most 40).
 
-The apps show each picture where the text names it (web `lib/pictures.ts`, Android `data/Pictures.kt` and `ui/PlacedPictures.kt`, the same rules and test cases): in the last reply of the turn that names it outside a code block, in place of a line that is only its path (or a Markdown image of it), else after the line that ends with the path, else after the paragraph, heading or table that names it. Pictures no reply names that way, and every other file, are listed under the reply. All of them take margin notes: the note's `ref` is `<row key>#f<i>` and its quote `Picture NAME: PATH` or `File NAME: PATH`.
+The apps show each file as a preview where a reply names it, once the turn has ended (web `lib/handed.ts` and `ui/Handed.tsx`, Android `data/Handed.kt`, `ui/PlacedFiles.kt` and `ui/HandedPreviews.kt`; the same rules and test cases: change both):
 
-`GET /api/files?path=<path>` returns the file as a download. Only regular files inside the shared folders are served, after resolving symlinks and `..`; anything else is 404.
+- In the last reply of the turn that names it outside a code block; every other mention is a link that opens it.
+- In place of a line that is only its path (or a Markdown image of it), else after the line that ends with the path, else after the paragraph, heading or table that names it.
+- Previews in a row are one group. A list of nothing but paths becomes one group; a list that names two or more files that are not all pictures keeps its text, with one group after it.
+- In a group, sounds, apps and other files are rows (at most 5, else the first 4); the rest are cards: one large, then tiles two in a row, and with more than 6 only the first 4 and "+N", which opens the chat's Files. Only pictures: the picture grid as before.
+- A file no reply names that way (only in a code block) is a small row under the reply.
+
+A tap opens the file in the app's own viewer; a video and a sound play in place, never by themselves. All of them take margin notes: the note's `ref` is `<row key>#f<i>` and its quote `Picture NAME: PATH` or `File NAME: PATH`.
+
+`GET /api/files?path=<path>` returns the file as a download. Only regular files inside the shared folders are served, after resolving symlinks and `..`; anything else is 404. It answers `Range` requests, which is how the Android app plays a video or a sound.
+
+`GET /api/files/about?path=<path>` returns what a preview says: `{path, name, size, mime, version}` and, by kind, `width` and `height`, `seconds`, `bars` (a sound's wave: heights from 0 to 100), `pages` (PDF), `peek` (a text's first words; never of a file whose name looks like a key or password), `title` (a page), `label`, `package` and `app_version` (an APK), `entries` (an archive). What could not be read is left out. A long sound can take a few seconds the first time; the answer is kept in memory while the file stays the same.
+
+`POST /api/files/play` `{path}` returns `{url}` for the browser's own video and sound player, which cannot send the token, and sets the cookie `krewd_play` (HttpOnly, SameSite=Strict, only for `/api/files/play`). `GET /api/files/play/{name}` answers only with that cookie, only that file, with ranges, for a limited time; the address alone opens nothing.
 
 `POST /api/downloads` `{"path": "/api/files?path=…" | "/api/attachments/…" | "/api/tool-images/…", "name": "save as (optional)"}` returns `{"ticket"}` (404 for anything else) so a browser's own download manager can fetch the file: post the ticket as a form field (`application/x-www-form-urlencoded`, `ticket=…`) to `POST /api/downloads/fetch`, which needs no token and answers the file with `Content-Disposition: attachment`. A ticket works once, for 60 seconds, and lives in memory only; a used, unknown or expired one answers 204, so the page the form came from stays. The ticket goes in the body, never a URL.
 
@@ -403,7 +415,7 @@ The app opens Markdown (`.md`), PDF and HTML files inside itself (a preview over
 
 How a file no message names finds its chat (`chat_files.py`): only the shared folders are looked at, and a file goes to a chat only on the evidence of that chat's own tool calls, since several chats work at once. From strong to weak: a call that ran while the file was written names its path; or names the file, and the chat names its folder; the file was written during the chat's turn and an earlier call names it; or only its own folder; or it is new, came within a day after the turn and an earlier call names it. The best evidence wins; a tie between two chats (below the second) gives it to neither, and a file nothing names is in no chat. Hidden and temporary files, and names that look like keys or passwords, are shown only when a message names them.
 
-`GET /api/files/thumb?path=<path>&w=<pixels>&v=<version>` returns a small WebP copy of a picture in a shared folder, about `w` pixels wide, never larger than the picture (404 for anything else). It may be cached for good: `v` is the file's `version`.
+`GET /api/files/thumb?path=<path>&w=<pixels>&v=<version>` returns a small WebP picture of a file in a shared folder, about `w` pixels wide, never larger than the original: a picture, a frame of a video (ffmpeg), a PDF's first page (pdftoppm) or an HTML page (drawn once by Brave or Chromium without a window, with scripts off, a policy that loads nothing from outside and no network). 404 for anything else, or when the tool is missing; the apps then show the kind's icon. It may be cached for good: `v` is the file's `version`.
 
 The Files page (web `/chat/<id>/files`, `ui/ChatFiles.tsx`; Android `ui/ChatFilesScreen.kt`) opens from This chat and shows them as a masonry grid or a list; the pick is the pref `files_view`. A tap does what it does in the chat. The words, kinds and tile shapes live twice, web `lib/chatFiles.ts` and Android `data/ChatFiles.kt`, with the same test cases: change both.
 

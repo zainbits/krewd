@@ -20,6 +20,8 @@ class ChatFilesTest {
         assertEquals(1.8f, tileShape(1080, 9000), 0f)
         assertEquals(0.45f, tileShape(4000, 100), 0f)
         assertEquals(1f, tileShape(0, 0), 0f)
+        assertEquals(listOf(0.5625f, 1.3f, 1.25f, 1f), listOf("a.mp4", "a.pdf", "a.html", "a.zip").map { tileShape(0, 0, it) })
+        assertEquals(listOf(true, true, true, false, false), listOf("a.png", "a.mp4", "a.html", "a.md", "a.mp3").map(::hasPicture))
     }
 
     @Test fun `how many`() {

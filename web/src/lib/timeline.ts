@@ -7,7 +7,7 @@ import type { Approval, Ask, ChatRef, FileRef, KrewdEvent, Proposal, BrowserTabR
 import type { CardRef } from './board'
 import type { FileDiff } from './diff'
 import { NotedTurn } from './noteTags.ts'
-import { assignPictures } from './pictures.ts'
+import { assignFiles } from './handed.ts'
 
 export interface Note { quote: string; note?: string; ref?: string | null }
 /** A message's margin notes, with the files and chats placed in them. */
@@ -47,8 +47,9 @@ export type ChatItem =
 
 export interface TextItem {
   type: 'text'; key: string; role: string; text: string
-  /** Handed-back pictures this reply shows where it names them (lib/pictures), known when its turn ends. */
-  pictures?: FileRef[]
+  /** The turn's files this reply shows where it names them, and all it names (lib/handed); known when its turn ends. */
+  shows?: FileRef[]
+  names?: FileRef[]
   /** When its last words came (ISO). */
   at?: string
   /** The margin notes it answers, by their numbers (lib/noteTags). */
@@ -100,7 +101,7 @@ export class Timeline {
   private messages = new Map<string, string>()
   /** The running turn's edits that carry a diff (row keys, in order), for its "Changed files" row. */
   private turnEdits = new Set<string>()
-  /** The running turn's replies (row keys, in order), for the pictures they name. */
+  /** The running turn's replies (row keys, in order), for the files they name. */
   private turnReplies = new Set<string>()
   /** The message whose margin notes the running turn answers. */
   private noted = new NotedTurn<Noted>()
@@ -206,7 +207,7 @@ export class Timeline {
         const changes = this.changes(e.seq)
         if (changes) this.add(changes)
         if (p.chats?.length) this.add({ type: 'chats', key: `chats-${e.seq}`, chats: p.chats })
-        const files = this.placePictures(p.files ?? [])
+        const files = this.placeFiles(p.files ?? [])
         if (files.length) this.add({ type: 'files', key: `files-${e.seq}`, files })
         if (p.cards?.length) this.add({ type: 'cards', key: `cards-${e.seq}`, cards: p.cards })
         const reason = p.stop_reason
@@ -228,14 +229,14 @@ export class Timeline {
     return this.items.filter((it) => it.type !== 'user' || it.state !== 'withdrawn')
   }
 
-  /** Gives the turn's replies the pictures they name; what stays is for the row under them. */
-  private placePictures(files: FileRef[]): FileRef[] {
+  /** Gives the turn's replies the files they name; what stays is for the row under them. */
+  private placeFiles(files: FileRef[]): FileRef[] {
     const replies = [...this.turnReplies].map((k) => this.items[this.index.get(k) ?? -1]).filter((t): t is TextItem => t?.type === 'text')
     this.turnReplies.clear()
-    const { placed, rest } = assignPictures(replies, files)
-    for (const [key, pictures] of placed) {
+    const { placed, named, rest } = assignFiles(replies, files)
+    for (const [key, names] of named) {
       const at = this.index.get(key)!
-      this.items[at] = { ...(this.items[at] as TextItem), pictures }
+      this.items[at] = { ...(this.items[at] as TextItem), names, shows: placed.get(key) }
     }
     return rest
   }

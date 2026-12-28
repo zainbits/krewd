@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react'
 import { File as FileIcon, NotePencil } from '@phosphor-icons/react'
 import type { FileRef } from '../lib/models'
-import { fileQuote } from '../lib/pictures'
+import { fileQuote } from '../lib/handed'
 import { store } from '../lib/store'
 import { Chip } from './kit'
 import { openLightbox } from './Lightbox'

@@ -1066,6 +1066,28 @@ class KrewdApi(
         "/api/files/thumb?path=${java.net.URLEncoder.encode(path, "UTF-8")}&w=$width&v=${java.net.URLEncoder.encode(version, "UTF-8")}",
     )
 
+    /** What the preview of a shared file says (GET /api/files/about). A long sound or a page takes the server a few seconds. */
+    fun fileAbout(path: String): FileAbout =
+        FileAbout.from(JSONObject(call("GET", "/api/files/about?path=" + java.net.URLEncoder.encode(path, "UTF-8"), null, readTimeoutMs = 45_000)))
+
+    /** Bytes [from] until and with [to] of a shared file. */
+    fun filePiece(path: String, from: Long, to: Long, again: Boolean = true): ByteArray {
+        val conn = open("$baseUrl/api/files?path=" + java.net.URLEncoder.encode(path, "UTF-8"))
+        val code = conn.keepAlive {
+            conn.connectTimeout = Timing.CONNECT_TIMEOUT_MS
+            conn.readTimeout = 30_000
+            conn.setRequestProperty("Authorization", "Bearer ${bearer()}")
+            conn.setRequestProperty("Range", "bytes=$from-$to")
+            if (conn.responseCode == 206) return conn.inputStream.use { it.readBytes() }
+            conn.responseCode
+        }
+        if (code == 401 && again && creds.paired) {
+            creds.session = null
+            return filePiece(path, from, to, again = false)
+        }
+        throw ApiException(code, if (code == 404) "The file is no longer there" else "Could not read the file (HTTP $code)")
+    }
+
     private fun imageBytes(path: String): ByteArray {
         val conn = open(baseUrl + path)
         return conn.keepAlive {

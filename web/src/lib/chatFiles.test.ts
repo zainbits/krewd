@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { countWords, fileKind, masonry, tileShape, typeName } from './chatFiles.ts'
+import { countWords, fileKind, hasPicture, masonry, tileShape, typeName } from './chatFiles.ts'
 
 // The same cases as the app's ChatFilesTest.kt.
 test('a file by its name', () => {
@@ -17,6 +17,7 @@ test('a tile keeps the shape of its picture, within reason', () => {
   assert.equal(tileShape({ width: 1080, height: 9000 }), 1.8)
   assert.equal(tileShape({ width: 4000, height: 100 }), 0.45)
   assert.equal(tileShape({}), 1)
+  assert.deepEqual(['a.mp4', 'a.pdf', 'a.html', 'a.png', 'a.md'].map((name) => [tileShape({ name }), hasPicture(name)]), [[0.5625, true], [1.3, true], [1.25, true], [1, true], [1, false]])
 })
 
 test('each tile goes to the shortest column', () => {

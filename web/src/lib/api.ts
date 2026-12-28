@@ -29,6 +29,8 @@ export interface CallOptions {
   /** GETs are retried on network errors and 5xx; set false for one try. */
   retry?: boolean
   auth?: boolean
+  /** The answer may leave a cookie (POST /api/files/play). */
+  cookies?: boolean
 }
 
 const sleep = (ms: number, signal?: AbortSignal) =>
@@ -129,7 +131,7 @@ export class Api {
     const signal = o.signal ? AbortSignal.any([o.signal, deadline]) : deadline
     let res: Response
     try {
-      res = await fetch(path, { method, headers, body, signal, cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer' })
+      res = await fetch(path, { method, headers, body, signal, cache: 'no-store', credentials: o.cookies ? 'same-origin' : 'omit', referrerPolicy: 'no-referrer' })
     } catch (e) {
       if (deadline.aborted && !o.signal?.aborted) throw new ApiError(0, 'Krewd did not answer in time')
       if (o.signal?.aborted) throw e

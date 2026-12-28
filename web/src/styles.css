@@ -294,11 +294,8 @@ kbd { font-family: var(--mono); font-size: 12px; background: var(--surface-conta
 .note-btn.words { padding: 5px 12px; font-size: 13px; font-weight: 600; }
 .note-flash { animation: note-flash 1.6s ease-out; border-radius: 8px; }
 @keyframes note-flash { 0%, 30% { background: color-mix(in srgb, var(--primary) 24%, transparent); } 100% { background: transparent; } }
-/* A handed-back picture or file (Pictures.tsx): its note button is on it. */
+/* A handed-back picture or file (Pictures.tsx, Handed.tsx): its note button is on it. */
 .artifact { position: relative; display: inline-flex; max-width: 100%; border-radius: 16px; }
-.handed.artifact { display: flex; }
-.handed > svg { flex: none; }
-.handed .handed-path { overflow-wrap: anywhere; }
 .note-here { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; padding: 0; border: 1px solid var(--outline-variant); border-radius: 999px; background: var(--surface-container-high); color: var(--on-surface); cursor: pointer; }
 .note-here:hover { background: var(--primary-container); color: var(--on-primary-container); }
 .handed-pics .note-here { position: absolute; top: 8px; right: 8px; z-index: 1; opacity: 0; box-shadow: 0 2px 8px rgba(0,0,0,0.2); transition: opacity 120ms; }
@@ -469,7 +466,63 @@ kbd { font-family: var(--mono); font-size: 12px; background: var(--surface-conta
 .fields dt { color: var(--on-surface-variant); }
 .fields dd { margin: 0; font-family: var(--mono); font-size: 12.5px; white-space: pre-wrap; word-break: break-word; max-height: 300px; overflow: auto; }
 .handed-files { display: flex; flex-direction: column; gap: 10px; }
-.handed { display: flex; align-items: center; gap: 12px; background: var(--surface-container); border-radius: 16px; padding: 10px 12px; }
+/* Previews of handed-back files (Handed.tsx). Heights are fixed, so nothing moves when they arrive. */
+.fp-group { display: flex; flex-direction: column; gap: 8px; margin: 0.2em 0 0.9em; max-width: 560px; }
+.quoting .fp-group { display: none; }
+.md li .fp-group { margin: 0.4em 0; }
+.fp-card { display: flex; flex-direction: column; min-width: 0; line-height: 1.4; }
+.fp-card.s-single { border-radius: 20px; background: var(--surface-container); }
+.fp-face { position: relative; display: flex; overflow: hidden; height: 300px; border-radius: 16px; background: var(--surface-container-highest); }
+.fp-card.s-single .fp-face { border-radius: 20px 20px 0 0; }
+.fp-card.k-video .fp-face { height: auto; aspect-ratio: 16 / 9; }
+.fp-card.k-text .fp-face { height: 210px; }
+.fp-card.s-tile .fp-face { height: auto; aspect-ratio: 4 / 3; }
+.fp-face .small-picture { position: absolute; inset: 0; }
+.fp-card.k-video:not(.s-tile) .small-picture img, .fp-card.k-picture:not(.s-tile) .small-picture img { object-fit: contain; object-position: center; }
+.fp-card.k-pdf .small-picture { inset: 14px 0 0; }
+.fp-card.k-pdf .small-picture img { width: auto; max-width: 70%; min-width: 55%; height: auto; margin: 0 auto auto; border-radius: 3px; box-shadow: 0 2px 12px rgba(0,0,0,0.2); }
+.fp-card.k-pdf.s-tile .small-picture { inset: 10px 0 0; }
+.fp-card.k-pdf.s-tile .small-picture img { max-width: 80%; min-width: 80%; }
+.fp-none { flex: 1; align-self: stretch; display: flex; align-items: center; justify-content: center; font-size: 42px; color: var(--primary); }
+.fp-words { position: absolute; inset: 0; margin: 0; padding: 14px 16px; overflow: hidden; font-size: 13.5px; -webkit-mask: linear-gradient(#000 55%, transparent 98%); mask: linear-gradient(#000 55%, transparent 98%); }
+.fp-words.code { font: 12px/1.5 var(--mono); white-space: pre; }
+.fp-words .md { font-size: 13.5px; line-height: 1.5; }
+.fp-words .md :is(h1, h2, h3, h4) { font-size: 15.5px; margin: 0 0 6px; }
+.fp-card.s-tile .fp-words { padding: 11px 13px; }
+.fp-card.s-tile .fp-words, .fp-card.s-tile .fp-words .md { font-size: 12.5px; }
+.fp-card.s-tile .fp-words.code { font-size: 10.5px; }
+.fp-open { position: absolute; inset: 0; padding: 0; border: 0; border-radius: inherit; background: none; cursor: pointer; }
+.fp-open:hover { background: color-mix(in srgb, var(--on-surface) 5%, transparent); }
+.fp-play { position: absolute; left: 50%; top: 50%; display: flex; align-items: center; justify-content: center; width: 54px; height: 54px; border-radius: 50%; transform: translate(-50%, -50%); background: rgba(0,0,0,0.58); color: #fff; font-size: 24px; pointer-events: none; }
+.s-tile .fp-play, .file-picture .fp-play { width: 44px; height: 44px; font-size: 19px; }
+.file-picture { position: relative; }
+.fp-time { position: absolute; right: 8px; bottom: 8px; padding: 2px 7px; border-radius: 8px; background: rgba(0,0,0,0.66); color: #fff; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; pointer-events: none; }
+.fp-video { display: block; width: 100%; height: 100%; object-fit: contain; background: #000; }
+.modal .fp-video { max-height: 70vh; border-radius: 12px; }
+.fp-sound { width: 100%; }
+.fp-foot { display: flex; align-items: center; gap: 10px; padding: 9px 8px 10px 14px; min-width: 0; }
+.fp-card.s-large .fp-foot { padding: 6px 0 2px 4px; }
+.fp-card.s-tile .fp-foot { padding: 5px 4px 2px; }
+.fp-card.s-tile .fp-foot .title-s { font-size: 13px; }
+.fp-tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.fp-face .note-here { position: absolute; top: 8px; right: 8px; z-index: 1; opacity: 0; box-shadow: 0 2px 8px rgba(0,0,0,0.2); transition: opacity 120ms; }
+.fp-card:hover .note-here { opacity: 1; }
+.fp-rows { display: flex; flex-direction: column; gap: 3px; border-radius: 20px; overflow: hidden; }
+.fp-row.artifact { display: flex; align-items: center; gap: 12px; min-height: 62px; padding: 9px 8px 9px 10px; border-radius: 6px; background: var(--surface-container); line-height: 1.4; }
+.fp-row.artifact:first-child { border-top-left-radius: 20px; border-top-right-radius: 20px; }
+.fp-row.artifact:last-child { border-bottom-left-radius: 20px; border-bottom-right-radius: 20px; }
+.fp-mark { flex: none; display: flex; align-items: center; justify-content: center; width: 42px; height: 42px; padding: 0; border: 0; border-radius: 13px; background: var(--surface-container-highest); color: var(--primary); font-size: 23px; }
+.fp-mark.play { border-radius: 50%; background: var(--primary); color: var(--on-primary); font-size: 18px; cursor: pointer; }
+.fp-name { flex: 1; min-width: 0; display: flex; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.fp-wave { display: flex; align-items: center; gap: 2px; height: 26px; margin-top: 3px; cursor: pointer; }
+.fp-wave i { flex: 1; max-width: 5px; min-height: 2px; border-radius: 2px; background: var(--outline-variant); }
+.fp-wave i.done { background: var(--primary); }
+.fp-at { font-variant-numeric: tabular-nums; }
+.fp-more { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 0; border: 0; border-radius: 16px; aspect-ratio: 4 / 3; align-self: start; background: var(--surface-container-high); color: var(--on-surface); font: inherit; cursor: pointer; }
+.fp-more b { font-size: 21px; }
+.fp-more:hover { background: var(--surface-container-highest); }
+.fp-more.line { flex-direction: row; gap: 8px; aspect-ratio: auto; min-height: 44px; align-self: stretch; }
+.fp-more.line b { font-size: inherit; }
 /* The cards a turn put on the board, under its reply and in This chat (ui/MadeCards.tsx). */
 .made-cards { display: flex; flex-direction: column; gap: 6px; max-width: 560px; }
 .made-head { display: flex; align-items: center; min-height: 28px; padding: 0 4px; font-size: 13px; font-weight: 500; color: var(--on-surface-variant); }
@@ -1057,7 +1110,7 @@ button.card-chip > svg { flex: none; font-size: 13px; }
   input, textarea, select, .ref-input, .field input, .field textarea, .field .mono, .ref-input.note-field, .live-address input { font-size: 16px !important; }
   button, .task-row, .working-card, .need-card, .tab-card { -webkit-tap-highlight-color: transparent; }
   .task-row, .fold-row, .working-card, .work-head, .step-row, .btn, .icon-btn, .rail-item, .float-pill, .agent-pill, .linked-pill, .mini-bar, .saved-prompt, .panel-row { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
-  .ref-pic .icon-btn, .pip-fold, .tab-close, .handed-pics .note-here { opacity: 1; }
+  .ref-pic .icon-btn, .pip-fold, .tab-close, .handed-pics .note-here, .fp-face .note-here { opacity: 1; }
   .note-here { width: 36px; height: 36px; }
   .icon-btn.small { width: 36px; height: 36px; }
   .icon-btn.tiny { width: 26px; height: 26px; }
@@ -1124,9 +1177,6 @@ button.card-chip > svg { flex: none; font-size: 13px; }
 [data-phone] .fields div { grid-template-columns: 1fr auto; gap: 2px 8px; }
 [data-phone] .fields dt { grid-column: 1 / -1; }
 [data-phone] .copy-foot { flex-wrap: wrap; }
-/* A handed-back file: its name and path on their own line, the buttons under them. */
-[data-phone] .handed { flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
-[data-phone] .handed > .grow { flex: 1 0 calc(100% - 40px); max-width: calc(100% - 34px); }
 [data-phone] .pop-card { max-width: calc(100vw - 16px); }
 [data-phone][data-keyboard] .pip, [data-phone] .in-use .pip { visibility: hidden !important; }
 /* No gutter on a phone: a noted part's number sits in its top right corner. */

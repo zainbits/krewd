@@ -22,7 +22,6 @@ is opened. A chat from before this is looked through once, whole, when its scree
 from __future__ import annotations
 
 import asyncio
-import io
 import json
 import logging
 import os
@@ -36,9 +35,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from PIL import Image, ImageOps
+from PIL import Image
 
 from . import files as shared_files
+from .file_previews import Facts, Plays, Thumbs
 
 log = logging.getLogger("krewd.files")
 
@@ -60,10 +60,6 @@ PRIVATE = re.compile(
 )
 TEXT_NAME = re.compile(r"\.(md|markdown|txt|csv|tsv|log|srt|vtt)$", re.I)
 PEEK_BYTES, PEEK_CHARS = 2048, 280
-
-THUMB_MIN, THUMB_MAX = 64, 1280
-THUMB_SOURCE_MAX = 64 << 20
-THUMB_CACHE_BYTES = 24 << 20
 
 
 def listable(name: str) -> bool:
@@ -293,62 +289,23 @@ def shown(rows: list[dict[str, Any]], roots: list[Path]) -> list[dict[str, Any]]
     return out
 
 
-class Thumbs:
-    """Small copies of pictures for the grid, so a screen of large ones does not go to the phone whole. In memory only."""
-
-    def __init__(self) -> None:
-        self.kept: OrderedDict[tuple[str, int, int], bytes] = OrderedDict()
-        self.bytes = 0
-        self.busy = asyncio.Semaphore(2)
-
-    async def get(self, path: Path, width: int) -> bytes | None:
-        """WebP, [width] wide at most; None when it is not a picture that can be read."""
-        width = max(THUMB_MIN, min(THUMB_MAX, width))
-        try:
-            st = path.stat()
-        except OSError:
-            return None
-        key = (str(path), st.st_mtime_ns, width)
-        async with self.busy:
-            if key in self.kept:
-                self.kept.move_to_end(key)
-                return self.kept[key]
-            made = await asyncio.to_thread(self._make, path, width) if st.st_size <= THUMB_SOURCE_MAX else None
-            if made is not None:
-                self.kept[key] = made
-                self.bytes += len(made)
-                while self.bytes > THUMB_CACHE_BYTES:
-                    self.bytes -= len(self.kept.popitem(last=False)[1])
-            return made
-
-    @staticmethod
-    def _make(path: Path, width: int) -> bytes | None:
-        try:
-            with Image.open(path) as im:
-                im.draft("RGB", (width * 2, width * 2))
-                im = ImageOps.exif_transpose(im)
-                im = im.convert("RGBA" if "A" in im.getbands() or "transparency" in im.info else "RGB")
-                im.thumbnail((width, width * 4), Image.Resampling.LANCZOS)
-                out = io.BytesIO()
-                im.save(out, "WEBP", quality=80, method=2)
-                return out.getvalue()
-        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
-            log.info("no small copy of %s: %s", path.name, exc)
-            return None
-
-
 class ChatFiles:
     """The hub's part: `pool`, `settings`, `runtimes` and `get_session` are the hub's."""
 
     def _files_init(self) -> None:
         self.shelf = Shelf()
-        self.thumbs = Thumbs()
+        self.thumbs, self.facts, self.plays = Thumbs(), Facts(), Plays()
         self.files_lock = asyncio.Lock()
         self.file_looks: set[asyncio.Task] = set()
 
     async def _files_start(self) -> None:
         """The first look only learns what is there."""
         await asyncio.to_thread(self.shelf.look, self.settings.shared)
+
+    async def file_about(self, path: Path) -> dict[str, Any]:
+        """A shared file and what its preview says of it (file_previews.py)."""
+        info = shared_files.describe(path)
+        return {**info, "version": f"{path.stat().st_mtime_ns:x}", **await self.facts.get(path, private=bool(PRIVATE.search(path.name)))}
 
     def _files_turn_ended(self, session_id: uuid.UUID) -> None:
         async def go() -> None:

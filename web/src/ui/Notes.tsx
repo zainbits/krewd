@@ -43,11 +43,16 @@ function plainOf(part: HTMLElement): string {
     return (head.length ? [head, head.map(() => '---'), ...rows] : rows).map((r) => `| ${r.join(' | ')} |`).join('\n')
   }
   const code = part.querySelector('pre code, pre')
-  return (code?.textContent ?? part.innerText).trim()
+  if (code) return (code.textContent ?? '').trim()
+  // Without the words on the previews among its lines.
+  part.classList.add('quoting')
+  const words = part.innerText.trim()
+  part.classList.remove('quoting')
+  return words
 }
 
 /** A quote as shown in the tray and on sent notes: a quoted table's rows as `cell · cell`, one row per line, and a
- *  picture or file (lib/pictures, fileQuote) by its name. */
+ *  picture or file (lib/handed, fileQuote) by its name. */
 export function shownQuote(quote: string): string {
   const file = /^(Picture|File) (.+?): \/.+$/.exec(quote)
   if (file) return `${file[1]} · ${file[2]}`

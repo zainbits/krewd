@@ -1,6 +1,8 @@
 package app.krewd
 
 import app.krewd.data.Board
+import app.krewd.data.FilePieces
+import app.krewd.data.FileAbout
 import app.krewd.data.BoardCard
 import app.krewd.data.BoardResources
 import app.krewd.data.CardRef
@@ -3306,7 +3308,7 @@ class KrewdViewModel(private val app: Application) {
         val client = api ?: error("Not connected to Krewd")
         val bytes = when (ref) {
             is ImageRef.Tool -> client.toolImage(ref.file)
-            is ImageRef.Small -> client.smallPicture(ref.file.file.path, ref.file.version, ref.width)
+            is ImageRef.Small -> client.smallPicture(ref.path, ref.version, ref.width)
             is ImageRef.Sent -> client.attachment(ref.file.path.substringAfterLast('/'))
             is ImageRef.Local, is ImageRef.Diagram, is ImageRef.Handed -> error("unreachable")
         }
@@ -3542,6 +3544,24 @@ class KrewdViewModel(private val app: Application) {
     /** A handed-back file: Markdown, PDF and HTML open in the app; anything else downloads and opens as before. */
     fun openHandedFile(file: Attachment) {
         if (PreviewKind.of(file.name, file.mime) != null) openPreview(file) else openSharedFile(file)
+    }
+
+    private val abouts = object : android.util.LruCache<String, Pair<Long, FileAbout>>(300) {}
+
+    /** What was last known of a file, to show at once. */
+    fun keptAbout(path: String): FileAbout? = abouts.get(path)?.second
+
+    /** What the preview of a handed-back file says; asked for again after a minute, since a file can change. */
+    suspend fun fileAbout(path: String): FileAbout {
+        val now = android.os.SystemClock.elapsedRealtime()
+        abouts.get(path)?.let { (at, about) -> if (now - at < 60_000) return about }
+        val client = api ?: withTimeoutOrNull(Timing.CONNECT_TIMEOUT_MS.toLong()) { apiFlow.filterNotNull().first() } ?: error("Not connected to Krewd")
+        return withContext(Dispatchers.IO) { client.fileAbout(path) }.also { abouts.put(path, now to it) }
+    }
+
+    /** A handed-back video or sound, as the phone's own player reads it. */
+    fun filePieces(path: String, size: Long) = FilePieces(size) { from, to ->
+        (api ?: throw java.io.IOException("Not connected to Krewd")).filePiece(path, from, to)
     }
 
     /** A link in a reply that names a previewable file by its path (`/home/.../outputs/a.md`, `file://...`). */

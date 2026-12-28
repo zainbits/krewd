@@ -78,8 +78,9 @@ data class TextItem(
     override val key: String,
     val role: String,
     val text: String,
-    /** Handed-back pictures this reply shows where it names them (Pictures.kt), known when its turn ends. */
-    val pictures: List<Attachment> = emptyList(),
+    /** Handed-back files this reply shows where it names them, and all it names (Handed.kt), known when its turn ends. */
+    val shows: List<Attachment> = emptyList(),
+    val names: List<Attachment> = emptyList(),
     /** When its last words came (ISO). */
     val at: String? = null,
     /** The margin notes it answers, by their numbers (NoteTags.kt). */
@@ -384,7 +385,7 @@ class Timeline {
                 items.forEachIndexed { i, it -> if (it is UserItem && it.state == "editing") items[i] = it.copy(passed = true) }
                 changes(event.seq)?.let(::add)
                 ChatRef.list(p.optJSONArray("chats")).takeIf { it.isNotEmpty() }?.let { add(NamedChatsItem("chats-${event.seq}", it)) }
-                placePictures(Attachment.list(p.optJSONArray("files"))).takeIf { it.isNotEmpty() }?.let { add(FilesItem("files-${event.seq}", it)) }
+                placeFiles(Attachment.list(p.optJSONArray("files"))).takeIf { it.isNotEmpty() }?.let { add(FilesItem("files-${event.seq}", it)) }
                 CardRef.list(p.optJSONArray("cards")).takeIf { it.isNotEmpty() }?.let { add(CardsItem("cards-${event.seq}", it)) }
                 when (p.optString("stop_reason")) {
                     "cancelled" -> add(NoticeItem("end-${event.seq}", "Stopped", isError = false))
@@ -399,13 +400,15 @@ class Timeline {
 
     private fun joined(m: UserItem) = noted.joined(Noted(m.notes, m.attachments, m.chats), m.notes.size)
 
-    /** Gives the turn's replies the pictures they name; what stays is for the row under them. */
-    private fun placePictures(files: List<Attachment>): List<Attachment> {
+    /** Gives the turn's replies the files they name; what stays is for the row under them. */
+    private fun placeFiles(files: List<Attachment>): List<Attachment> {
         val replies = turnReplies.mapNotNull { key -> (index[key]?.let { items[it] } as? TextItem)?.let { key to it.text } }
         turnReplies.clear()
-        val (placed, rest) = assignPictures(replies, files)
-        placed.forEach { (key, pictures) -> put(key, (items[index.getValue(key)] as TextItem).copy(pictures = pictures)) }
-        return rest
+        val assigned = assignFiles(replies, files)
+        assigned.named.forEach { (key, names) ->
+            put(key, (items[index.getValue(key)] as TextItem).copy(shows = assigned.placed[key].orEmpty(), names = names))
+        }
+        return assigned.rest
     }
 
     /** The files the turn that just ended changed: only when it made more than one edit (one shows its own diff). */

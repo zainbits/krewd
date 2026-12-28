@@ -2,19 +2,21 @@
  * Files the agents hand back, opened here (the app's FilePreview.kt): Markdown drawn like a reply, text as text,
  * pictures in the viewer, PDF in the browser's own viewer (a new tab; on a phone it goes to the phone's apps), HTML in a
  * sandboxed frame that loads nothing from the network and, until the owner presses Run scripts, no scripts (an opaque origin: nothing in it
- * can reach this page or its keys). Anything else downloads.
+ * can reach this page or its keys). A video and a sound play. Anything else downloads.
  */
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { DownloadSimple } from '@phosphor-icons/react'
+import { fileKind } from '../lib/chatFiles'
 import type { FileRef } from '../lib/models'
 import { store } from '../lib/store'
 import { hasScripts } from '../lib/preview'
 import { ANDROID, IOS, installed } from '../lib/device'
+import { usePlayUrl, VideoPlayer } from './Handed'
 import { Markdown } from './Markdown'
 import { openLightbox } from './Lightbox'
 import { Button, Dialog } from './kit'
 
-type Kind = 'markdown' | 'text' | 'image' | 'pdf' | 'html'
+type Kind = 'markdown' | 'text' | 'image' | 'pdf' | 'html' | 'video' | 'sound'
 const MAX_TEXT = 2_000_000
 
 function kindOf(f: FileRef): Kind | null {
@@ -24,7 +26,8 @@ function kindOf(f: FileRef): Kind | null {
   if (n.endsWith('.pdf')) return 'pdf'
   if (/\.html?$/.test(n)) return 'html'
   if (/\.(txt|log|json|csv|tsv|ya?ml|toml|ini|xml|py|ts|js|kt|sh|sql|diff|patch)$/.test(n) || f.mime?.startsWith('text/')) return 'text'
-  return null
+  const kind = fileKind(f.name)
+  return kind === 'video' || kind === 'sound' ? kind : null
 }
 
 let open: { file: FileRef; path: string; kind: Kind } | null = null
@@ -60,7 +63,7 @@ export function PreviewHost() {
   useEffect(() => {
     setText(null)
     setError(null)
-    if (!state) return
+    if (!state || state.kind === 'video' || state.kind === 'sound') return
     let live = true
     store.api.fetch('GET', state.path).then(async (r) => {
       const size = Number(r.headers.get('content-length') ?? 0)
@@ -76,12 +79,21 @@ export function PreviewHost() {
     <Dialog title={state.file.name} onClose={close} className="preview"
       actions={<Button size="s" icon={<DownloadSimple />} onClick={() => store.download(state.path, state.file.name)}>Download</Button>}>
       {error && <div className="notice error">{error}</div>}
-      {text === null && !error && <div className="muted">Loading…</div>}
+      {(state.kind === 'video' || state.kind === 'sound') && <Plays key={state.file.path} file={state.file} sound={state.kind === 'sound'} />}
+      {text === null && !error && state.kind !== 'video' && state.kind !== 'sound' && <div className="muted">Loading…</div>}
       {text !== null && state.kind === 'markdown' && <Markdown text={text} />}
       {text !== null && state.kind === 'text' && <pre className="plain-file">{text}</pre>}
       {text !== null && state.kind === 'html' && <HtmlFile key={state.path} html={text} path={state.path} name={state.file.name} />}
     </Dialog>
   )
+}
+
+/** A video or sound opened from a link or the Files page. */
+function Plays({ file, sound }: { file: FileRef; sound: boolean }) {
+  const { url, ask } = usePlayUrl(file.path)
+  useEffect(() => { void ask() }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  if (!url) return <div className="muted">Loading…</div>
+  return sound ? <audio className="fp-sound" src={url} controls autoPlay aria-label={file.name} /> : <VideoPlayer url={url} name={file.name} />
 }
 
 /** Files whose scripts the owner turned on, by path, until this page is loaded again (the app's scriptsOn). */

@@ -179,12 +179,12 @@ private data class MdStyle(val codeBackground: Color, val links: TextLinkStyles,
 class Answers(val count: Int, val card: @Composable (n: Int, close: () -> Unit) -> Unit)
 val LocalAnswers = staticCompositionLocalOf<Answers?> { null }
 
-/** The handed-back pictures of the reply being drawn; its [PictureBlock]s name them by index. */
-private val LocalReplyPictures = staticCompositionLocalOf<List<Attachment>> { emptyList() }
+/** The handed-back files the reply being drawn shows; its [FileBlock]s name them by index. */
+private val LocalReplyFiles = staticCompositionLocalOf<List<Attachment>> { emptyList() }
 
 /**
- * Renders [text] as Markdown. Wrap in a SelectionContainer to make it selectable. [pictures]: files the reply handed
- * back, shown where it names them (PlacedPictures.kt).
+ * Renders [text] as Markdown. Wrap in a SelectionContainer to make it selectable. [shows]: files the reply handed
+ * back, shown where it names them (PlacedFiles.kt), and [names]: all it names, which are links elsewhere.
  */
 @Composable
 fun Markdown(
@@ -192,11 +192,24 @@ fun Markdown(
     modifier: Modifier = Modifier,
     notes: Boolean = true,
     fade: ((Int) -> Float)? = null,
-    pictures: List<Attachment> = emptyList(),
+    shows: List<Attachment> = emptyList(),
+    names: List<Attachment> = emptyList(),
 ) {
-    if (pictures.isNotEmpty()) {
-        val document = remember(text, pictures) { parse(text).also { placePictures(it, pictures.map(Attachment::path), ::blockPlain) } }
-        CompositionLocalProvider(LocalReplyPictures provides pictures) { Markdown(document, modifier, notes) }
+    if (names.isNotEmpty()) {
+        val document = remember(text, shows, names) {
+            parse(text).also {
+                placeFiles(it, shows.map(Attachment::path), ::blockPlain)
+                linkFiles(it, names.map(Attachment::path))
+            }
+        }
+        val host = LocalHanded.current
+        val uris = LocalUriHandler.current
+        val links = remember(names, host, uris) {
+            object : UriHandler {
+                override fun openUri(uri: String) { names.firstOrNull { it.path == uri && host != null }?.let { host!!.open(it) } ?: uris.openUri(uri) }
+            }
+        }
+        CompositionLocalProvider(LocalReplyFiles provides shows, LocalUriHandler provides links) { Markdown(document, modifier, notes) }
         return
     }
     val document = remember(text) { parse(text) }
@@ -358,8 +371,8 @@ private fun plainText(node: Node): String = buildString {
             is HtmlInline -> append(n.literal.orEmpty())
             is SoftLineBreak -> append(' ')
             is HardLineBreak -> append('\n')
-            is PictureBlock -> append(n.plain.orEmpty())
-            is PicturedParagraph -> append(n.plain)
+            is FileBlock -> append(n.plain.orEmpty())
+            is FiledParagraph -> append(n.plain)
             is TableCell -> { n.children().forEach { walk(it) }; if (n.next != null) append(" | ") }
             is TableRow -> { n.children().forEach { walk(it) }; append('\n') }
             else -> {
@@ -410,10 +423,10 @@ private fun Blocks(parent: Node, style: MdStyle, depth: Int, gap: Dp = 8.dp, tar
         var nested = 0
         var i = -1
         parent.children().forEach { node ->
-            // Pictures put in beside the blocks do not count: a part's id is the same with and without them.
-            if (node !is PictureBlock || node.plain != null) i++
+            // Previews put in beside the blocks do not count: a part's id is the same with and without them.
+            i += (node as? FileBlock)?.parts ?: 1
             when {
-                node is PictureBlock -> Block(node, style, depth) // each picture is a part of its own
+                node is FileBlock -> Block(node, style, depth) // each preview is a part of its own
                 itemNoteId != null && node is ListBlock -> {
                     ListView(node, style, depth, noteId = itemNoteId, noteFrom = nested)
                     nested += node.children().size
@@ -458,10 +471,10 @@ private fun Block(node: Node, style: MdStyle, depth: Int) {
         is IndentedCodeBlock -> CodeBlock(code = node.literal.orEmpty().removeSuffix("\n"), language = null)
         is TableBlock -> Table(node, style)
         is HtmlBlock -> Text(node.literal.orEmpty().trimEnd(), style = body, color = onSurface)
-        is PictureBlock -> {
-            val pictures = LocalReplyPictures.current
-            val ids = node.shows.filter { it in pictures.indices }
-            DisableSelection { HandedImages(ids.map { pictures[it] }, Modifier.padding(vertical = 2.dp), ids) }
+        is FileBlock -> {
+            val files = LocalReplyFiles.current
+            val ids = node.shows.filter { it in files.indices }
+            DisableSelection { HandedGroup(ids.map { files[it] }, ids, Modifier.padding(vertical = 2.dp)) }
         }
         is LinkReferenceDefinition -> Unit
         else -> if (node.firstChild != null) Blocks(node, style, depth)
@@ -712,6 +725,8 @@ private const val CODE_PAD = "\u2009"
 private val CODE_RADIUS = 4.dp
 private const val COMMAND_TAG = "command"
 private const val NOTE_TAG = "note"
+/** A badge's number, not a link's color and line. */
+private val NUMBER = TextLinkStyles(SpanStyle(color = NOTE_INK, textDecoration = TextDecoration.None))
 
 /**
  * [Text] that draws a rounded background behind inline code spans (a span background is a sharp rectangle).
@@ -801,7 +816,7 @@ private fun NumberedText(text: AnnotatedString, style: TextStyle, color: Color, 
     var open by remember(text) { mutableStateOf<Int?>(null) }
     val linked = remember(text) {
         AnnotatedString.Builder(text).apply {
-            numbers.forEachIndexed { i, at -> addLink(LinkAnnotation.Clickable("note-${at.item}") { open = i }, at.start, at.end) }
+            numbers.forEachIndexed { i, at -> addLink(LinkAnnotation.Clickable("note-${at.item}", NUMBER) { open = i }, at.start, at.end) }
         }.toAnnotatedString()
     }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }

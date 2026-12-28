@@ -136,7 +136,6 @@ import app.krewd.data.WorkItem
 import app.krewd.data.ChangesItem
 import app.krewd.data.SessionInfo
 import app.krewd.data.groupWork
-import app.krewd.data.showsInline
 import app.krewd.data.linkedChats
 import app.krewd.data.linkedSummary
 import app.krewd.data.showsDiff
@@ -237,6 +236,7 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel, boardUi: BoardUi = rem
     // A handed-back file whose full name shows in a card by its chip (long press).
     var peek by remember(state.openSessionId) { mutableStateOf<Pair<Attachment, androidx.compose.ui.geometry.Rect>?>(null) }
     val showPeek = remember { { f: Attachment, r: androidx.compose.ui.geometry.Rect -> peek = f to r } }
+    val filePlayer = rememberFilePlayer(state.openSessionId, viewModel::filePieces, viewModel::toast)
     // This chat's sign-in requests, at the bottom of the chat (also under Needs you on the Krewd tab).
     val signIns = state.secrets.filter { it.pending && it.sessionId == session?.id }
     var filling by remember(state.openSessionId) { mutableStateOf<String?>(null) }
@@ -271,6 +271,9 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel, boardUi: BoardUi = rem
                 }
             }
         }
+    }
+    val handed = remember(viewModel, filePlayer, imageViewer) {
+        HandedHost(viewModel, filePlayer, pictures = { imageViewer?.open?.invoke(listOf(ImageRef.Handed(it)), 0) }, showAll = { filesOpen = true })
     }
     // The linked chats: all of them under This chat, those doing something as a pill over the message box.
     val linked = remember(session, state.sessions) { session?.let { linkedChats(it, state.sessions) }.orEmpty() }
@@ -372,7 +375,7 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel, boardUi: BoardUi = rem
         // Everything the glass shows through: the chat.
         Box(Modifier.fillMaxSize().then(if (glassOn) Modifier.glassSource(backdrop) else Modifier).background(MaterialTheme.colorScheme.surface)) {
         CompositionLocalProvider(
-            LocalHoldRow provides holdRow, LocalNoteHooks provides noteHooks, LocalLiveReply provides liveReply, LocalFilePeek provides showPeek,
+            LocalHoldRow provides holdRow, LocalNoteHooks provides noteHooks, LocalLiveReply provides liveReply, LocalFilePeek provides showPeek, LocalHanded provides handed,
             LocalChatTitles provides chatTitle, LocalChatLook provides chatLook, LocalUriHandler provides uris,
         ) {
         LazyColumn(
@@ -1190,17 +1193,7 @@ private fun ChatRow(
         }
         is ApprovalItem -> ApprovalCard(item.approval, taskTitle = null, onDecide = { viewModel.decide(item.approval, it) })
         is NamedChatsItem -> NamedChatChips(item.chats, LocalChatTitles.current, known, viewModel::openChatFrom)
-        is FilesItem -> {
-            val loads by viewModel.files.collectAsStateWithLifecycle()
-            // Pictures show as they are; other files (and pictures too big to fetch by themselves) stay chips.
-            val (pictures, others) = remember(item.files) { item.files.withIndex().partition { it.value.showsInline() } }
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                CompositionLocalProvider(LocalNoteItem provides item.key) {
-                    HandedImages(pictures.map { it.value }, ids = pictures.map { it.index })
-                    if (others.isNotEmpty()) HandedFiles(others.map { it.value }, others.map { it.index }, loads, viewModel::openHandedFile, viewModel::pauseSharedFile, viewModel::cancelSharedFile)
-                }
-            }
-        }
+        is FilesItem -> CompositionLocalProvider(LocalNoteItem provides item.key) { HandedRest(item.files) }
         is CardsItem -> MadeCards(item.cards, state, viewModel, known)
         is SwitchItem -> SwitchRow(item)
         is NoticeItem -> Text(
@@ -1271,7 +1264,7 @@ private fun ReplyText(item: TextItem, known: (String) -> Boolean, onOpenChat: (S
     val body: @Composable () -> Unit = {
         // Chat ids the agent named read as their titles, linked to the chat (ChatLinks.kt).
         val shown = if (item.role == "assistant") linkChats(smooth.text, titles) else smooth.text
-        if (streaming || smooth.text.length < item.text.length) LiveMarkdown(shown, smooth.fade) else Markdown(shown, pictures = item.pictures)
+        if (streaming || smooth.text.length < item.text.length) LiveMarkdown(shown, smooth.fade) else Markdown(shown, shows = item.shows, names = item.names)
     }
     CompositionLocalProvider(LocalAnswers provides answers) { Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         if (hooks == null || item.role != "assistant") {
