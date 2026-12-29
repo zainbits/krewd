@@ -144,6 +144,9 @@ class Runtime:
     turn_messages: list[uuid.UUID] = field(default_factory=list)  # messages the running turn started with or took in
     # A turn the agent started by itself, without a prompt from Krewd (Claude Code wakes up when a background
     # command it started ends): Krewd still shows it as running, with Stop and the tab lock, until it goes quiet.
+    # A wake steered into an agent-initiated turn belongs to that turn until settlement.
+    delivery_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    finish_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     agent_turn: bool = False
     agent_turn_tools: set[str] = field(default_factory=set)
     agent_turn_watch: asyncio.Task | None = None
@@ -2066,6 +2069,11 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles, WaitsMixin):
         return out
 
     async def _steer(self, rt: Runtime, message_id: uuid.UUID) -> None:
+        async with rt.delivery_lock:
+            if rt.running:
+                await self._inject(rt, message_id)
+
+    async def _inject(self, rt: Runtime, message_id: uuid.UUID) -> None:
         """Inject a stored message into the running turn. If no turn is running it stays queued."""
         proc = self.procs.get(rt.slot)
         if not (proc and proc.alive and rt.agent_session and rt.generation == proc.generation):
@@ -2323,37 +2331,13 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles, WaitsMixin):
             watch.cancel()
 
     async def _agent_turn_ended(self, rt: Runtime, stop_reason: str) -> None:
-        if not rt.agent_turn:
-            return
-        self._agent_turn_over(rt)
-        rt.running = False
-        await self._flush_text(rt)
-        preview = _first_line(_plain(rt.assistant_text), PREVIEW_MAX) if rt.assistant_text else None
-        await self.pool.execute(
-            """update sessions set status = 'idle', usage = coalesce($2, usage),
-                   last_text = coalesce($3, last_text), updated_at = now() where id = $1""",
-            rt.id, rt.usage, preview,
-        )
-        end: dict[str, Any] = {"stop_reason": stop_reason, "usage": None, "preview": preview, "by": "agent"}
-        handed = shared_files.mentioned("\n\n".join([*rt.earlier_texts, rt.assistant_text]), self.settings.shared)
-        if handed:
-            end["files"] = handed
-        named = await self.named_chats(rt.assistant_text, exclude=rt.id)
-        if named:
-            end["chats"] = named
-        made = await self._cards_made(rt.id)
-        if made:
-            end["cards"] = made
-        end_seq = await self.emit(rt.id, "turn_end", end)
-        self._files_turn_ended(rt.id)
-        self.look_at_own_waits()
-        on_board = await self._board_turn_ended(rt, stop_reason, None, preview, made)
-        if stop_reason != "cancelled":
-            await self._replied(rt.id, end_seq)
-            if not on_board:
-                await self._alert_chat(rt.id, "finished", "action", "{title}", with_cards(preview or "Finished", made))
-        await self.emit_session(rt.id)
-        rt.wake.set()  # messages that waited behind it
+        async with rt.finish_lock:
+            if not rt.agent_turn:
+                return
+            self._agent_turn_over(rt)
+            rt.running = False
+            await self._finish_turn(rt, stop_reason, by_agent=True)
+            rt.wake.set()
 
     async def say_restarting(self) -> None:
         """Tell every open app that the server stops now, so it can say "Restarting" instead of guessing. Once."""
@@ -2906,16 +2890,19 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles, WaitsMixin):
             batch = [message]
             if not message["purpose"]:
                 batch += await self._queued_with(rt, message)
-            rt.turn_messages = [m["id"] for m in batch]
-            text, files, tabs, chats, meta = _merged(batch)
+            async with rt.finish_lock:
+                self._agent_turn_over(rt)
+                rt.turn_messages.extend(m["id"] for m in batch)
             try:
+                text, files, tabs, chats, meta = _merged(batch)
                 await self._run_turn(
                     rt, text, files, tabs, message["id"], purpose=message["purpose"], meta=meta, chats=chats,
                 )
             except Exception:
                 log.exception("turn failed for %s", rt.id)
-                owed, rt.turn_messages = rt.turn_messages, []
-                await self._owed_notes(owed, "ended with an error")
+                rt.running = rt.waiting = False
+                await self._set_status(rt, "error")
+                await self._settle_returns(rt, "error", message["purpose"])
 
     async def _queued_with(self, rt: Runtime, first: asyncpg.Record) -> list[asyncpg.Record]:
         """The owner's other messages queued behind [first] (up to the first one of Krewd's own, such as a routine run
@@ -2958,17 +2945,17 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles, WaitsMixin):
         rt.turn_tabs = set()
         rt.view_used, rt.turn_key = False, None
         rt.last_error = None
-        await self._set_status(rt, "running")
-        await self.emit(rt.id, "turn_start", {"message_id": str(message_id) if message_id else None})
-        await self._board_turn_started(rt, purpose)
-        if message_id and purpose == "routine":
-            await self._run_started(message_id)
-        if message_id and purpose == "reminder":
-            await self._reminder_started(message_id)
         stop_reason = "error"
         usage = None
         carry = None
         try:
+            await self._set_status(rt, "running")
+            await self.emit(rt.id, "turn_start", {"message_id": str(message_id) if message_id else None})
+            await self._board_turn_started(rt, purpose)
+            if message_id and purpose == "routine":
+                await self._run_started(message_id)
+            if message_id and purpose == "reminder":
+                await self._reminder_started(message_id)
             if purpose == "routine" and not (meta or {}).get("continued"):
                 # A run starts in a fresh agent session (its own new chat, so normally there is none to drop) and
                 # without carried text (a switch handover or a compact summary): what runs learn lives in the
@@ -3003,12 +2990,25 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles, WaitsMixin):
             usage = result.get("usage")
         except _Cancelled:
             stop_reason = "cancelled"
-        except AcpError as exc:
-            rt.last_error = str(exc)
-            await self._flush_text(rt)
-            await self.emit(rt.id, "error", {"message": str(exc)})
+        except Exception as exc:
+            if not isinstance(exc, AcpError):
+                log.exception("unexpected turn failure for %s", rt.id)
+            rt.last_error = str(exc) if isinstance(exc, AcpError) else "The agent could not finish this turn."
         finally:
             rt.running = False
+        async with rt.finish_lock:
+            await self._finish_turn(rt, stop_reason, message_id, purpose, meta, usage)
+
+    async def _finish_turn(self, rt: Runtime, stop_reason: str, message_id: uuid.UUID | None = None,
+                           purpose: str | None = None, meta: dict[str, Any] | None = None,
+                           usage: Any = None, *, by_agent: bool = False) -> None:
+        """Both prompted and spontaneous turns finish here, including replies and injected wakes."""
+        async with rt.delivery_lock:  # finish any in-flight steering acknowledgement first
+            rt.waiting = False
+        if rt.last_error:
+            await self._flush_text(rt)
+            if rt.last_error.strip() not in rt.assistant_text:
+                await self.emit(rt.id, "error", {"message": rt.last_error})
         if rt.engine in self.restart_after_turn and not any(r.engine == rt.engine and r.running for r in self.runtimes.values()):
             # Its profile or context limit changed during the turn.
             await self._restart_agent(rt.engine, relist=self.restart_after_turn.pop(rt.engine))
@@ -3023,6 +3023,8 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles, WaitsMixin):
             preview,
         )
         end: dict[str, Any] = {"stop_reason": stop_reason, "usage": usage, "preview": preview}
+        if by_agent:
+            end["by"] = "agent"
         handed = shared_files.mentioned("\n\n".join([*rt.earlier_texts, rt.assistant_text]), self.settings.shared)
         if handed:
             end["files"] = handed

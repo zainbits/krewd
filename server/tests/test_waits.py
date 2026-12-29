@@ -278,3 +278,15 @@ async def test_a_restart_that_cancels_the_turn_is_not_the_end_of_it(hub):
     assert await status(hub, w) == "woken"
     await hub._waits_recover()
     assert await status(hub, w) == "firing"
+
+
+async def test_spontaneous_turn_settles_its_injected_wake(hub):
+    sid = await chat(hub)
+    rt = await hub._runtime(sid)
+    await hub._agent_turn_started(rt)
+    w = await hub.add_wait(sid, "check", at=datetime.now(UTC) + timedelta(minutes=2))
+    mid = uuid.uuid4()
+    await hub.pool.execute("update waits set status='woken',message_id=$1 where id=$2", mid, uuid.UUID(w["id"]))
+    rt.turn_messages.append(mid)
+    await hub._agent_turn_ended(rt, "end_turn")
+    assert await status(hub, w) == "done" and not rt.turn_messages
