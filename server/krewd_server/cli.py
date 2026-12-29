@@ -1160,6 +1160,19 @@ def main(argv: list[str] | None = None) -> int:
     loc.add_argument("--timeout", type=int, default=600, help="seconds to wait (30 to 3600, default 600)")
     loc.add_argument("--chat-id", dest="from_chat", help="your chat's id (default: your agent session's chat)")
 
+    storage = sub.add_parser("storage", help="manage shared storage on the connected, opted-in Android phone")
+    operations = storage.add_subparsers(dest="operation", required=True)
+    for op in ("list", "mkdir", "put", "move"):
+        cmd = operations.add_parser(op)
+        cmd.add_argument("--chat-id", dest="from_chat")
+        if op in ("move", "put"):
+            cmd.add_argument("source", help="shared file on this server" if op == "put" else "existing phone path")
+        if op == "list":
+            cmd.add_argument("--offset", type=int, default=0)
+            cmd.add_argument("path", nargs="?", default=".")
+        else:
+            cmd.add_argument("path", help="phone path relative to shared storage, including the file name")
+
     ph = sub.add_parser("phone", help="use the owner's Android phone (after they allow it): read and act on its screen")
     phsub = ph.add_subparsers(dest="phone_action", required=True)
     def phone_cmd(name: str, help_: str) -> argparse.ArgumentParser:
@@ -1371,6 +1384,15 @@ def main(argv: list[str] | None = None) -> int:
             return _ask(args)
         if args.cmd == "location":
             return _location(args)
+        if args.cmd == "storage":
+            body = {"op": args.operation, "path": args.path, "offset": getattr(args, "offset", 0)}
+            if args.operation == "put":
+                body["source"] = os.path.abspath(os.path.expanduser(args.source))
+            elif args.operation == "move":
+                body["source"] = args.source
+            result = call("POST", "/api/phone/storage/command", _asker(args, body), timeout=950)
+            print(result["text"])
+            return 0 if result["ok"] else 1
         if args.cmd == "phone":
             return _phone(args)
         if args.cmd == "sudo":

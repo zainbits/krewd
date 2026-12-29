@@ -27,6 +27,7 @@ from . import __version__, tls
 from .asks import DEFAULT_SECONDS as ASK_SECONDS, MAX_SECONDS as ASK_MAX_SECONDS, Ask, Asks, location_text
 from .secrets_store import SecretRequest, Secrets, origin as url_origin, parse_fields
 from . import sudo_runs
+from .phone_storage import PhoneStorage, StorageCommand, StorageResult
 from .security import Principal, Security, SecurityError
 from . import files as shared_files
 from .attachments import TooLarge
@@ -1273,6 +1274,34 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
     def this_machine(request: Request, principal: Principal) -> None:
         if principal.kind not in ("local", "setup") or krewd_tls(request):
             raise HTTPException(403, "only the krewd command on this machine drives a phone")
+
+    phone_files = PhoneStorage(hub)
+
+    async def storage_phone(principal: Principal = Depends(require_token)) -> uuid.UUID:
+        if principal.kind == "device" and principal.device_id is not None:
+            for device in await security.devices(None):
+                if device["id"] == str(principal.device_id) and device.get("kind", "phone") == "phone":
+                    return principal.device_id
+        raise HTTPException(403, "only a paired Android phone can receive file commands")
+
+    @app.post("/api/phone/storage/register")
+    async def register_storage(enabled: bool, device: uuid.UUID = Depends(storage_phone)):
+        phone_files.register(device, enabled)
+        return {"ok": True}
+
+    @app.post("/api/phone/storage/command")
+    async def storage_command(body: StorageCommand, request: Request, principal: Principal = Depends(require_token)):
+        this_machine(request, principal)
+        return await phone_files.run(body, await asking_chat(body.session_id, body.agent_session))
+
+    @app.post("/api/phone/storage/{job_id}/claim")
+    async def claim_storage(job_id: uuid.UUID, device: uuid.UUID = Depends(storage_phone)):
+        return phone_files.claim(device, job_id)
+
+    @app.post("/api/phone/storage/{job_id}/result")
+    async def finish_storage(job_id: uuid.UUID, body: StorageResult, device: uuid.UUID = Depends(storage_phone)):
+        phone_files.complete(device, job_id, body.model_dump())
+        return {"ok": True}
 
     @app.get("/api/phone", dependencies=auth)
     async def phone_state() -> dict[str, Any]:

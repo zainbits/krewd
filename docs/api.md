@@ -504,6 +504,15 @@ A `tool` event is the whole tool call as Krewd knows it; each later event with t
 
 When a tool result carries an image (an ACP image content block, or an `image` block with base64 `source` in the raw output, as Claude Code's Read returns for a screenshot), Krewd saves it once as `~/.krewd/common/tool-images/<first 8 characters of the session id>-<content hash>.<png|jpg|gif|webp>` and lists the names on the `tool` event as `images: [name, ...]`. The base64 never appears in `output`. `GET /api/tool-images/{name}` returns the image; any other name is 404.
 
+## Phone storage
+
+The owner enables file management on one paired Android phone in Settings and grants All files access. The app must be connected. The phone can turn this feature off at any time. Android app-private files and the Android folder are excluded.
+
+- A paired phone posts to `/api/phone/storage/register?enabled=true` on connection and uses `enabled=false` when disabled.
+- Only the local CLI posts to `/api/phone/storage/command`. Include the asking chat and an operation (`list`, `mkdir`, `move`, `put`), relative destination `path`, optional list `offset` or required `source` for move and put. For put, use a server file from a shared folder.
+- A `storage_request` event carries only a random ID. The registered phone posts to `/api/phone/storage/{id}/claim` once, then posts `{ok,text}` to `/api/phone/storage/{id}/result`. The CLI waits 20 seconds for the claim and up to 15 minutes for a result. Check the destination after a timeout. Requests expire on restart.
+- The phone rejects links, traversal and existing destinations. It downloads a put to a temporary file through the authenticated files endpoint and checks size and SHA-256 before moving it into place. There is no delete command.
+
 ## Phone control
 
 An agent can use one of the owner's Android phones through the app's accessibility service ("Krewd phone control"). The service is on only while a chat uses the phone, because payment and banking apps refuse to work while an accessibility service from outside the Play Store is on: the owner's Allow on that phone turns it on (by itself when the app holds WRITE_SECURE_SETTINGS, given once over adb; else the owner flips it in Accessibility settings), and it turns itself off a few seconds after the grant ends (2 minutes after coming on without one). See `phone.py`.

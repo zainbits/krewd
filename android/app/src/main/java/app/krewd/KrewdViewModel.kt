@@ -28,6 +28,7 @@ import app.krewd.data.PipFold
 import app.krewd.data.foldOver
 import app.krewd.data.pipOf
 import app.krewd.data.PlanUsage
+import app.krewd.data.PhoneStorage
 import app.krewd.data.Project
 import app.krewd.data.projectOf
 import app.krewd.data.planUsage
@@ -834,6 +835,10 @@ class KrewdViewModel(private val app: Application) {
         cache.saveState(copy)
     }
 
+    fun storageRegistration() = act { client ->
+        PhoneStorage.register(app, client, _state.value.settings.deviceId)
+    }
+
     /** Everything at once (one snapshot); a server without it gets the lists one call each. Returns the version. */
     private fun load(client: KrewdApi): String {
         val snap = client.snapshot()
@@ -921,6 +926,8 @@ class KrewdViewModel(private val app: Application) {
                 launchMain { watched?.let { if (inForeground && api === client) startStream(client, it, keepFrame = true) } }
                 wakeOutbox()
                 registerPush(client)
+                // A fast reconnect after a server restart can skip the snapshot. Restore the file receiver too.
+                if (PhoneStorage.enabled(app, settings.deviceId)) storageRegistration()
                 if (version.isNotEmpty() || !useLive) markOnline(client, version.ifEmpty { (client.health?.optString("version")).orEmpty() }, "loaded")
                 connLog.add("connect", "route" to client.label, "ms" to android.os.SystemClock.elapsedRealtime() - t0, "reloaded" to version.isNotEmpty())
                 val home = watchHome(client)
@@ -1115,6 +1122,13 @@ class KrewdViewModel(private val app: Application) {
     private fun handle(event: Event) {
         val sid = event.sessionId
         when (event.kind) {
+            "storage_request" -> {
+                val id = _state.value.settings.deviceId
+                if (PhoneStorage.enabled(app, id)) act { client ->
+                    val text = PhoneStorage.handle(app, client, id, event.payload.getString("id")) ?: return@act
+                    launchMain { toast(text) }
+                }
+            }
             "session" -> {
                 val session = SessionInfo.from(event.payload)
                 rawSessions[session.id] = event.payload

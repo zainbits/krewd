@@ -115,6 +115,7 @@ fun SettingsScreen(state: UiState, viewModel: KrewdViewModel, padding: PaddingVa
     ) {
         // Alerts first until their one-time setup is done (the Krewd tab's banner opens this page).
         if (!permissions.complete) alerts()
+        item(key = "phone-storage") { PhoneStorageSettings(saved.deviceId, viewModel) }
         item {
             SectionCard {
                 Text("Server", style = MaterialTheme.typography.titleMedium)
