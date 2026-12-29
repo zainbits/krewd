@@ -299,3 +299,27 @@ async def test_chat_meter_uses_only_active_sign_in(managed, tmp_path):
         assert any(w["minutes"] == 10080 and w["used_percent"] == 7 for w in data["windows"])
         assert set(data) == {"state", "windows"}
         assert "meter@example.com" not in response.text
+
+
+@pytest.mark.parametrize("ordinary", [True, False])
+async def test_manager_can_finish_on_old_account_without_an_ordinary_chat(managed, ordinary):
+    from unittest.mock import AsyncMock
+    from krewd_server.hub import Runtime
+
+    rt = Runtime(uuid.uuid4(), "cx", None, running=True, manager=True, own_process=True)
+    managed.runtimes[rt.id] = rt
+    manager = AsyncMock(alive=True)
+    managed.procs[rt.slot] = manager
+    if ordinary:
+        managed.procs["cx"] = AsyncMock(alive=True)
+    await managed._restart_agent("cx")
+    manager.stop.assert_not_awaited()
+    assert "cx" in managed.restart_after_turn
+    assert (await managed.plan_meter("cx"))["state"] == "unavailable"
+    rt.running = False
+    await managed._restart_agent("cx")
+    manager.stop.assert_awaited_once()
+    assert "cx" not in managed.restart_after_turn
+    managed.procs.pop(rt.slot)
+    if ordinary:
+        managed.procs.pop("cx")

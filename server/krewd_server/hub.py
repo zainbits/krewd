@@ -906,6 +906,8 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles, WaitsMixin):
         async with self.meter_locks.setdefault(engine_id, asyncio.Lock()):
             if self.closing or engine.gateway not in ("codex", "claude") or self._profile_of(engine):
                 return hidden
+            if engine_id in self.restart_after_turn:
+                return unavailable
             on = self._on_account(engine)
             codex = engine.gateway == "codex"
             stale = self.logins.stale_full if codex else self.logins.stale
@@ -933,7 +935,7 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles, WaitsMixin):
                     return unavailable
                 windows = claude_windows(report["text"], datetime.fromisoformat(report["checked_at"]))
             # A sign-in/profile switch can finish while the old check is in flight.
-            if self._profile_of(engine) or on.id != self._on_account(engine).id:
+            if engine_id in self.restart_after_turn or self._profile_of(engine) or on.id != self._on_account(engine).id:
                 return hidden
             windows = meter_windows(windows, datetime.now(UTC))
             return {"state": "ok", "windows": windows} if windows else unavailable
@@ -1122,15 +1124,14 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles, WaitsMixin):
         async with self.proc_locks.setdefault(engine_id, asyncio.Lock()):
             self.restarted[engine_id] = time.monotonic()
             self.probe_failed.pop(engine_id, None)
-            proc = self.procs.get(engine_id)
-            if proc and proc.alive:
-                if any(rt.engine == engine_id and rt.running for rt in self.runtimes.values()):
-                    self.restart_after_turn[engine_id] = relist or self.restart_after_turn.get(engine_id, False)
-                    return
-                await proc.stop()
-            manager = self.procs.get(engine_id + MANAGER_SLOT)
-            if manager and manager.alive:
-                await manager.stop()
+            if any(rt.engine == engine_id and rt.running for rt in self.runtimes.values()):
+                self.restart_after_turn[engine_id] = relist or self.restart_after_turn.get(engine_id, False)
+                return
+            self.restart_after_turn.pop(engine_id, None)
+            for slot in (engine_id, engine_id + MANAGER_SLOT):
+                proc = self.procs.get(slot)
+                if proc and proc.alive:
+                    await proc.stop()
             await self._take_window(engine_id)
 
     # profiles (the app: Settings > Profiles)
@@ -2652,7 +2653,8 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles, WaitsMixin):
 
     async def _proc(self, slot: str) -> AcpProcess:
         """The agent process of a slot (Runtime.slot), started when there is none."""
-        lock = self.proc_locks.setdefault(slot, asyncio.Lock())
+        # Both slots share the engine lifecycle lock so a switch cannot miss a starting manager.
+        lock = self.proc_locks.setdefault(slot.removesuffix(MANAGER_SLOT), asyncio.Lock())
         async with lock:
             proc = self.procs.get(slot)
             if proc and proc.alive:
