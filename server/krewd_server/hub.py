@@ -38,6 +38,7 @@ from . import storage as store
 from .codex_accounts import MAIN, AccountError, CodexAccounts
 from .config import Engine, Profile, Settings
 from .logins import LoginError, Logins
+from .outcomes import classify
 from .plan_meter import claude_windows, meter_windows
 from .plan_usage import PlanUsage
 from .profiles import (PRESETS, Gateways, ProfileError, check_gateway, set_key, slug, valid_url,
@@ -3005,6 +3006,9 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles, WaitsMixin):
         """Both prompted and spontaneous turns finish here, including replies and injected wakes."""
         async with rt.delivery_lock:  # finish any in-flight steering acknowledgement first
             rt.waiting = False
+        outcome = classify(stop_reason, rt.last_error, stopped=rt.cancel_requested or by_agent)
+        stop_reason = outcome.stop
+        rt.last_error = outcome.detail or None
         if rt.last_error:
             await self._flush_text(rt)
             if rt.last_error.strip() not in rt.assistant_text:
@@ -3023,6 +3027,7 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles, WaitsMixin):
             preview,
         )
         end: dict[str, Any] = {"stop_reason": stop_reason, "usage": usage, "preview": preview}
+        end["outcome"] = outcome.kind
         if by_agent:
             end["by"] = "agent"
         handed = shared_files.mentioned("\n\n".join([*rt.earlier_texts, rt.assistant_text]), self.settings.shared)
@@ -3049,11 +3054,11 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles, WaitsMixin):
         if purpose == "compact":
             await self._compacted(rt, stop_reason, (meta or {}).get("how"))
         if message_id and purpose == "routine":
-            status = {"end_turn": "done", "cancelled": "cancelled", "error": "error"}.get(stop_reason, "done")
-            await self._run_finished(message_id, status, _clip(rt.assistant_text.strip(), RUN_SUMMARY_MAX) or None)
+            status = outcome.job_status
+            await self._run_finished(message_id, status, _clip(rt.last_error or rt.assistant_text.strip(), RUN_SUMMARY_MAX) or None)
         if message_id and purpose == "reminder":
-            status = {"end_turn": "done", "cancelled": "cancelled", "error": "error"}.get(stop_reason, "done")
-            await self._reminder_finished(message_id, status, rt.assistant_text.strip() or None)
+            status = outcome.job_status
+            await self._reminder_finished(message_id, status, rt.last_error or rt.assistant_text.strip() or None)
         await self._settle_returns(rt, stop_reason, purpose)
         await self.emit_session(rt.id)
 

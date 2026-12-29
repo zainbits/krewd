@@ -27,6 +27,7 @@ from typing import Any
 import asyncpg
 
 from . import resources
+from .outcomes import classify
 from .routines import Invalid
 
 log = logging.getLogger("krewd.waits")
@@ -279,13 +280,12 @@ class WaitsMixin:
         """The turn that got these messages ended. `stopped`: the owner stopped it."""
         if (self.restarting or self.closing) and stop_reason != "end_turn":
             return  # Krewd's own restart ended the agent (Claude Code then says "cancelled"): told again after it
-        if stop_reason == "cancelled" and not stopped:
-            stop_reason = "error"
+        stop_reason = classify(stop_reason, stopped=stopped).stop
         # A turn that went well also settles what failed before: the agent has those wake-ups in its history.
         changed = await self.pool.fetch(
             """update waits set status = $3, updated_at = now() where session_id = $1 and
-                   (message_id = any($2::uuid[]) and status in ('firing', 'woken') or $3 = 'done' and status = 'failed') returning id""",
-            session_id, message_ids, "failed" if stop_reason == "error" else "done")
+                   (message_id = any($2::uuid[]) and status in ('firing', 'woken') or $4 and status = 'failed') returning id""",
+            session_id, message_ids, "failed" if stop_reason == "error" else "done", stop_reason == "end_turn")
         if changed:
             await self.waits_changed()
 
