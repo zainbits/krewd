@@ -16,7 +16,7 @@ MIGRATIONS = {1: "schema.sql", 2: "schema_v2.sql", 3: "schema_v3.sql", 4: "schem
               16: "schema_v16.sql", 17: "schema_v17.sql", 18: "schema_v18.sql",
               19: "schema_v19.sql", 20: "schema_v20.sql", 21: "schema_v21.sql", 22: "schema_v22.sql",
               23: "schema_v23.sql", 24: "schema_v24.sql",
-              25: "schema_v25.sql"}
+              25: "schema_v25.sql", 26: "schema_v26.sql"}
 
 
 async def _init_connection(conn: asyncpg.Connection) -> None:

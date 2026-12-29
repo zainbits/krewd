@@ -45,6 +45,7 @@ from .profiles import (PRESETS, Gateways, ProfileError, check_gateway, set_key, 
                        write_claude_settings, write_profiles)
 from .routines import Invalid
 from .reminders import RemindersMixin
+from .dispatch import DispatchMixin
 from .board import BoardMixin, CardChat, krewd_command, with_cards
 from .projects import ProjectsMixin
 from .chat_files import ChatFiles
@@ -409,7 +410,7 @@ def _tidy_notes(text: str) -> str:
     """Notes after a passage was replaced or removed: no runs of blank lines, no blank start or end."""
     return re.sub(r"\n{3,}", "\n\n", "\n".join(line.rstrip() for line in text.splitlines())).strip()
 
-class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles, WaitsMixin):
+class Hub(DispatchMixin, RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles, WaitsMixin):
     def __init__(self, settings: Settings, pool: asyncpg.Pool):
         self.settings = settings
         self.pool = pool
@@ -492,6 +493,7 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles, WaitsMixin):
         await self._recover()
         await self._waits_recover()
         await self._files_start()
+        await self._recover_dispatches()
         # Messages stored before a restart still run, in order.
         for row in await self.pool.fetch("select distinct session_id from messages where state in ('queued', 'steering')"):
             await self.pool.execute("update messages set state = 'queued' where session_id = $1 and state = 'steering'",
@@ -4441,23 +4443,24 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles, WaitsMixin):
             attempt=lead["attempt"], max_attempts=lead["max"], reason=lead["reason"], notes=row["notes"],
             several=len(all_cron) > 1, continued=continued,
         )
+        label = ", ".join(names) if names != ["main"] else ""
+        dispatch = {
+            "text": text,
+            "meta": {"routine_id": str(row["id"]), "run_id": str(run_id), "title": row["title"], "trigger": trigger,
+                     "version": row["version"], "triggers": names, "attempt": lead["attempt"], "max_attempts": lead["max"],
+                     "continued": continued},
+            "preview": ("Scheduled run" if trigger == "schedule" else "Run now")
+                       + (f" ({label})" if label else "") + f": {row['title']}",
+        }
         await self.pool.execute(
             """insert into routine_runs (id, routine_id, session_id, message_id, trigger, version, scheduled_for,
-                   trigger_names, attempt, max_attempts) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)""",
+                   trigger_names, attempt, max_attempts, dispatch) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)""",
             run_id, row["id"], session_id, message_id, trigger, row["version"], scheduled_for, names,
-            lead["attempt"], lead["max"],
+            lead["attempt"], lead["max"], dispatch,
         )
         await self.pool.execute("update routines set last_run_at = now() where id = $1", row["id"])
+        await self._dispatch_job("routine", session_id, message_id, dispatch)
         await self._clean_run_chats(row["id"], session_id)
-        label = ", ".join(names) if names != ["main"] else ""
-        await self.send(
-            session_id, text, delivery="queue", purpose="routine", message_id=message_id,
-            meta={"routine_id": str(row["id"]), "run_id": str(run_id), "title": row["title"], "trigger": trigger,
-                  "version": row["version"], "triggers": names, "attempt": lead["attempt"], "max_attempts": lead["max"],
-                  "continued": continued},
-            preview=("Scheduled run" if trigger == "schedule" else "Run now") + (f" ({label})" if label else "")
-                    + f": {row['title']}",
-        )
         await self._routine_changed(row["id"])
         return await self._run_json(run_id)
 

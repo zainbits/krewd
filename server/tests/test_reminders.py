@@ -156,3 +156,17 @@ async def test_clear_fired_reminders(hub):
         assert r.status_code == 200 and r.json() == {"deleted": 1}
     left = {x["id"] for x in await hub.list_reminders()}
     assert left == {pending["id"], busy["id"]}
+
+
+async def test_recover_queued_reminder_before_message_is_stored(hub, monkeypatch):
+    from unittest.mock import AsyncMock
+    rid = uuid.UUID((await hub.create_reminder("Check the queue", datetime.now(UTC) + timedelta(hours=2)))["id"])
+    with monkeypatch.context() as m:
+        m.setattr(hub, "_dispatch_job", AsyncMock())
+        await hub.fire_reminders(await due_now(hub, rid))
+    row = await hub._reminder_row(rid)
+    assert row["dispatch"] and row["agent_status"] == "queued"
+    await hub._recover_dispatches()
+    await hub._recover_dispatches()
+    await wait_agent(hub, rid, "done")
+    assert await hub.pool.fetchval("select count(*) from messages where session_id=$1", row["session_id"]) == 1

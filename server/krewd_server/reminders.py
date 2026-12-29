@@ -356,22 +356,21 @@ class RemindersMixin:
         if row["source_session_id"] and str(row["source_session_id"]) not in chats:
             chats.insert(0, str(row["source_session_id"]))
         message_id = uuid.uuid4()
+        dispatch = {
+            "text": reminder_prompt(row, now, source_title),
+            "chats": [{"id": c} for c in chats],
+            "meta": {"reminder_id": str(row["id"]), "text": row["text"], "late": now - row["due_at"] > LATE_AFTER},
+            "preview": f"Reminder: {_short(row['text'], 120)}",
+        }
         row = await self.pool.fetchrow(
-            """update reminders set session_id = $2, message_id = $3, agent_status = 'queued', summary = null,
-                   updated_at = now() where id = $1 returning *""",
-            row["id"], session_id, message_id,
+            """update reminders set session_id=$2, message_id=$3, agent_status='queued', summary=null,
+                   dispatch=$4, updated_at=now() where id=$1 and agent_status is distinct from 'queued'
+                   and agent_status is distinct from 'running' returning *""",
+            row["id"], session_id, message_id, dispatch,
         )
-        await self._reminder_changed(row)
-        try:
-            await self.send(
-                session_id, reminder_prompt(row, now, source_title), delivery="queue", purpose="reminder",
-                message_id=message_id, chats=[{"id": c} for c in chats],
-                meta={"reminder_id": str(row["id"]), "text": row["text"], "late": now - row["due_at"] > LATE_AFTER},
-                preview=f"Reminder: {_short(row['text'], 120)}",
-            )
-        except Exception:
-            log.exception("could not start the agent of reminder %s", row["id"])
-            await self._reminder_finished(message_id, "error", None)
+        if row is not None:
+            await self._reminder_changed(row)
+            await self._dispatch_job("reminder", session_id, message_id, dispatch)
 
     async def run_reminder_agent(self, reminder_id: uuid.UUID) -> dict[str, Any]:
         """The owner starts a fired reminder's agent now (it expired, stopped, or they want it again): a new chat."""
