@@ -619,3 +619,8 @@ async def test_cards_from_before_find_the_chat_that_made_them(hub):  # noqa: F81
     await hub.pool.execute(files.files("krewd_server").joinpath("schema_v24.sql").read_text())
     rows = {str(r["id"]): r["from_session"] for r in await hub.pool.fetch("select id, from_session from board_cards")}
     assert rows == {found: a, lost: None, mine: None}
+
+
+async def test_every_automatic_start_waits_for_stopping_card(hub):
+    assert hub._automatic_block([{"state": "stopping", "title": "Render"}]) == "Wait for “Render” to stop"
+    assert not hub._automatic_block([])

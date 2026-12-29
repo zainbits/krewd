@@ -3010,6 +3010,7 @@ class Hub(DispatchMixin, RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles, W
         """Both prompted and spontaneous turns finish here, including replies and injected wakes."""
         async with rt.delivery_lock:  # finish any in-flight steering acknowledgement first
             rt.waiting = False
+        reported = stop_reason
         outcome = classify(stop_reason, rt.last_error, stopped=rt.cancel_requested or by_agent)
         stop_reason = outcome.stop
         rt.last_error = outcome.detail or None
@@ -3032,6 +3033,8 @@ class Hub(DispatchMixin, RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles, W
         )
         end: dict[str, Any] = {"stop_reason": stop_reason, "usage": usage, "preview": preview}
         end["outcome"] = outcome.kind
+        if reported == "cancelled" and (self.closing or self.restarting):
+            end["stop_reason"] = reported
         if by_agent:
             end["by"] = "agent"
         handed = shared_files.mentioned("\n\n".join([*rt.earlier_texts, rt.assistant_text]), self.settings.shared)

@@ -301,7 +301,7 @@ class BoardMixin:
             "id": str(c["id"]), "title": c["title"], "idea": c["idea"], "files": c["files"] or [], "prompt": c["prompt"],
             "prompt_state": c["prompt_state"], "guessed": c["guessed"], "project": c["project"],
             "project_id": str(c["project_id"]) if c["project"] else None, "project_locked": c["project_locked"],
-            "stage": c["stage"],
+            "stage": c["stage"], "ready": ready(c),
             "state": self._state(c), "line": c["line"], "position": c["position"], "by_owner": c["by_owner"],
             "urgent": c["urgent"], "need_ram": c["need_ram"], "need_vram": c["need_vram"], "minutes": c["minutes"],
             "heavy": heavy(c) if c["heavy"] is not None or c["planned_at"] else None,
@@ -502,17 +502,29 @@ class BoardMixin:
             "outside": {"chats": len(outside), "ram": sum(t.ram for t in outside), "vram": sum(t.vram for t in outside)},
         }
 
-    def _misfit(self, c: Any, use: Use, running: list[Any]) -> str | None:
+    def _automatic_block(self, running: list[Any]) -> str | None:
+        """Shared by automatic fill and manager choices. Manual starts have their own explicit override."""
+        for card in running:
+            state = self._state(card)
+            if state == "needs":
+                return f"Nothing starts while “{card['title']}” needs attention"
+            if state == "stopping":
+                return f"Wait for “{card['title']}” to stop"
+        if self.board_stopping or len(running) >= TOGETHER:
+            return "A card is stopping" if self.board_stopping else f"{len(running)} cards run already"
+        return None
+
+    def _misfit(self, c: Any, use: Use, running: list[Any]) -> tuple[str, str] | None:
         """Why a card does not fit now, in words; None: it does."""
         ram, vram = need(c)
         room = self._room(use, running)
         if ram and ram > room[0]:
-            return f"It needs about {say.size(ram)} of RAM and only {say.size(room[0])} is free."
+            return "memory", f"It needs about {say.size(ram)} of RAM and only {say.size(room[0])} is free."
         if vram and use.gpu_total and vram > room[1]:
-            return f"It needs about {say.size(vram)} on the GPU and only {say.size(room[1])} is free."
+            return "memory", f"It needs about {say.size(vram)} on the GPU and only {say.size(room[1])} is free."
         big = next((r for r in running if heavy(r)), None)
         if big and heavy(c):
-            return f"“{big['title']}” is heavy too, and one heavy card runs at a time."
+            return "heavy", f"“{big['title']}” is heavy too, and one heavy card runs at a time."
         return None
 
     async def _check(self, c: Any) -> dict[str, Any] | None:
@@ -528,10 +540,10 @@ class BoardMixin:
             others = running[0]["title"] if len(running) == 1 else f"{len(running)} cards"
             reason, text = "unplanned", f"It is not planned yet, so I can't tell whether it fits beside “{others}”."
         else:
-            text = self._misfit(c, use, running)
-            if text is None:
+            fit = self._misfit(c, use, running)
+            if fit is None:
                 return None
-            reason = "memory" if "free" in text else "heavy"
+            reason, text = fit
         first = next((r for r in await self._rows("assigned") if r["id"] != c["id"]), None)
         room = self._room(use, running)
         return {"reason": reason, "text": text, "minutes": wait, "need_ram": need(c)[0], "need_vram": need(c)[1],
@@ -841,7 +853,7 @@ class BoardMixin:
             skipped: set[uuid.UUID] = set()
             while True:
                 running = await self._rows("progress")
-                if len(running) >= TOGETHER or any(self._state(c) in ("needs", "stopping") for c in running):
+                if self._automatic_block(running):
                     return
                 waiting = [c for c in await self._rows("assigned") if ready(c) and c["id"] not in skipped]
                 if not waiting:
@@ -1069,7 +1081,8 @@ class BoardMixin:
                 "line": card["line"] if card else "", "enough": self._misfit(c, after, rest) is None,
             })
         items.sort(key=lambda i: (not i["enough"], -(i["ram"] + i["vram"]) if not i["enough"] else i["ram"] + i["vram"]))
-        fits = self._misfit(c, use, running)
+        issue = self._misfit(c, use, running)
+        fits = issue[1] if issue else None
         key = str(card_id)
         if ask and fits and items and key not in self.board_thinking:
             self.board_suggest.pop(key, None)
@@ -1249,7 +1262,7 @@ class BoardMixin:
         c = await self._card_row(card_id)
         running = await self._rows("progress")
         waiting = [r for r in await self._rows("assigned") if ready(r)]
-        blocked = any(self._state(r) in ("needs", "stopping") for r in running)
+        blocked = self._automatic_block(running)
         if self.board["wakes"] and waiting and not blocked and c["stage"] == "review":
             self.board_deciding = time.monotonic()
             if await self._ask_manager("finished", say.FINISHED.format(title=c["title"], id=str(card_id)[:8]), card_id):
@@ -1605,12 +1618,10 @@ class BoardMixin:
             running = await self._rows("progress")
             if c["stage"] != "assigned" or not ready(c):
                 raise Conflict(f"“{c['title']}” cannot start by itself: it is not planned, or waits for the owner")
-            if blocked := next((r for r in running if self._state(r) == "needs"), None):
-                raise Conflict(f"Nothing starts while “{blocked['title']}” needs the owner")
-            if len(running) >= TOGETHER:
-                raise Conflict(f"{len(running)} cards run already")
+            if blocked := self._automatic_block(running):
+                raise Conflict(blocked)
             if misfit := self._misfit(c, await self.board_use(), running):
-                raise Conflict(f"“{c['title']}” does not fit now. {misfit} Pick another, or none.")
+                raise Conflict(f"“{c['title']}” does not fit now. {misfit[1]} Pick another, or none.")
             await self._start_card(c)
         return {"text": f"Started “{c['title']}”."}
 
