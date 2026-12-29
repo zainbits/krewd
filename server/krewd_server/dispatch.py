@@ -33,6 +33,8 @@ class DispatchMixin:
                 if r["state"] is None:
                     await self._dispatch_job(kind, r["session_id"], r["message_id"], r["dispatch"])
                 elif r["state"] not in ("queued", "steering"):
+                    if (rt := self.runtimes.get(r["session_id"])) and rt.worker and not rt.worker.done():
+                        continue  # A live worker has already claimed it.
                     settle = self._run_finished if kind == "routine" else self._reminder_finished
                     await settle(r["message_id"], "error", "Delivery interrupted. Check the chat before retrying.")
                 else:

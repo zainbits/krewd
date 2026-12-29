@@ -1952,3 +1952,18 @@ async def test_read_api(hub):
         assert again["unread"] is True
         missing = await client.post("/api/sessions/00000000-0000-0000-0000-000000000000/read", json={}, headers=headers)
         assert missing.status_code == 404
+
+
+async def test_recover_queued_routine_before_message_is_stored(hub, monkeypatch):
+    from unittest.mock import AsyncMock
+    routine = await hub.create_routine("Queue check", "Check for delivery.", "0 9 * * *", timezone="UTC")
+    rid = uuid.UUID(routine["id"])
+    with monkeypatch.context() as m:
+        m.setattr(hub, "_dispatch_job", AsyncMock())
+        run = await hub.run_routine(rid)
+    assert run["status"] == "queued"
+    await hub._recover_dispatches()
+    await hub._recover_dispatches()
+    await wait_run(hub, rid, "done")
+    assert await hub.pool.fetchval("select count(*) from messages where session_id=$1", uuid.UUID(run["session_id"])) == 1
+    assert await hub.pool.fetchval("select dispatch from routine_runs where routine_id=$1", rid) is None
