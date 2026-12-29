@@ -107,7 +107,7 @@ fun chatSubtitle(state: UiState, session: SessionInfo): String {
  */
 @Composable
 fun ChatPanel(
-    tab: PanelTab, onTab: (PanelTab) -> Unit, state: UiState, viewModel: KrewdViewModel, session: SessionInfo, linked: List<LinkedChat>,
+    tab: PanelTab, onTab: (PanelTab) -> Unit, state: UiState, viewModel: KrewdViewModel, session: SessionInfo, linked: List<LinkedChat>, plan: ChatPlan,
     onRename: () -> Unit, onSideSession: () -> Unit, onFiles: () -> Unit, onLeave: () -> Unit,
 ) {
     var switchTo by remember { mutableStateOf<String?>(null) }
@@ -117,8 +117,10 @@ fun ChatPanel(
                 PanelHeading("Agent", tab == PanelTab.Agent) { onTab(PanelTab.Agent) }
                 PanelHeading("This chat", tab == PanelTab.Chat) { onTab(PanelTab.Chat) }
             }
+            if (tab == PanelTab.Agent) PlanRing(plan)
             if (tab == PanelTab.Agent && state.engines.size > 1) CrewFaces(crewMembers(state), session.engine, onPick = { if (it != session.engine) switchTo = it })
         }
+        if (tab == PanelTab.Agent) PlanDetails(plan)
         PanelScroll(tab) {
             if (tab == PanelTab.Agent) AgentTab(state, viewModel, session) else ChatTab(state, viewModel, session, linked, onRename, onSideSession, onFiles, onLeave)
         }

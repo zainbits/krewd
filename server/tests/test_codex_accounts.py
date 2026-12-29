@@ -287,3 +287,15 @@ async def test_doctor_names_the_active_account(managed, tmp_path):  # noqa: F811
     rows = await check({"cx": managed.settings.engines["cx"]}, {}, {}, accounts=managed.accounts)
     assert rows == [("ok", "cx", "runs on its sign-in account, signed in (two@example.com (plus), 1 of 2 accounts)")]
     assert json.loads((managed.accounts.folder / "cx" / "accounts.json").read_text())["active"] == two
+
+
+async def test_chat_meter_uses_only_active_sign_in(managed, tmp_path):
+    async with client(managed) as c:
+        await sign_in(c, tmp_path, "meter@example.com")
+        response = await c.get("/api/usage/cx/meter")
+        assert response.status_code == 200
+        data = response.json()
+        assert data["state"] == "ok"
+        assert any(w["minutes"] == 10080 and w["used_percent"] == 7 for w in data["windows"])
+        assert set(data) == {"state", "windows"}
+        assert "meter@example.com" not in response.text

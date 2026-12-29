@@ -38,6 +38,7 @@ from . import storage as store
 from .codex_accounts import MAIN, AccountError, CodexAccounts
 from .config import Engine, Profile, Settings
 from .logins import LoginError, Logins
+from .plan_meter import claude_windows, meter_windows
 from .plan_usage import PlanUsage
 from .profiles import (PRESETS, Gateways, ProfileError, check_gateway, set_key, slug, valid_url,
                        write_claude_settings, write_profiles)
@@ -456,6 +457,7 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles, WaitsMixin):
         # Codex can have several sign-ins, one of them active (codex_accounts.py).
         self.accounts = CodexAccounts(settings.data_dir / "codex-accounts", settings.codex_dir)
         # Plan usage (Settings > Plan usage): each agent's own usage command, in a short-lived process of its own.
+        self.meter_locks: dict[str, asyncio.Lock] = {}
         self.plan_usage = PlanUsage(settings.state_dir / "usage", settings.state_dir)
         self.checking: set[str] = set()  # sign-ins being checked (`_refresh_login`)
         self.voice = Voice(self, settings.voice)  # voice input: the phone listening in a chat (voice.py)
@@ -889,6 +891,48 @@ class Hub(RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles, WaitsMixin):
         if account_id == self.accounts.active(engine.id):
             await self._signed_in_changed(engine.id)
         return status
+
+    async def plan_meter(self, engine_id: str) -> dict[str, Any]:
+        """Ask only the active subscription. Share the existing account and /usage caches."""
+        engine = self.settings.engines.get(engine_id)
+        if engine is None:
+            raise NotFound("no such agent")
+        hidden = {"state": "hidden", "windows": []}
+        unavailable = {"state": "unavailable", "windows": []}
+        async with self.meter_locks.setdefault(engine_id, asyncio.Lock()):
+            if self.closing or engine.gateway not in ("codex", "claude") or self._profile_of(engine):
+                return hidden
+            on = self._on_account(engine)
+            codex = engine.gateway == "codex"
+            stale = self.logins.stale_full if codex else self.logins.stale
+            if stale(on.id):
+                try:
+                    status = await self._check_login(engine, full=codex)
+                except (AccountError, OSError) as exc:
+                    log.warning("Plan meter unavailable for %s: %s", engine_id, type(exc).__name__)
+                    return unavailable
+            else:
+                status = self.logins.status[on.id]
+            if not status.get("logged_in") or status.get("expired"):
+                return hidden
+            if codex:
+                windows = (status.get("usage") or {}).get("windows", [])
+                if not windows and not status.get("plan"):
+                    return hidden
+            else:
+                if not status.get("subscription"):
+                    return hidden
+                env = dict(on.env)
+                env.setdefault("BH_AGENT_WORKSPACE", str(self.harness_workspace))
+                report = await self.plan_usage.get(on, env, False)
+                if report["state"] != "ok":
+                    return unavailable
+                windows = claude_windows(report["text"], datetime.fromisoformat(report["checked_at"]))
+            # A sign-in/profile switch can finish while the old check is in flight.
+            if self._profile_of(engine) or on.id != self._on_account(engine).id:
+                return hidden
+            windows = meter_windows(windows, datetime.now(UTC))
+            return {"state": "ok", "windows": windows} if windows else unavailable
 
     async def usage(self, refresh: bool = False) -> dict[str, Any]:
         """Plan usage of every agent (Settings > Plan usage). Only an agent on its sign-in account has plan limits:

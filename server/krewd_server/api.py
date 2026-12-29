@@ -1413,6 +1413,10 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
     async def usage(refresh: bool = False) -> dict[str, Any]:
         return await hub.usage(refresh)
 
+    @app.get("/api/usage/{engine_id}/meter", dependencies=auth)
+    async def plan_meter(engine_id: str) -> dict[str, Any]:
+        return await hub.plan_meter(engine_id)
+
     @app.get("/api/agents", dependencies=auth)
     async def agents() -> dict[str, Any]:
         return hub.agents()

@@ -118,3 +118,28 @@ def test_the_usage_command_is_picked_from_what_the_agent_offers(tmp_path):
     path.write_text('[engines.x]\ncommand = "x"\nusage_command = "/usage; rm -rf ~"\n')
     with pytest.raises(ValueError):
         load_engines(path)
+
+
+async def test_chat_meter_subscription_only_and_missing_limits(hub, monkeypatch):
+    from dataclasses import replace
+    from unittest.mock import AsyncMock
+
+    engine = replace(hub.settings.engines["plan"], gateway="claude")
+    hub.settings.engines["plan"] = engine
+    status = {"logged_in": True, "subscription": False}
+    monkeypatch.setattr(hub, "_check_login", AsyncMock(return_value=status))
+    report = AsyncMock(return_value={"state": "ok", "checked_at": "2026-12-29T04:12:00+00:00",
+                                    "text": "### What’s using your limits?\n- **37%** Sessions"})
+    monkeypatch.setattr(hub.plan_usage, "get", report)
+    async with client(hub) as c:
+        path = "/api/usage/plan/meter"
+        assert (await c.get(path, headers={"Authorization": ""})).status_code == 401
+        assert (await c.get(path)).json()["state"] == "hidden"
+        report.assert_not_called()
+        status["subscription"] = True
+        assert (await c.get(path)).json() == {"state": "unavailable", "windows": []}
+        report.return_value["text"] = "**5-hour limit** — **4%**"
+        assert (await c.get(path)).json()["windows"] == [{"minutes": 300, "used_percent": 4, "resets_at": None}]
+        monkeypatch.setattr(hub, "_profile_of", lambda _: object())
+        assert (await c.get(path)).json()["state"] == "hidden"
+        assert report.await_count == 2

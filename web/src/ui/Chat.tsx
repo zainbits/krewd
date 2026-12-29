@@ -13,6 +13,7 @@ import { linkedChats, linkedSummary } from '../lib/linked'
 import { editKey, store, useStore } from '../lib/store'
 import { pipOf } from '../lib/pip'
 import { groupWork, type ChatItem } from '../lib/timeline'
+import { useChatPlan, PlanWarning } from './PlanMeter'
 import { BottomPanel, ChatPanel, useBottomSlot } from './BottomPanel'
 import { StagePill } from './BoardDialogs'
 import { ChatTop, useChatTop } from './ChatTop'
@@ -73,6 +74,7 @@ export function Chat({ id }: { id: string }) {
   const box = useRef<ComposerHandle>(null)
   const editBox = useRef<ComposerHandle>(null)
   const slot = useBottomSlot(() => (editBox.current ?? box.current)?.focus())
+  const plan = useChatPlan(session?.engine, session?.status === 'running', slot.panel === 'agent')
   const [size, setSize] = useState<BoxSize>('auto')
   const sizeBefore = useRef<BoxSize>('auto')
   const full = size === 'full'
@@ -235,7 +237,7 @@ export function Chat({ id }: { id: string }) {
   const overPanel = () => { if (!phone) slot.close() }
   const panel = session && (
     <BottomPanel slot={slot}>
-      {(tab) => <ChatPanel tab={tab} onTab={slot.open} session={session} linked={linked} onLeave={leave}
+      {(tab) => <ChatPanel plan={plan} tab={tab} onTab={slot.open} session={session} linked={linked} onLeave={leave}
         onRename={() => { overPanel(); setRenaming(true) }} onProject={() => { overPanel(); openProjects({ what: 'pick', chat: id }) }} onSideSession={() => askSide(session)} />}
     </BottomPanel>
   )
@@ -273,6 +275,7 @@ export function Chat({ id }: { id: string }) {
       <div className="dock-stack">
         {!phone && panel}
         {linkedNow && !full && <LinkedPill linked={linkedNow} engines={engines} onClick={openLinked} />}
+        {!slot.panel && size === 'auto' && <PlanWarning plan={plan} open={() => slot.open('agent')} />}
         {editing && edited && <div className="dock-box"><Composer
           {...boxProps}
           handle={editBox}

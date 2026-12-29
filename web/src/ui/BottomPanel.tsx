@@ -17,6 +17,7 @@ import { madeIn } from '../lib/board'
 import { countWords } from '../lib/chatFiles'
 import { canHaveProject, projectOf } from '../lib/projects'
 import { store, useStore, type LiveInfo } from '../lib/store'
+import { PlanRing, PlanDetails, type ChatPlan } from './PlanMeter'
 import { AgentOptions, CrewFaces } from './AgentOptions'
 import { useChatFiles } from './ChatFiles'
 import { CrewFace, faceOf, faceOfEngine, lookFor } from './CrewFace'
@@ -153,8 +154,8 @@ export function TaskPanel({ engines, engine, onEngine, options, selected, onPick
 }
 
 /** A chat's panel, in two tabs: the agent pill opens Agent, the chat's title This chat. [onLeave]: the chat is left for its list. */
-export function ChatPanel({ tab, onTab, session, linked, onRename, onProject, onSideSession, onLeave }: {
-  tab: PanelTab; onTab: (tab: PanelTab) => void; session: Session; linked: LinkedChat[]
+export function ChatPanel({ plan, tab, onTab, session, linked, onRename, onProject, onSideSession, onLeave }: {
+  plan: ChatPlan; tab: PanelTab; onTab: (tab: PanelTab) => void; session: Session; linked: LinkedChat[]
   onRename: () => void; onProject: () => void; onSideSession: () => void; onLeave: () => void
 }) {
   const engines = useStore((s) => s.engines)
@@ -165,8 +166,10 @@ export function ChatPanel({ tab, onTab, session, linked, onRename, onProject, on
     <>
       <div className="panel-head">
         <div className="text-tabs" role="tablist" aria-label="Settings of">{heading('agent', 'Agent')}{heading('chat', 'This chat')}</div>
+        {tab === 'agent' && <PlanRing plan={plan} />}
         {tab === 'agent' && engines.length > 1 && <CrewFaces engines={engines} selected={moveTo ?? session.engine} onPick={(e) => setMoveTo(e === session.engine ? null : e)} />}
       </div>
+      {tab === 'agent' && <PlanDetails plan={plan} />}
       <div className="panel-scroll" key={tab}>
         {tab === 'agent' ? <AgentTab session={session} moveTo={moveTo} setMoveTo={setMoveTo} /> : <ChatTab session={session} linked={linked} onRename={onRename} onProject={onProject} onSideSession={onSideSession} onLeave={onLeave} />}
       </div>

@@ -64,7 +64,7 @@ fun TitlePill(title: String, modifier: Modifier = Modifier, wordmark: Boolean = 
 @Composable
 fun ConnectionDot(connection: Connection) {
     val (color, label) = when (connection) {
-        is Connection.Online -> LocalKrewdColors.current.ok to "Online · ${connection.route}"
+        is Connection.Online -> LocalKrewdColors.current.ok to "Online"
         Connection.Connecting -> MaterialTheme.colorScheme.outline to "Connecting"
         is Connection.Reconnecting -> LocalKrewdColors.current.needs to "Reconnecting…"
         Connection.NoNetwork -> MaterialTheme.colorScheme.outline to "No network"

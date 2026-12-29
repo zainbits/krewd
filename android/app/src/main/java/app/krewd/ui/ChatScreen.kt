@@ -295,6 +295,7 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel, boardUi: BoardUi = rem
     BackHandler(enabled = full) { boxSize = BoxSize.Auto }
     // The keyboard or the bottom panel, one at a time in the same room under the box (BottomSlot.kt).
     val slot = rememberBottomSlot(viewModel)
+    val plan = rememberChatPlan(state, viewModel, slot.panel)
     val message = remember { RefFieldHandle() }
     slot.openKeyboard = message::takeKeyboard
     slot.dialogOpen = renaming
@@ -559,6 +560,7 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel, boardUi: BoardUi = rem
                         }
                         // At full height and minimised only the message itself (or the chat) counts; the box says what waits.
                         if (boxSize == BoxSize.Auto) {
+                            if (slot.panel == null) PlanWarning(plan) { slot.open(PanelTab.Agent); plan.expanded = true }
                             if (tabs.isNotEmpty()) {
                                 Row(Modifier.padding(start = 4.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     tabs.forEach { tab ->
@@ -678,7 +680,7 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel, boardUi: BoardUi = rem
                 )
                 SlotPanel(slot) { tab ->
                     ChatPanel(
-                        tab, onTab = slot::open, state = state, viewModel = viewModel, session = session, linked = linked,
+                        tab, onTab = slot::open, state = state, viewModel = viewModel, session = session, linked = linked, plan = plan,
                         onRename = { renaming = true },
                         onSideSession = { slot.close(); sideOpen = true },
                         onFiles = { slot.close(); filesOpen = true },

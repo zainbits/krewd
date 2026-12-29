@@ -149,6 +149,7 @@ class Logins:
                     result["logged_in"] = bool(data.get("loggedIn"))
                     result["account"] = data.get("email") or data.get("account") or data.get("orgName")
                     plan = data.get("subscriptionType")
+                    result["subscription"] = bool(plan) and data.get("authMethod") != "api_key"
                     if result["account"] and plan:
                         result["account"] = f"{result['account']} ({plan})"
                 else:
@@ -168,6 +169,7 @@ class Logins:
         last = self.status.get(engine.id) or {}
         told = {k: last.get(k) for k in fields} if last.get("logged_in") else dict.fromkeys(fields)
         if full:
+            told["usage"] = None  # a failed refresh must never present old percentages as fresh
             told["asked"] = time.monotonic()  # also when it fails: not again before a minute is over
             if result["logged_in"]:
                 try:

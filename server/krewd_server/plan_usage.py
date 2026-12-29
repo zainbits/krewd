@@ -41,6 +41,7 @@ class PlanUsage:
         self.results: dict[str, dict[str, Any]] = {}
         self.checked: dict[str, float] = {}  # engine id -> monotonic time of its last finished check
         self.locks: dict[str, asyncio.Lock] = {}
+        self.generation: dict[str, int] = {}
         self.running: set[AcpProcess] = set()  # check processes alive now, stopped by close()
 
     async def get(self, engine: Engine, env: dict[str, str], refresh: bool) -> dict[str, Any]:
@@ -50,6 +51,7 @@ class PlanUsage:
             age = time.monotonic() - self.checked[engine.id] if engine.id in self.checked else None
             if age is not None and (age < MIN_GAP_S or (not refresh and age < FRESH_S)):
                 return self.results[engine.id]
+            generation = self.generation.get(engine.id, 0)
             try:
                 result = await asyncio.wait_for(self._check(engine, env), CHECK_TIMEOUT_S)
             except TimeoutError:
@@ -58,6 +60,8 @@ class PlanUsage:
             except (AcpError, OSError) as exc:
                 log.warning("plan usage of %s failed: %s", engine.id, exc)
                 result = {"state": "error", "error": str(exc) or type(exc).__name__}
+            if self.generation.get(engine.id, 0) != generation:
+                return {"state": "error", "error": "Account changed during check"}
             result["checked_at"] = datetime.now(UTC).isoformat()
             self.results[engine.id] = result
             self.checked[engine.id] = time.monotonic()
@@ -70,6 +74,7 @@ class PlanUsage:
 
     def forget(self, engine_id: str) -> None:
         """Drop a kept result (the agent's account or profile changed)."""
+        self.generation[engine_id] = self.generation.get(engine_id, 0) + 1
         self.results.pop(engine_id, None)
         self.checked.pop(engine_id, None)
 
