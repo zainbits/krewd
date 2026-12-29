@@ -17,6 +17,8 @@ export const LIST_STAGES: Stage[] = ['review', 'progress', 'assigned', 'paused',
 export interface CardNote { by: 'owner' | 'manager' | 'krewd' | string; text: string; at: string }
 
 export interface BoardCard {
+  ready?: boolean
+  blocker?: { kind: string; id?: string; text: string } | null
   id: string
   title: string
   idea: string
@@ -106,7 +108,7 @@ const HEAVY_VRAM = 1.5 * 2 ** 30
 export const needsYou = (c: BoardCard) => c.state === 'needs'
 export const toCheck = (c: BoardCard) => c.prompt_state === 'check'
 /** The server starts it by itself once it is its turn. */
-export const isReady = (c: BoardCard) => !!c.planned_at && !toCheck(c) && !c.asks
+export const isReady = (c: BoardCard) => c.ready ?? (!!c.planned_at && !toCheck(c) && !c.asks)
 
 /** "Heavy · GPU + RAM", "Light", or null while it is not planned. */
 export function weightOf(c: BoardCard): string | null {
@@ -182,8 +184,27 @@ export function madeLine(c: BoardCard, times: Record<string, string> | undefined
 export const madeIn = (cards: BoardCard[], chat: string | null | undefined): BoardCard[] =>
   (chat ? cards.filter((c) => c.from_chat?.id === chat).sort((a, b) => (a.created_at ?? '').localeCompare(b.created_at ?? '')) : [])
 
+export function blockerAction(c: BoardCard) {
+  switch (c.blocker?.kind) {
+    case 'question': return 'Answer'
+    case 'approval': return 'Review'
+    case 'secret': case 'location': case 'phone': return 'Open request'
+    case 'failure': case 'interrupted': return 'Recovery'
+    default: return 'Open chat'
+  }
+}
+
+export function blockerLabel(c: BoardCard) {
+  switch (c.blocker?.kind) {
+    case 'failure': case 'interrupted': return 'Stopped'
+    case 'review': return 'Check progress'
+    default: return 'Needs you'
+  }
+}
+
 /** The line under a card's title. */
 export function cardLine(c: BoardCard, blocked?: CardRef | null): string {
+  if (needsYou(c) && c.blocker?.text) return c.blocker.text
   if (c.stage === 'assigned') {
     if (c.asks) return [...(c.thread ?? [])].reverse().find((n) => n.by === 'manager')?.text ?? 'The manager asked you something'
     if (toCheck(c)) return 'Check the prompt, then it can start'

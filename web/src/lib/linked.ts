@@ -18,7 +18,7 @@ export function linkedChats(chat: Session, sessions: Session[]): LinkedChat[] {
     .map((s): LinkedChat => ({
       session: s,
       child: s.parent_id === chat.id,
-      state: (s.pending_approvals ?? 0) > 0 || s.status === 'waiting' ? 'needs'
+      state: s.actions?.length || (s.pending_approvals ?? 0) > 0 || s.status === 'waiting' ? 'needs'
         : s.status === 'running' ? 'working' : owes(s) ? 'waiting' : s.unread ? 'replied' : 'quiet',
     }))
     .sort((a, b) => LINK_STATES.indexOf(a.state) - LINK_STATES.indexOf(b.state) || Date.parse(b.session.updated_at) - Date.parse(a.session.updated_at))

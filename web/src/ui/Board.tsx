@@ -15,6 +15,8 @@ import { shortAge } from '../lib/format'
 import { isBusy } from '../lib/models'
 import { draftWords } from '../lib/refs'
 import { store, useStore } from '../lib/store'
+import { WaitCard } from './Waits'
+import { blockerAction, blockerLabel } from '../lib/board'
 import { CardMenuItems, MANAGER_LOOK, ManagerFace, managerFace, moveTo, openBoard, useStarting, useUnsavedIdea } from './BoardDialogs'
 import { CrewFace, faceOf, lookFor, type FaceState } from './CrewFace'
 import { navigate } from './nav'
@@ -70,6 +72,7 @@ const EMPTY = 'Nothing on the board yet. Drop an idea: a few words are enough. W
 
 /** The computer's memory, what chats outside the board take of it, and the manager's one line. */
 function Strip({ use, board }: { use: BoardResources | null; board: BoardState }) {
+  const retry = useStore((s) => s.waits.find((w) => w.manager && w.session_id === board.session_id))
   const outside = use && outsideWords(use)
   return (
     <section className="board-strip" aria-label="Memory and the manager">
@@ -82,6 +85,7 @@ function Strip({ use, board }: { use: BoardResources | null; board: BoardState }
         <CrewFace look={MANAGER_LOOK} state={managerFace(board)} size={28} label="The manager" />
         <span>{board.sweeping ? 'Sweeping the board: planning the new cards and their order.' : board.status === 'working' ? 'Thinking about the board…' : board.note}</span>
       </button>
+      {retry && <WaitCard wait={retry} open={false} />}
     </section>
   )
 }
@@ -234,7 +238,7 @@ function CardRow({ card, board, now, place, drop, held, onDrag }: {
           <CardChips card={card} time={onDrag && time} />
           {card.stage === 'progress' && card.progress != null && <div className="bar card-progress" role="img" aria-label={`${card.progress}% done`}><span style={{ width: `${card.progress}%` }} /></div>}
           {needsYou(card) && <div className="card-actions" onClick={(e) => e.stopPropagation()}>
-            <Button variant="needs" size="s" onClick={open}>Answer</Button>
+            <Button variant="needs" size="s" onClick={open}>{blockerAction(card)}</Button>
             <Button size="s" onClick={() => void store.pauseCard(card.id)}>Pause it</Button>
           </div>}
         </div>
@@ -266,7 +270,7 @@ export function CardChips({ card, page, time }: { card: BoardCard; page?: boolea
   const from = open && !page ? card.from_chat : null
   const chips: [string, string][] = []
   if (!page && card.urgent && !over) chips.push(['Urgent', 'urgent'])
-  if (needsYou(card)) chips.push(['Needs you', 'needs'])
+  if (needsYou(card)) chips.push([blockerLabel(card), 'needs'])
   if (!page && card.project) chips.push([card.project, ''])
   if (weight && !over) chips.push([weight, card.heavy ? 'needs' : 'light'])
   if (open && card.asks) chips.push(['Question for you', 'needs'])

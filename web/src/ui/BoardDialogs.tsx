@@ -7,7 +7,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { ArrowDown, ArrowUp, CaretDown, Note, Trash } from '@phosphor-icons/react'
 import {
-  STAGE_TITLE, cardsByStage, minutesWords, needsYou, sizeWords, stagesFor, type Board, type BoardCard, type Stage, type StartAnswer, type StopItem, type StopList,
+  blockerLabel, STAGE_TITLE, cardsByStage, minutesWords, needsYou, sizeWords, stagesFor, type Board, type BoardCard, type Stage, type StartAnswer, type StopItem, type StopList,
 } from '../lib/board'
 import { saveDraft, clearDraft, readDraft } from '../lib/draft'
 import { isToday, shortTime, tokensShort } from '../lib/format'
@@ -119,7 +119,7 @@ export function StagePill({ card, page }: { card: BoardCard; page: boolean }) {
   return (
     <span className="stage-pill"><Popover open={open} onClose={() => setOpen(false)} placement="down-end"
       trigger={<button type="button" className="float-pill glass" title="Move this card" onClick={() => setOpen(!open)}>
-        <span className={cx('nowrap', needsYou(card) && 'needs-words')}>{needsYou(card) ? 'Needs you' : STAGE_TITLE[card.stage]}</span> <CaretDown />
+        <span className={cx('nowrap', needsYou(card) && 'needs-words')}>{needsYou(card) ? blockerLabel(card) : STAGE_TITLE[card.stage]}</span> <CaretDown />
       </button>}>
       <Menu wide><CardMenuItems card={card} page={page} onDone={() => setOpen(false)} /></Menu>
     </Popover></span>
@@ -236,11 +236,11 @@ export function ManagerFace({ board, size }: { board: Board; size: number }) {
   )
 }
 const contextOf = (b: Board) => (b.session_id && b.usage?.used !== undefined ? Math.min(1, b.usage.used / (b.usage.size || b.context_limit.value)) : null)
-export const managerFace = (b: Board) => (b.sweeping || b.status === 'working' ? 'thinking' : 'idle')
+export const managerFace = (b: Board) => (b.status === 'failed' ? 'error' : b.sweeping || b.status === 'working' ? 'thinking' : 'idle')
 
 /** "Asleep · swept at 14:10". */
 function managerStatus(b: Board): string {
-  const now = b.sweeping ? 'Sweeping the board' : b.status === 'working' ? 'Working' : 'Asleep'
+  const now = b.status === 'failed' ? 'Stopped' : b.sweeping ? 'Sweeping the board' : b.status === 'working' ? 'Working' : 'Asleep'
   if (!b.swept_at) return `${now} · not swept yet`
   return `${now} · swept at ${shortTime(b.swept_at)}${isToday(b.swept_at) ? '' : ` on ${new Date(b.swept_at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}`}`
 }

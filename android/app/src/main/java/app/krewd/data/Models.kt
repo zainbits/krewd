@@ -208,6 +208,7 @@ data class SessionInfo(
     val projectId: String? = null,
     /** The chat of one run of a routine. */
     val runChat: Boolean = false,
+    val hasOwnerAction: Boolean = false,
 ) {
     val isSide: Boolean get() = parentId != null
 
@@ -261,6 +262,7 @@ data class SessionInfo(
                 parentTitle = o.optStringOrNull("parent_title"),
                 returns = o.optBoolean("returns"),
                 waitingOn = o.optJSONArray("waiting_on").strings(),
+                hasOwnerAction = (o.optJSONArray("actions")?.length() ?: 0) > 0,
                 unread = o.optBoolean("unread"),
                 createdAt = o.optStringOrNull("created_at"),
                 cardId = o.optStringOrNull("card_id"),

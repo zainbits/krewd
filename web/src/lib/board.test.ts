@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { cardLine, cardTime, cardsByStage, heavyBefore, madeIn, madeLine, minutesWords, outsideWords, placeOf, planWords, positionIn, sizeWords, stagesFor, usedWords, weightOf, type Board, type BoardCard, type Stage } from './board.ts'
+import { blockerAction, blockerLabel, isReady, cardLine, cardTime, cardsByStage, heavyBefore, madeIn, madeLine, minutesWords, outsideWords, placeOf, planWords, positionIn, sizeWords, stagesFor, usedWords, weightOf, type Board, type BoardCard, type Stage } from './board.ts'
 
 const now = Date.parse('2026-12-27T10:00:00Z')
 const GB = 2 ** 30
@@ -100,4 +100,15 @@ test('changes wait only for another heavy card, and only when this one is not li
   assert.equal(heavyBefore(board, card('a', 'progress', { heavy: true })), null)
   assert.equal(heavyBefore(board, card('h', 'review', { heavy: true })), null)
   assert.equal(heavyBefore(board, undefined), null)
+})
+
+test('distinguishes real questions, failed work and reviews, and respects server readiness', () => {
+  const c = card('c', 'progress', { state: 'needs', blocker: { kind: 'question', text: 'Which folder?' } })
+  assert.equal(cardLine(c), 'Which folder?')
+  assert.equal(blockerAction(c), 'Answer')
+  assert.equal(blockerAction({ ...c, blocker: null }), 'Open chat')
+  const failed = { ...c, blocker: { kind: 'failure', text: 'Usage limit' } }
+  assert.equal(blockerLabel(failed), 'Stopped')
+  assert.equal(blockerAction(failed), 'Recovery')
+  assert.equal(isReady(card('q', 'assigned', { ...planned, ready: false })), false)
 })

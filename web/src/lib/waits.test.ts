@@ -22,3 +22,8 @@ test('warns only where the owner has to know', () => {
   assert.equal(waitTitle(wait), 'The full render')
   assert.notEqual(waitTitle({ ...wait, own: true, what: '' }), '')
 })
+
+test('a retry reports progress and the reason it stopped', () => {
+  assert.equal(waitNote({ ...wait, status: 'failed', detail: 'Usage limit' }), 'Usage limit')
+  assert.equal(waitNote({ ...wait, status: 'woken', waking: true }), 'Waking…')
+})

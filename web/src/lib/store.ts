@@ -603,7 +603,13 @@ export class Store {
 
   private pushLive() {
     const live: Record<string, LiveInfo> = {}
-    this.liveTasks.forEach((t, id) => { live[id] = { activity: t.activity, since: t.since, kind: t.waiting ? 'needs' : t.kind, steps: t.tools.size } })
+    this.liveTasks.forEach((t, id) => {
+      const pending = (x: { session_id: string; status: string }) => x.session_id === id && x.status === 'pending'
+      const approval = this.state.approvals.find(pending)
+      const reason = approval ? `Needs your OK: ${approval.tool?.title ?? 'a tool'}`
+        : this.state.asks.find(pending)?.question || this.state.secrets.find(pending)?.reason
+      live[id] = { activity: reason || t.activity, since: t.since, kind: reason || t.waiting ? 'needs' : t.kind, steps: t.tools.size }
+    })
     this.set({ live })
   }
 

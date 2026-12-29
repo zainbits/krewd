@@ -161,6 +161,18 @@ export function Chat({ id }: { id: string }) {
     chatTop.settled(el)
   }
   useLayoutEffect(follow)
+  const blocker = card?.state === 'needs' ? card.blocker : null
+  const focused = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    if (!blocker?.id || blocker.kind === 'secret' || chat?.loading || focused.current === blocker.id) return
+    const key = (blocker.kind === 'approval' ? 'approval-' : 'ask-') + blocker.id
+    const row = document.getElementById(key)
+    if (row && scroller.current?.contains(row)) {
+      focused.current = blocker.id
+      atBottom.current = false
+      row.scrollIntoView({ block: 'center' })
+    }
+  }, [blocker, chat?.loading, shown])
   useEffect(() => {
     const el = scroller.current
     if (!el) return
@@ -274,6 +286,8 @@ export function Chat({ id }: { id: string }) {
       <div className="composer-dock" ref={dock}>
       <div className="dock-stack">
         {!phone && panel}
+        {blocker && !blocker.id && ['question', 'review'].includes(blocker.kind) && !full &&
+          <div className="notice" style={{ maxHeight: '20vh', overflow: 'auto', whiteSpace: 'pre-wrap' }}>{blocker.text}</div>}
         {linkedNow && !full && <LinkedPill linked={linkedNow} engines={engines} onClick={openLinked} />}
         {!slot.panel && size === 'auto' && <PlanWarning plan={plan} open={() => slot.open('agent')} />}
         {editing && edited && <div className="dock-box"><Composer

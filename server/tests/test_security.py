@@ -828,3 +828,18 @@ async def test_a_paired_browser_adds_a_security_key_passkey_and_a_phone_moves_to
         assert r.status_code == 200 and r.json()["phones_removed"] == [browser.id], r.text
     async with lan(web_app) as c:
         assert (await session(c, phone, pin)).status_code == 200
+
+
+async def test_resolving_one_question_keeps_the_other_in_session_state(hub, app):
+    pin = tls.pin(hub.settings.tls_cert)
+    async with lan(app, SETUP) as c:
+        session = (await pair(c, FakePhone(), FakeKey(), pin, first=True)).json()["session"]
+    token = hub.settings.token_file.read_text().strip()
+    chat = await hub.create_session("questions", "fake")
+    async with local(app, token) as agent, lan(app, session) as phone:
+        one, two = [(await agent.post("/api/asks", json={"question": q, "session_id": chat["id"]})).json()
+                    for q in ("First?", "Second?")]
+        assert (await phone.post(f"/api/asks/{one['id']}/answer", json={"text": "ok"})).is_success
+        sessions = (await phone.get("/api/snapshot")).json()["sessions"]
+        assert next(s for s in sessions if s["id"] == chat["id"])["actions"] == [
+            {"kind": "question", "id": two["id"], "text": "Second?"}]

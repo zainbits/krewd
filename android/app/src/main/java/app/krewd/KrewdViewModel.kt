@@ -1350,6 +1350,20 @@ class KrewdViewModel(private val app: Application) {
     }
 
     private fun pushLive() {
+        // Resolving one request must not hide another one on the same turn.
+        val current = _state.value
+        for ((id, task) in live) {
+            val reason = current.approvals.firstOrNull { it.sessionId == id && it.pending }?.let { "Needs your OK: ${it.title}" }
+                ?: current.asks.firstOrNull { it.sessionId == id && it.pending }?.question
+                ?: current.secrets.firstOrNull { it.sessionId == id && it.pending }?.reason
+            if (reason != null) {
+                task.waiting = true
+                task.activity = reason
+            } else if (task.waiting && current.session(id)?.status != "waiting") {
+                task.waiting = false
+                task.activity = "Continuing"
+            }
+        }
         val now = live.mapValues { (_, t) -> LiveInfo(t.activity, t.since, if (t.waiting) "needs" else t.kind, t.toolIds.size) }
         _state.update { it.copy(live = now) }
     }
@@ -1798,6 +1812,23 @@ class KrewdViewModel(private val app: Application) {
     fun cancelWait(wait: Wait) = act { client ->
         client.cancelWait(wait.id)
         if (!wait.failed) _state.update { it.copy(message = "Krewd no longer waits for it. The job itself goes on.") }
+    }
+
+    fun resetWait(wait: Wait) = act { client ->
+        client.rawCall("POST", "/api/waits/${wait.id}/reset", JSONObject(), readTimeoutMs = 105_000)
+    }
+
+    fun openBlocker(card: BoardCard) {
+        val id = card.sessionId ?: return openCard(card.id)
+        openSession(id)
+        val key = card.blockId?.let { ref ->
+            when (card.blockKind) {
+                "secret" -> null
+                "approval" -> "approval-$ref"
+                else -> "ask-$ref"
+            }
+        }
+        _state.update { it.copy(chatFocus = key) }
     }
 
     fun wakeWait(wait: Wait) = act { client -> client.wakeWait(wait.id) }

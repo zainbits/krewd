@@ -69,6 +69,8 @@ THREAD_MAX = 60
 FILES_MAX = 20
 
 CARD_SQL = """select c.*, s.engine as chat_engine, s.status as chat_status, p.name as project, f.title as from_title,
+       (select a.id from approvals a where a.session_id=c.session_id and a.status='pending'
+        order by a.created_at limit 1) as approval_id,
        exists(select 1 from messages m where m.session_id = c.session_id and m.state = 'parked') as parked
    from board_cards c left join sessions s on s.id = c.session_id
         left join projects p on p.id = c.project_id and p.deleted_at is null
@@ -293,6 +295,15 @@ class BoardMixin:
             return "needs"
         return c["state"]
 
+    def _blocker(self, c):
+        if self._state(c) != "needs":
+            return None
+        if c["approval_id"]:
+            return {"kind": "approval", "id": str(c["approval_id"]), "text": "Review the pending approval"}
+        if c["session_id"] and (actions := self.owner_actions(c["session_id"])):
+            return actions[0]
+        return c["blocker"] or {"kind": "review", "text": c["line"] or "Check the last reply"}
+
     def card_json(self, c: Any) -> dict[str, Any]:
         def iso(value: datetime | None) -> str | None:
             return value.isoformat() if value else None
@@ -301,7 +312,7 @@ class BoardMixin:
             "id": str(c["id"]), "title": c["title"], "idea": c["idea"], "files": c["files"] or [], "prompt": c["prompt"],
             "prompt_state": c["prompt_state"], "guessed": c["guessed"], "project": c["project"],
             "project_id": str(c["project_id"]) if c["project"] else None, "project_locked": c["project_locked"],
-            "stage": c["stage"], "ready": ready(c),
+            "stage": c["stage"], "ready": ready(c), "blocker": self._blocker(c),
             "state": self._state(c), "line": c["line"], "position": c["position"], "by_owner": c["by_owner"],
             "urgent": c["urgent"], "need_ram": c["need_ram"], "need_vram": c["need_vram"], "minutes": c["minutes"],
             "heavy": heavy(c) if c["heavy"] is not None or c["planned_at"] else None,
@@ -339,7 +350,7 @@ class BoardMixin:
                               "max": context.MOST, "supported": self._manager_window(engine.id) is not None},
             "wakes": self.board["wakes"], "wakes_today": wakes_today,
             "session_id": str(self.board["session_id"]) if manager else None,
-            "status": "working" if working else "asleep", "sweeping": working and await self._sweeping(),
+            "status": "working" if working else "failed" if manager and manager["status"] == "error" else "asleep", "sweeping": working and await self._sweeping(),
             "usage": manager["usage"] if manager else None,
             "swept_at": self.board["swept_at"].isoformat() if self.board["swept_at"] else None,
             "note": self._board_note(rows, blocked, working), "problem": self.board_problem,
@@ -370,7 +381,10 @@ class BoardMixin:
     def _board_note(self, rows: list[Any], blocked: Any, working: bool) -> str:
         """The one line at the top of the board."""
         if blocked:
-            return f"“{blocked['title']}” needs you. Nothing else starts by itself until you answer or pause it."
+            kind = self._blocker(blocked)["kind"]
+            action = {"question": "needs your answer", "approval": "needs your approval", "failure": "stopped",
+                      "interrupted": "was interrupted", "review": "needs you to review its last reply"}.get(kind, "needs your attention")
+            return f"“{blocked['title']}” {action}. Automatic starts are on hold."
         new = [c for c in rows if c["stage"] == "assigned" and not c["planned_at"] and not c["asks"]]
         asks = [c for c in rows if c["stage"] == "assigned" and (c["asks"] or c["prompt_state"] == "check")]
         parts = []
@@ -449,6 +463,7 @@ class BoardMixin:
 
     async def owner_question(self, session_id: uuid.UUID) -> None:
         """A chat asks the owner something, or was answered (api.py): its card needs them, or goes on."""
+        await self.emit_session(session_id)
         rt = self.runtimes.get(session_id)
         if rt and rt.card:
             await self.card_changed(rt.card.id)
@@ -657,6 +672,8 @@ class BoardMixin:
         return await self.board_get(card_id)
 
     async def _card_set(self, card_id: uuid.UUID, **sets: Any) -> None:
+        if sets.get("state") in ("stopping", "running", "background"):
+            sets["blocker"] = None
         if not sets:
             return
         names = ", ".join(f"{k} = ${i}" for i, k in enumerate(sets, 2))
@@ -721,6 +738,7 @@ class BoardMixin:
                         **sets: Any) -> None:
         """Move a card, with other changes in the same step; the time it was in progress is added up, and its place and
         marks start over."""
+        sets.setdefault("blocker", None)
         sets.setdefault("by_owner", False)
         if stage != "assigned":
             sets.setdefault("came_from", None)
@@ -1181,7 +1199,7 @@ class BoardMixin:
             self._note_back(c)
             await self._to_stage(c["id"], "progress", state="running", line="Working")
         else:
-            line = {"starting": "Working", "needs": "Going on after your answer"}.get(c["state"])
+            line = {"starting": "Working", "needs": "Resuming"}.get(c["state"])
             await self._card_set(c["id"], state="running", **({"line": line} if line else {}))
         if rt.card.back and not rt.card.back.since:
             rt.card.back.since = int(time.clock_gettime(time.CLOCK_BOOTTIME) * os.sysconf("SC_CLK_TCK"))
@@ -1215,10 +1233,10 @@ class BoardMixin:
             return True
         if stop_reason == "error":
             error = one_line(rt.last_error or "It stopped with an error")
-            await self._card_set(c["id"], state="needs", line=error)
+            await self._card_set(c["id"], state="needs", line=error, blocker={"kind": "failure", "text": error})
             await self.card_changed(c["id"])
             await self._alert_chat(rt.id, "error", "action", "Stopped: {title}", with_cards(error, made))
-            if self.board["wakes"]:
+            if self.board["wakes"] and not self.board_problem:
                 await self._ask_manager("failed", say.FAILED.format(title=c["title"], id=str(c["id"])[:8], error=error), c["id"])
             return True
         if rt.card.done is not None:
@@ -1242,9 +1260,12 @@ class BoardMixin:
             await self.card_changed(c["id"])
             return False  # the ordinary alert of a reply
         line = one_line(rt.card.question or preview or "It stopped without saying it is done")
-        await self._card_set(c["id"], state="needs", line=line)
+        kind = "question" if rt.card.question else "review"
+        await self._card_set(c["id"], state="needs", line=line,
+                             blocker={"kind": kind, "text": rt.card.question or line})
         await self.card_changed(c["id"])
-        await self._alert_chat(rt.id, "finished", "action", "Needs you: {title}", with_cards(line, made))
+        title = "Needs you: {title}" if rt.card.question else "Check progress: {title}"
+        await self._alert_chat(rt.id, "finished", "action", title, with_cards(line, made))
         return True
 
     async def _note_use(self, card_id: uuid.UUID) -> None:
@@ -1263,7 +1284,7 @@ class BoardMixin:
         running = await self._rows("progress")
         waiting = [r for r in await self._rows("assigned") if ready(r)]
         blocked = self._automatic_block(running)
-        if self.board["wakes"] and waiting and not blocked and c["stage"] == "review":
+        if self.board["wakes"] and waiting and not blocked and not self.board_problem and c["stage"] == "review":
             self.board_deciding = time.monotonic()
             if await self._ask_manager("finished", say.FINISHED.format(title=c["title"], id=str(card_id)[:8]), card_id):
                 return
@@ -1298,6 +1319,10 @@ class BoardMixin:
             # A sweep or a stop list says so on the screen it was asked from.
             if kind not in ("sweep", "stop") and self.board_problem != before:
                 await self._tell_owner("board", "The manager cannot run", problem, card_id)
+            return False
+        if kind in ("failed", "finished") and self.board["session_id"] and await self.pool.fetchval(
+                "select 1 from waits where session_id=$1 and recovery is not null and status in ('failed','waiting','firing','woken')",
+                self.board["session_id"]):
             return False
         chat = await self._manager_chat()
         await self.send(chat, text, delivery="queue", purpose="manager",
@@ -1532,7 +1557,7 @@ class BoardMixin:
         if not text:
             raise Invalid("say it in one line")
         if action == "needs":
-            card.question, card.done = text, None
+            card.question, card.done = a["text"].strip()[:4000], None
             return {"text": "Noted. Ask it in your reply too, then end your turn."}
         if action == "wait":
             card.waits, card.done = text, None
@@ -1721,7 +1746,8 @@ class BoardMixin:
             elif c["state"] == "stopping":
                 await self._to_stage(c["id"], "paused", first=True, line="Stopped; Krewd restarted meanwhile")
             elif c["session_id"] in interrupted or (c["state"] in ("starting", "running") and not queued):
-                await self._card_set(c["id"], state="needs", line="Krewd restarted while it worked. Tell it to go on, or pause it.")
+                await self._card_set(c["id"], state="needs", line="Krewd restarted while it worked.",
+                                     blocker={"kind": "interrupted", "text": "Check progress before resuming."})
         await self.pool.execute(
             """update messages set meta = meta || '{"over": true}' where purpose = 'manager' and state = 'delivered'
                and meta->>'over' is null""")

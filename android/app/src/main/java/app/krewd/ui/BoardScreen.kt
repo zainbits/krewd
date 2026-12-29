@@ -301,7 +301,16 @@ fun BoardScreen(state: UiState, viewModel: KrewdViewModel, padding: PaddingValue
                     }
                 },
             ) {
-                item(key = "memory") { MemoryCard(state.boardResources, board, onManager = { ui.sheet = BoardSheet.Manager }) }
+                item(key = "memory") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MemoryCard(state.boardResources, board, onManager = { ui.sheet = BoardSheet.Manager })
+                        state.waits.firstOrNull { it.manager && it.sessionId == board.sessionId }?.let { w ->
+                            WaitCard(w, "Board manager", groupShape(0, 1), now, online,
+                                onOpen = { viewModel.openSession(w.sessionId) }, onCancel = { viewModel.cancelWait(w) },
+                                onWake = { viewModel.wakeWait(w) }, onReset = { viewModel.resetWait(w) })
+                        }
+                    }
+                }
                 item(key = "chips") { StageChips(stages, onPick = jump) }
                 if (state.cards.isEmpty()) item(key = "empty") {
                     Text(
@@ -349,7 +358,7 @@ fun BoardScreen(state: UiState, viewModel: KrewdViewModel, padding: PaddingValue
                                     starting = card.id in ui.starting,
                                     onClick = { viewModel.openCardOrChat(card) },
                                     onMenu = { hold.menu = card.id },
-                                    onAnswer = { card.sessionId?.let(viewModel::openSession) },
+                                    onAnswer = { viewModel.openBlocker(card) },
                                     onPause = { viewModel.pauseCard(card.id) },
                                 )
                             }
@@ -459,7 +468,7 @@ private fun MemoryCard(use: BoardResources?, board: Board, onManager: () -> Unit
     }
 }
 
-internal fun managerFace(board: Board) = if (board.sweeping || board.working) FaceState.Thinking else FaceState.Idle
+internal fun managerFace(board: Board) = if (board.failed) FaceState.Error else if (board.sweeping || board.working) FaceState.Thinking else FaceState.Idle
 
 private fun managerLine(board: Board) = if (board.sweeping) "Sweeping the board: planning the new cards and their order." else if (board.working) "Thinking about the board…" else board.note
 
@@ -559,7 +568,7 @@ private fun CardRow(
                 CardChips(card, Modifier.padding(top = 7.dp), links = boardLinks(card, state))
                 if (card.stage == Stage.Progress && card.progress != null) ProgressLine(card.progress / 100f, Modifier.padding(top = 9.dp, end = 40.dp))
                 if (card.needsYou) Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = onAnswer, colors = ButtonDefaults.buttonColors(containerColor = krewd.needs, contentColor = krewd.onNeeds)) { Text("Answer") }
+                    Button(onClick = onAnswer, colors = ButtonDefaults.buttonColors(containerColor = krewd.needs, contentColor = krewd.onNeeds)) { Text(card.action) }
                     FilledTonalButton(onClick = onPause) { Text("Pause it") }
                 }
             }
@@ -593,7 +602,7 @@ internal fun CardChips(card: BoardCard, modifier: Modifier = Modifier, page: Boo
     val open = card.stage == Stage.Assigned || card.stage == Stage.Backlog
     val chips = buildList {
         if (!page && card.urgent && card.stage != Stage.Done && card.stage != Stage.Review) add(Triple("Urgent", colors.errorContainer, colors.onErrorContainer))
-        if (card.needsYou) add(Triple("Needs you", krewd.needsContainer, krewd.needs))
+        if (card.needsYou) add(Triple(if (card.blockKind in listOf("failure", "interrupted")) "Stopped" else if (card.blockKind == "review") "Check progress" else "Needs you", krewd.needsContainer, krewd.needs))
         if (!page) card.project?.let { add(Triple(it, colors.surfaceContainerHighest, colors.onSurfaceVariant)) }
         if (card.stage != Stage.Done && card.stage != Stage.Review) card.weight?.let {
             add(if (card.heavy == true) Triple(it, krewd.needsContainer, krewd.needs) else Triple(it, krewd.ok.copy(alpha = 0.16f), krewd.ok))

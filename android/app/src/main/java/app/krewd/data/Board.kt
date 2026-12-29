@@ -59,11 +59,22 @@ data class BoardCard(
     /** The chat whose agent added it, while that chat is there. */
     val fromChat: CardRef? = null,
     val createdAt: String = "",
+    val blockKind: String? = null,
+    val blockText: String? = null,
+    val blockId: String? = null,
+    val serverReady: Boolean? = null,
 ) {
+    val action get() = when (blockKind) {
+        "question" -> "Answer"
+        "approval" -> "Review"
+        "secret", "location", "phone" -> "Open request"
+        "failure", "interrupted" -> "Recovery"
+        else -> "Open chat"
+    }
     val needsYou: Boolean get() = state == "needs"
     val toCheck: Boolean get() = promptState == "check"
     /** The server starts it by itself once it is its turn. */
-    val ready: Boolean get() = planned && !toCheck && !asks
+    val ready: Boolean get() = serverReady ?: (planned && !toCheck && !asks)
 
     /** "Heavy · GPU + RAM", "Light", or null while it is not planned. */
     val weight: String? get() = when (heavy) {
@@ -88,6 +99,10 @@ data class BoardCard(
             guessed = o.optStringOrNull("guessed").orEmpty(),
             project = o.optStringOrNull("project"),
             stage = Stage.of(o.optString("stage")),
+            blockKind = o.optJSONObject("blocker")?.optStringOrNull("kind"),
+            blockText = o.optJSONObject("blocker")?.optStringOrNull("text"),
+            blockId = o.optJSONObject("blocker")?.optStringOrNull("id"),
+            serverReady = if (o.has("ready")) o.optBoolean("ready") else null,
             state = o.optStringOrNull("state"),
             line = o.optStringOrNull("line").orEmpty(),
             position = o.optDouble("position", 0.0),
@@ -182,6 +197,7 @@ data class Board(
     /** When a running card should end, and an assigned one start (ISO times by card id). */
     val times: Map<String, String>,
     val projects: List<String>,
+    val failed: Boolean = false,
 ) {
     /** How full the manager's context is, 0 to 1. */
     val context: Float? get() = if (used != null && size != null && size > 0) (used.toFloat() / size).coerceIn(0f, 1f) else null
@@ -201,7 +217,7 @@ data class Board(
                 limitMax = limit.optLong("max"), limitSupported = limit.optBoolean("supported"),
                 wakes = o.optBoolean("wakes"), wakesToday = o.optInt("wakes_today"),
                 sessionId = o.optStringOrNull("session_id"),
-                working = o.optString("status") == "working", sweeping = o.optBoolean("sweeping"),
+                failed = o.optString("status") == "failed", working = o.optString("status") == "working", sweeping = o.optBoolean("sweeping"),
                 used = usage?.optLongOrNull("used"), size = usage?.optLongOrNull("size"),
                 sweptAt = o.optStringOrNull("swept_at"),
                 note = listOfNotNull(o.optStringOrNull("note")).joinToString(" "),
@@ -334,6 +350,7 @@ fun cardTime(card: BoardCard, times: Map<String, String>, now: Instant = Instant
 
 /** The line under a card's title. */
 fun cardLine(card: BoardCard, blocked: CardRef?): String = when {
+    card.needsYou && !card.blockText.isNullOrBlank() -> card.blockText
     card.stage == Stage.Assigned && card.asks -> card.thread.lastOrNull { it.by == "manager" }?.text ?: "The manager asked you something"
     card.stage == Stage.Assigned && card.toCheck -> "Check the prompt, then it can start"
     card.stage == Stage.Assigned && blocked != null && card.ready -> "Waits for “${blocked.title}”, which needs you"

@@ -60,10 +60,13 @@ private fun Words(wait: Wait, chat: String?, now: Instant, modifier: Modifier = 
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Actions(wait: Wait, online: Boolean, onCancel: () -> Unit, onWake: () -> Unit) {
-    if (wait.own) return
+private fun Actions(wait: Wait, online: Boolean, onCancel: () -> Unit, onWake: () -> Unit, onReset: () -> Unit) {
+    if (wait.own || wait.waking) return
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)) {
         TextButton(onClick = onCancel, enabled = online) { Text(if (wait.failed) "Dismiss" else "Cancel") }
+        if (wait.failed && (wait.recovery == "quota" || wait.recovery == null)) {
+            TextButton(onClick = onReset, enabled = online) { Text("Wake at reset") }
+        }
         FilledTonalButton(onClick = onWake, enabled = online) { Text("Wake now") }
     }
 }
@@ -72,12 +75,12 @@ private fun Actions(wait: Wait, online: Boolean, onCancel: () -> Unit, onWake: (
 @Composable
 internal fun WaitCard(
     wait: Wait, chat: String, shape: RoundedCornerShape, now: Instant, online: Boolean,
-    onOpen: () -> Unit, onCancel: () -> Unit, onWake: () -> Unit,
+    onOpen: () -> Unit, onCancel: () -> Unit, onWake: () -> Unit, onReset: () -> Unit,
 ) {
     Surface(onClick = onOpen, shape = shape, color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(start = 18.dp, end = 14.dp, top = 14.dp, bottom = if (wait.own) 14.dp else 8.dp)) {
             Words(wait, chat, now)
-            Actions(wait, online, onCancel, onWake)
+            Actions(wait, online, onCancel, onWake, onReset)
         }
     }
 }
@@ -86,7 +89,7 @@ internal fun WaitCard(
 @Composable
 internal fun WaitStrip(
     backdrop: GlassBackdrop, waits: List<Wait>, online: Boolean,
-    onCancel: (Wait) -> Unit, onWake: (Wait) -> Unit, modifier: Modifier = Modifier,
+    onCancel: (Wait) -> Unit, onWake: (Wait) -> Unit, onReset: (Wait) -> Unit, modifier: Modifier = Modifier,
 ) {
     val now by produceState(Instant.now()) {
         while (true) {
@@ -105,7 +108,7 @@ internal fun WaitStrip(
                         .padding(start = 13.dp, end = 10.dp, top = 10.dp, bottom = if (w.own) 10.dp else 4.dp),
                 ) {
                     Words(w, null, now)
-                    Actions(w, online, { onCancel(w) }, { onWake(w) })
+                    Actions(w, online, { onCancel(w) }, { onWake(w) }, { onReset(w) })
                 }
             }
         }

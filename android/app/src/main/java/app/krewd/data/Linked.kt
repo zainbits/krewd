@@ -14,7 +14,7 @@ fun linkedChats(chat: SessionInfo, sessions: List<SessionInfo>): List<LinkedChat
     sessions.filter { it.id != chat.id && ((it.parentId == chat.id && !it.archived) || (it.id in chat.waitingOn && it.id != chat.parentId)) }
         .map { s ->
             val state = when {
-                s.pendingApprovals > 0 || s.status == "waiting" -> LinkState.NeedsYou
+                s.hasOwnerAction || s.pendingApprovals > 0 || s.status == "waiting" -> LinkState.NeedsYou
                 s.status == "running" -> LinkState.Working
                 s.id in chat.waitingOn -> LinkState.Waiting
                 s.unread -> LinkState.Replied

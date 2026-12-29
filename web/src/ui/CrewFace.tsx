@@ -28,7 +28,7 @@ export function lookFor(engineId: string | null | undefined, engines: EngineInfo
 }
 
 export function faceOf(s: Session, live?: LiveInfo): FaceState {
-  if ((s.pending_approvals ?? 0) > 0 || s.status === 'waiting') return 'needs'
+  if (s.actions?.length || (s.pending_approvals ?? 0) > 0 || s.status === 'waiting') return 'needs'
   if (s.status === 'running') return live?.kind === 'read' ? 'reading' : live?.kind === 'write' ? 'writing' : live?.kind === 'needs' ? 'needs' : 'thinking'
   if (s.status === 'error') return 'error'
   return 'done'
@@ -37,7 +37,7 @@ export function faceOf(s: Session, live?: LiveInfo): FaceState {
 /** An agent's face across its chats: needs you beats working, working beats idle. */
 export function faceOfEngine(engineId: string, sessions: Session[], live: Record<string, LiveInfo>): FaceState {
   const mine = sessions.filter((s) => s.engine === engineId && !s.archived)
-  if (mine.some((s) => (s.pending_approvals ?? 0) > 0 || s.status === 'waiting')) return 'needs'
+  if (mine.some((s) => s.actions?.length || (s.pending_approvals ?? 0) > 0 || s.status === 'waiting')) return 'needs'
   const run = mine.find((s) => s.status === 'running')
   return run ? faceOf(run, live[run.id]) : 'idle'
 }

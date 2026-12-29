@@ -279,6 +279,14 @@ Card: `{id, title, idea, files, prompt, prompt_state (none|own|check|ok), guesse
 
 An agent in a sandbox without network (Codex's default mode) cannot reach Krewd from inside it: `krewd` then says so and tells the agent to ask for the command to run outside the sandbox.
 
+## Turn recovery
+
+Only a completed turn can finish a job successfully. Routine and reminder attempts have a durable dispatch payload until their message is stored. Restarting requeues an undelivered request by its existing ID. A delivered attempt that was interrupted needs review.
+
+Sessions expose `actions`, the pending questions and secret requests with their kind, ID and owner-facing text. Approvals retain their own pending list. Board cards expose `ready` and a nullable `blocker` with `kind`, `text` and an optional request `id`. Use Answer only for a question. A review has no answer form. A failed manager has status `failed` and its own wait on the board.
+
+Failed chats can offer a manual retry. A manager retry uses the original operation and card. Ordinary retries ask the agent to check previous results before continuing. Wait JSON adds `recovery` (failure kind), `detail`, `manager` and `waking`. A manual retry stays visible while queued or running. A new failure reports the latest reason. An owner can dismiss it or retry. No account changes happen automatically.
+
 ## Waits
 
 An agent that has long work running ends its turn, and Krewd wakes its chat when the work is over (`waits.py`): `krewd wait --for WHAT` with any of `--tmux SESSION` or `--pid N` (the programs that run now have to end; pinned by pid and start time, and a reboot counts as ended), `--file F` (it is there and no longer written to) and `--after 2h`; the first that happens ends the wait. `--max` (default 12 h, at most 7 days) wakes the chat in any case. `--expect` is only shown.
@@ -293,6 +301,7 @@ An agent that has long work running ends its turn, and Krewd wakes its chat when
 | GET | `/api/waits` | the list the apps show: failed ones, waiting ones (the soonest first), then the agents' own |
 | POST | `/api/waits` | `{session_id or agent_session, what, pids?, tmux?, file?, at?, expect_at?, until?}`; 201 with the wait. 422 when it is over already: the agent checks the result at once |
 | DELETE | `/api/waits/{id}` | cancel a waiting one, or drop a failed one; the program goes on |
+| POST | `/api/waits/{id}/reset` | Request one retry five seconds after the last exhausted subscription window resets. Returns `{at}`, or 409 if the time is unknown or the wait changed. |
 | POST | `/api/waits/{id}/wake` | wake the chat now |
 
 Wait: `{id, session_id, title (the chat's), what, programs, file, at, expect_at, until, status, reason, tries, created_at, updated_at, own}`. The snapshot has `waits`, and a `waits` event (no chat) carries the whole list each time it changes: `{waits: [...]}`.

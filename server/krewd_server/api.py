@@ -732,8 +732,15 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
 
     phones_ = Phones(save_phone_image, phones_changed)
     # A chat waiting for the owner's answer does not fold its browser view (hub._fold_views).
-    hub.owner_waits = lambda session_id: (any(r.session_id == session_id for r in secrets_.pending())
-                                          or any(a.session_id == session_id for a in asks_.pending()))
+    def owner_actions(sid):
+        # Expose only the reference and owner-facing prompt. Never include answers, commands or credentials.
+        return [{"id": str(r.id), "kind": "secret", "text": r.reason}
+                for r in secrets_.pending() if r.session_id == sid] + [
+                    {"id": str(a.id), "kind": "question" if a.kind == "text" else a.kind, "text": a.question}
+                    for a in asks_.pending() if a.session_id == sid]
+
+    hub.owner_actions = owner_actions
+    hub.owner_waits = lambda sid: bool(owner_actions(sid))
     app.state.security = security
 
     def principal_of(request: Request, authorization: str) -> Principal:
@@ -1946,6 +1953,10 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
     @app.post("/api/waits/{wait_id}/wake", dependencies=auth)
     async def wake_wait(wait_id: uuid.UUID) -> dict[str, Any]:
         return await hub.wake_now(wait_id)
+
+    @app.post("/api/waits/{wait_id}/reset", dependencies=auth)
+    async def wake_at_reset(wait_id: uuid.UUID) -> dict[str, Any]:
+        return await hub.schedule_recovery(wait_id)
 
     @app.websocket("/api/live")
     async def live(ws: WebSocket) -> None:

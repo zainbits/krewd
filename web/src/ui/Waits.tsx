@@ -13,7 +13,7 @@ import { Button } from './kit'
 
 function Actions({ wait }: { wait: Wait }) {
   const online = useStore((s) => s.connection.kind === 'online')
-  if (wait.own) return null
+  if (wait.own || wait.waking) return null
   const failed = wait.status === 'failed'
   const cancel = async () => {
     if (await store.request('Cancelling the wait', 'DELETE', `/api/waits/${wait.id}`) && !failed) store.toast('Krewd no longer waits for it. The job itself goes on.')
@@ -21,6 +21,8 @@ function Actions({ wait }: { wait: Wait }) {
   return (
     <div className="actions" onClick={(e) => e.stopPropagation()}>
       <Button variant="text" size="s" icon={<X />} disabled={!online} onClick={() => void cancel()}>{failed ? 'Dismiss' : 'Cancel'}</Button>
+      {failed && (!wait.recovery || wait.recovery === 'quota') &&
+        <Button variant="text" size="s" disabled={!online} onClick={() => void store.request('Scheduling retry', 'POST', `/api/waits/${wait.id}/reset`)}>Wake at reset</Button>}
       <Button size="s" icon={<BellSimpleRinging />} disabled={!online} onClick={() => void store.request('Waking the chat', 'POST', `/api/waits/${wait.id}/wake`)}>Wake now</Button>
     </div>
   )

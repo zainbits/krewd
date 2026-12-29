@@ -1,5 +1,8 @@
 package app.krewd.ui
 
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.activity.compose.BackHandler
 import androidx.compose.material3.LocalContentColor
@@ -575,11 +578,18 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel, boardUi: BoardUi = rem
                                     }
                                 }
                             }
+                            if (card?.needsYou == true && card.blockKind in listOf("question", "review") && card.blockId == null) {
+                                Text(card.blockText ?: card.line, style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp)
+                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh, RoundedCornerShape(16.dp))
+                                        .heightIn(max = 150.dp).verticalScroll(rememberScrollState()).padding(12.dp))
+                            }
                             val chatWaits = state.waits.filter { it.sessionId == session.id }
                             if (edited == null && chatWaits.isNotEmpty()) {
                                 WaitStrip(
                                     floatBackdrop, chatWaits, state.connection is app.krewd.Connection.Online,
-                                    onCancel = viewModel::cancelWait, onWake = viewModel::wakeWait,
+                                    onCancel = viewModel::cancelWait, onWake = viewModel::wakeWait, onReset = viewModel::resetWait,
                                     modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
                                 )
                             }

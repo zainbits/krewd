@@ -382,7 +382,7 @@ private fun ManagerSheet(state: UiState, board: Board, viewModel: KrewdViewModel
 
 /** "Asleep · swept at 14:10". */
 private fun managerStatus(board: Board): String {
-    val now = if (board.sweeping) "Sweeping the board" else if (board.working) "Working" else "Asleep"
+    val now = if (board.failed) "Stopped" else if (board.sweeping) "Sweeping the board" else if (board.working) "Working" else "Asleep"
     val at = board.sweptAt?.let { runCatching { java.time.OffsetDateTime.parse(it).atZoneSameInstant(java.time.ZoneId.systemDefault()) }.getOrNull() } ?: return "$now · not swept yet"
     val day = if (at.toLocalDate() == java.time.LocalDate.now()) "" else " on " + at.format(java.time.format.DateTimeFormatter.ofPattern("d MMM"))
     return "$now · swept at ${at.format(java.time.format.DateTimeFormatter.ofPattern("H:mm"))}$day"

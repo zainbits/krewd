@@ -290,3 +290,89 @@ async def test_spontaneous_turn_settles_its_injected_wake(hub):
     rt.turn_messages.append(mid)
     await hub._agent_turn_ended(rt, "end_turn")
     assert await status(hub, w) == "done" and not rt.turn_messages
+
+
+async def test_recovery_needs_one_explicit_wake_and_only_one_delivery(hub):
+    sid = await chat(hub)
+    await hub.offer_recovery(sid, "quota", "Usage limit")
+    [failed] = await hub.list_waits()
+    wid = uuid.UUID(failed["id"])
+    assert failed["recovery"] == "quota" and failed["status"] == "failed"
+    # The previous turn's end event can precede its final wait update.
+    previous = await hub.pool.fetchval("select id from messages where session_id=$1", sid)
+    await hub._waits_settled(sid, [previous], "end_turn", False)
+    assert await status(hub, failed) == "failed"
+    await asyncio.gather(hub.wake_now(wid), hub.wake_now(wid))
+    await settled(hub, failed)
+    assert len(await wakes(hub, sid)) == 1
+
+
+async def test_reset_wake_is_opt_in_and_waits_for_last_exhausted_window(hub, monkeypatch):
+    from unittest.mock import AsyncMock
+    sid = await chat(hub)
+    now = datetime.now(UTC)
+    await hub.offer_recovery(sid, "quota", "Usage limit")
+    [failed] = await hub.list_waits()
+    wid = uuid.UUID(failed["id"])
+    monkeypatch.setattr(hub, "plan_meter", AsyncMock(return_value={"windows": [
+        {"used_percent": 100, "resets_at": (now + timedelta(hours=i)).isoformat()} for i in [1, 2]]}))
+    await hub.schedule_recovery(wid)
+    await hub.fire_waits(now + timedelta(minutes=75))
+    assert not await wakes(hub, sid)
+    await hub.fire_waits(now + timedelta(minutes=125))
+    await settled(hub, failed)
+    assert len(await wakes(hub, sid)) == 1
+
+
+async def test_legacy_chat_error_offers_manual_recovery_until_dismissed(hub):
+    sid = await chat(hub)
+    await hub.pool.execute("update sessions set status='error' where id=$1", sid)
+    await hub.emit(sid, "error", {"message": "Usage limit reached."})
+    await hub.restore_failures()
+    [w] = await hub.list_waits()
+    assert w["recovery"] == "quota" and w["status"] == "failed"
+    await hub.fire_waits(datetime.now(UTC) + timedelta(hours=12))
+    assert not await wakes(hub, sid)
+    await hub.cancel_wait(uuid.UUID(w["id"]))
+    await hub.restore_failures()
+    assert not await hub.list_waits()
+
+
+async def test_wake_lost_ack_does_not_duplicate_or_stick(hub, monkeypatch):
+    sid = await chat(hub)
+    await hub.offer_recovery(sid, "quota", "Usage limit")
+    [w] = await hub.list_waits()
+    send = hub.send
+
+    async def lost(*args, **kwargs):
+        await send(*args, **kwargs)
+        raise RuntimeError("lost acknowledgement")
+
+    monkeypatch.setattr(hub, "send", lost)
+    await hub.wake_now(uuid.UUID(w["id"]))
+    await settled(hub, w)
+    assert len(await wakes(hub, sid)) == 1
+
+
+async def test_retry_that_fails_again_reports_the_latest_error(hub, monkeypatch):
+    from unittest.mock import AsyncMock
+    sid = await chat(hub)
+    await hub.offer_recovery(sid, "quota", "Usage limit")
+    [w] = await hub.list_waits()
+    monkeypatch.setattr(hub, "retry_prompt", AsyncMock(return_value=("wait", "crash", {})))
+    await hub.wake_now(uuid.UUID(w["id"]))
+    await settled(hub, w, "failed")
+    [again] = await hub.list_waits()
+    assert again["id"] == w["id"] and again["detail"] != "Usage limit" and not again["waking"]
+
+
+async def test_quota_without_reset_does_not_guess_a_time(hub, monkeypatch):
+    from unittest.mock import AsyncMock
+    from krewd_server.hub import Conflict
+    sid = await chat(hub)
+    await hub.offer_recovery(sid, "quota", "Usage limit")
+    [w] = await hub.list_waits()
+    monkeypatch.setattr(hub, "plan_meter", AsyncMock(return_value={"windows": [{"used_percent": 100, "resets_at": None}]}))
+    with pytest.raises(Conflict, match="No confirmed reset"):
+        await hub.schedule_recovery(uuid.UUID(w["id"]))
+    assert await status(hub, w) == "failed"

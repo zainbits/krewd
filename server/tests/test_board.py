@@ -104,6 +104,7 @@ async def test_a_turn_that_just_ends_needs_the_owner_and_nothing_else_starts(hub
     first = await planned(hub, "say hello")
     asked = await stage(hub, first, "progress", "needs")
     assert asked["line"] == "Hello world"
+    assert asked["blocker"] == {"kind": "review", "text": "Hello world"}
     second = await planned(hub, "the second")
     await hub._fill()
     assert (await hub.board_get(uuid.UUID(second["id"])))["stage"] == "assigned"
@@ -624,3 +625,24 @@ async def test_cards_from_before_find_the_chat_that_made_them(hub):  # noqa: F81
 async def test_every_automatic_start_waits_for_stopping_card(hub):
     assert hub._automatic_block([{"state": "stopping", "title": "Render"}]) == "Wait for “Render” to stop"
     assert not hub._automatic_block([])
+
+
+async def test_manager_recovery_preserves_original_operation(hub, machine):
+    await managing(hub, "sweep", text="pause crash")
+    async def failed():
+        return next((w for w in await hub.list_waits() if w["manager"]), None)
+    row = await until(failed)
+    assert (await hub.board_view())["board"]["status"] == "failed"
+    sid = uuid.UUID(row["session_id"])
+    info = (await hub._wait_row(uuid.UUID(row["id"])))["recovery"]
+    purpose, text, meta = await hub.retry_prompt(sid, info)
+    assert purpose == "manager" and meta["kind"] == "sweep" and "over" not in meta and "pause crash" in text
+    # A separate operation finishing must not swallow this failure.
+    await hub._waits_settled(sid, [uuid.uuid4()], "end_turn", False, "manager")
+    assert (await failed())["id"] == row["id"]
+    # Restore the same operation with the fake crash removed and verify the real delivery.
+    await hub.pool.execute("update messages set text='retry the sweep' where id=$1", uuid.UUID(info["origin"]))
+    await hub.wake_now(uuid.UUID(row["id"]))
+    await until(lambda: hub.pool.fetchval("select swept_at from board"))
+    await until(lambda: hub.pool.fetchval("select status='done' from waits where id=$1", uuid.UUID(row["id"])))
+    assert not await failed()

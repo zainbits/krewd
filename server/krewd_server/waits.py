@@ -64,6 +64,8 @@ def file_ready(path: str) -> bool:
 
 def due(w: Any, now: datetime, boot: str) -> str | None:
     """Why this wait is over, in words; None: it is not."""
+    if w.get("reason") == "reset":
+        return "the chosen reset time arrived" if w["at"] and w["at"] <= now else None
     if w["file"] and file_ready(w["file"]):
         return f"{w['file']} is there"
     if w["programs"]:
@@ -112,6 +114,9 @@ def programs_of(pids: list[int], tmux: str | None, agents: set[int]) -> list[dic
 def wait_json(w: Any) -> dict[str, Any]:
     iso = lambda v: v.isoformat() if v else None  # noqa: E731
     return {"id": str(w["id"]), "session_id": str(w["session_id"]), "title": w["title"] if "title" in w.keys() else None,
+            "recovery": (w["failure"] or w["recovery"] or {}).get("kind"),
+            "detail": (w["failure"] or w["recovery"] or {}).get("detail"),
+            "manager": bool((w["recovery"] or {}).get("manager")), "waking": w["status"] in ("firing", "woken"),
             "what": w["what"], "programs": w["programs"], "file": w["file"], "at": iso(w["at"]), "expect_at": iso(w["expect_at"]),
             "until": iso(w["until"]), "status": w["status"], "reason": w["reason"], "tries": w["tries"],
             "created_at": iso(w["created_at"]), "updated_at": iso(w["updated_at"]), "own": False}
@@ -120,6 +125,8 @@ def wait_json(w: Any) -> dict[str, Any]:
 class WaitsMixin:
     def _waits_init(self) -> None:
         self.waits_poke = asyncio.Event()
+        self.fire_lock = asyncio.Lock()
+        self.wait_publish_lock = asyncio.Lock()
         self.waits_loop: asyncio.Task | None = None
         self.waits_own: list[dict[str, Any]] = []  # what agents wait for by themselves
         self.waits_look_at: float | None = None  # when to look at those again (loop time)
@@ -173,28 +180,34 @@ class WaitsMixin:
         """What the owner sees: open waits and failed ones, the soonest first, then what agents wait for themselves."""
         rows = await self.pool.fetch(
             """select w.*, s.title from waits w join sessions s on s.id = w.session_id
-               where w.status in ('waiting', 'failed')
+               where w.status in ('waiting', 'failed') or
+                     (w.status in ('firing','woken') and (w.recovery is not null or w.reason in ('reset','the owner woke you')))
                order by w.status = 'waiting', coalesce(w.expect_at, w.at) nulls last, w.created_at""")
         return [*(wait_json(r) for r in rows), *self.waits_own]
 
     async def waits_changed(self) -> None:
         """Tell the apps, when the list is another one."""
+        async with self.wait_publish_lock:
+            await self._publish_waits()
+
+    async def _publish_waits(self) -> None:
         waits = await self.list_waits()
         if waits == self.waits_sent:
             return
-        self.waits_sent = waits
         seq = await self.emit(None, "waits", {"waits": waits})
+        self.waits_sent = waits
         await self.pool.execute("delete from events where session_id is null and kind = 'waits' and seq < $1", seq)
 
     async def has_waits(self, session_id: uuid.UUID) -> str | None:
         """What this chat waits for through Krewd (or is being woken for)."""
         return await self.pool.fetchval(
-            """select what from waits where session_id = $1 and status in ('waiting', 'firing') order by created_at limit 1""", session_id)
+            """select what from waits where session_id = $1 and status in ('waiting', 'firing') and reason is distinct from 'reset'
+               and recovery is null order by created_at limit 1""", session_id)
 
     async def cancel_waits_of(self, session_id: uuid.UUID) -> None:
         """The chat was stopped with everything it had started (a paused card): nothing may start it again."""
         await self.pool.execute("""update waits set status = 'cancelled', updated_at = now()
-                                   where session_id = $1 and status in ('waiting', 'firing')""", session_id)
+                                   where session_id = $1 and (status in ('waiting', 'firing') or (status='failed' and recovery is not null))""", session_id)
         await self.waits_changed()
 
     def look_at_own_waits(self, soon: float = OWN_AFTER) -> None:
@@ -212,6 +225,7 @@ class WaitsMixin:
         await self.pool.execute(
             """update waits set status = 'firing', message_id = $2, reason = 'the owner woke you', updated_at = now()
                where id = $1 and status in ('waiting', 'failed')""", wid, uuid.uuid4())
+        await self.waits_changed()
         await self.fire_waits()
         return wait_json(await self._wait_row(wid))
 
@@ -243,10 +257,17 @@ class WaitsMixin:
 
     async def fire_waits(self, now: datetime | None = None) -> int:
         """Look at every wait once and wake the chats whose wait is over."""
-        now, boot = now or datetime.now(UTC), boot_id()
+        async with self.fire_lock:
+            return await self._fire_claimed(now or datetime.now(UTC))
+
+    async def _fire_claimed(self, now: datetime) -> int:
+        boot = boot_id()
         over: dict[uuid.UUID, list[tuple[uuid.UUID, str]]] = {}
         for w in await self.pool.fetch("select * from waits where status = 'waiting'"):
-            if reason := due(w, now, boot):
+            if w["reason"] == "reset" and w["at"] and w["at"] <= now:
+                await self.pool.execute("""update waits set status='firing', message_id=$2, updated_at=now()
+                                          where id=$1 and status='waiting'""", w["id"], uuid.uuid4())
+            elif reason := due(w, now, boot):
                 over.setdefault(w["session_id"], []).append((w["id"], reason))
         for ends in over.values():
             message_id = uuid.uuid4()
@@ -259,33 +280,60 @@ class WaitsMixin:
             groups.setdefault((w["session_id"], w["message_id"]), []).append(w)
         for (session_id, message_id), ws in groups.items():
             try:
-                await self.send(session_id, wake_text(ws), purpose="wait", client_id=f"wait:{message_id}", message_id=message_id,
-                                meta={"waits": [str(w["id"]) for w in ws]}, preview=f"Done waiting: {ws[0]['what']}")
+                recovery = ws[0]["recovery"]
+                purpose, text, meta = await self.retry_prompt(session_id, recovery) if recovery else ("wait", wake_text(ws), {})
+                await self.send(session_id, text, purpose=purpose, client_id=f"wait:{message_id}", message_id=message_id,
+                                delivery="queue" if recovery else None,
+                                meta={**meta, "waits": [str(w["id"]) for w in ws]},
+                                preview=("Resuming: " if recovery else "Done waiting: ") + ws[0]["what"])
+                # A crash after insert but before the worker was kicked must still lead to delivery.
+                if await self.pool.fetchval("select 1 from messages where id=$1 and state='queued'", message_id):
+                    self._kick(await self._runtime(session_id))
             except Exception:
-                log.exception("could not wake chat %s", session_id)  # still 'firing': the next look tries again
+                log.exception("could not wake chat %s", session_id)
+                # A failed acknowledgement after insertion is not a failed delivery. Reuse the saved ID.
+                state = await self.pool.fetchval("select state from messages where id=$1", message_id)
+                if state in ("queued", "steering", "delivered"):
+                    if state == "queued":
+                        self._kick(await self._runtime(session_id))
+                    await self.pool.execute("""update waits set status='woken',tries=tries+1,updated_at=now()
+                                               where message_id=$1 and status='firing'""", message_id)
+                    woken += 1
+                    continue
+                await self.pool.execute("""update waits set status='failed',reason='Could not deliver the wake-up',
+                                           failure='{"kind":"failure","detail":"Could not deliver the wake-up. Check the chat and try again."}',
+                                           updated_at=now() where message_id=$1 and status='firing'""", message_id)
                 continue
             await self.pool.execute("""update waits set status = 'woken', tries = tries + 1, updated_at = now()
                                        where message_id = $1 and status = 'firing'""", message_id)
             woken += 1
         # Settled here, not only when the turn ends: a turn may be over before its waits were marked woken.
-        await self.pool.execute(
+        cancelled = await self.pool.fetch(
             """update waits w set status = 'cancelled', updated_at = now() from messages m
-               where m.id = w.message_id and w.status = 'woken' and m.state in ('cancelled', 'withdrawn')""")
-        if groups:
+               where m.id = w.message_id and w.status = 'woken' and m.state in ('cancelled', 'withdrawn') returning w.id""")
+        if groups or cancelled:
             await self.waits_changed()
         await self.pool.execute("delete from waits where status in ('done', 'cancelled', 'failed') and updated_at < $1", now - KEEP)
         return woken
 
-    async def _waits_settled(self, session_id: uuid.UUID, message_ids: list[uuid.UUID], stop_reason: str, stopped: bool) -> None:
+    async def _waits_settled(self, session_id: uuid.UUID, message_ids: list[uuid.UUID], stop_reason: str, stopped: bool,
+                             purpose: str | None = None, error: str | None = None) -> None:
         """The turn that got these messages ended. `stopped`: the owner stopped it."""
         if (self.restarting or self.closing) and stop_reason != "end_turn":
             return  # Krewd's own restart ended the agent (Claude Code then says "cancelled"): told again after it
-        stop_reason = classify(stop_reason, stopped=stopped).stop
-        # A turn that went well also settles what failed before: the agent has those wake-ups in its history.
+        outcome = classify(stop_reason, error, stopped=stopped)
+        failed = outcome.stop == "error"
+        failure = {"kind": outcome.kind, "detail": " ".join(outcome.detail.split())[:320]} if failed else None
+        # Only an owner message delivered after this failure may settle it implicitly. An earlier
+        # turn may still be finishing its bookkeeping when a new recovery is created.
         changed = await self.pool.fetch(
-            """update waits set status = $3, updated_at = now() where session_id = $1 and
-                   (message_id = any($2::uuid[]) and status in ('firing', 'woken') or $4 and status = 'failed') returning id""",
-            session_id, message_ids, "failed" if stop_reason == "error" else "done", stop_reason == "end_turn")
+            """update waits set status = $3, failure=$5, updated_at = now() where session_id = $1 and
+                   (message_id = any($2::uuid[]) and status in ('firing','woken') or
+                    $4 and coalesce(recovery->>'manager','false') != 'true' and
+                    exists (select 1 from messages m where m.id=any($2::uuid[]) and m.purpose is null
+                            and m.delivered_at >= waits.updated_at) and
+                    (status='failed' or (status='waiting' and reason='reset'))) returning id""",
+            session_id, message_ids, "failed" if failed else "done", outcome.stop == "end_turn" and purpose is None, failure)
         if changed:
             await self.waits_changed()
 
@@ -296,7 +344,7 @@ class WaitsMixin:
                where w.status in ('firing', 'woken') and m.state = 'delivered'""")
         fresh: dict[uuid.UUID, uuid.UUID] = {}
         for w in cut:
-            if w["tries"] >= MAX_TRIES:
+            if w["recovery"] or w["reason"] in ("reset", "the owner woke you") or w["tries"] >= MAX_TRIES:
                 await self.pool.execute("update waits set status = 'failed', updated_at = now() where id = $1", w["id"])
                 continue
             await self.pool.execute(

@@ -78,7 +78,7 @@ fun lookFor(engineId: String?, engines: List<EngineInfo>): KrewdLook {
 
 /** The face a task's agent makes: needs you, the live activity while it runs, error, or done. */
 fun faceOf(session: SessionInfo, live: LiveInfo?): FaceState = when {
-    session.pendingApprovals > 0 || session.status == "waiting" -> FaceState.NeedsYou
+    session.hasOwnerAction || session.pendingApprovals > 0 || session.status == "waiting" -> FaceState.NeedsYou
     session.status == "running" -> when (live?.kind) {
         "read" -> FaceState.Reading
         "write" -> FaceState.Writing
@@ -92,7 +92,7 @@ fun faceOf(session: SessionInfo, live: LiveInfo?): FaceState = when {
 /** An agent's face across its tasks: needs you beats working, working beats idle. */
 fun faceOfEngine(engineId: String, sessions: List<SessionInfo>, live: Map<String, LiveInfo>): FaceState {
     val mine = sessions.filter { it.engine == engineId && !it.archived }
-    mine.firstOrNull { it.pendingApprovals > 0 || it.status == "waiting" }?.let { return FaceState.NeedsYou }
+    mine.firstOrNull { it.hasOwnerAction || it.pendingApprovals > 0 || it.status == "waiting" }?.let { return FaceState.NeedsYou }
     mine.firstOrNull { it.status == "running" }?.let { return faceOf(it, live[it.id]) }
     return FaceState.Idle
 }

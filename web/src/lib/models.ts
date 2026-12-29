@@ -48,6 +48,7 @@ export interface Session {
   pinned?: boolean
   archived?: boolean
   pending_approvals?: number
+  actions?: { id: string; kind: string; text: string }[]
   browser_tab?: BrowserTabRef | null
   /** The tab the chat's picture-in-picture shows, decided by the server (null: show nothing). */
   browser_view?: BrowserView | null
@@ -229,7 +230,11 @@ export interface Wait {
   what: string
   at?: string | null
   expect_at?: string | null
-  status: 'waiting' | 'failed'
+  status: 'waiting' | 'failed' | 'firing' | 'woken'
+  recovery?: string | null
+  waking?: boolean
+  manager?: boolean
+  detail?: string | null
   created_at: string
   own: boolean
 }

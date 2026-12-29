@@ -15,5 +15,6 @@ export const waitTitle = (w: Wait) => (w.own ? 'Something the agent watches itse
 
 /** What the owner has to know about it; null: nothing special. */
 export const waitNote = (w: Wait): string | null =>
-  w.status === 'failed' ? 'It is over, but the agent stopped with an error when Krewd woke it. Wake it again once that is fixed.'
+  w.waking ? 'Waking…'
+    : w.status === 'failed' ? w.detail || 'It is over, but the agent stopped with an error when Krewd woke it. Wake it again once that is fixed.'
     : w.own ? 'Krewd cannot wake this chat: the wait is lost if Krewd restarts.' : null

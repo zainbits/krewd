@@ -395,7 +395,7 @@ fun TasksScreen(
                     val wait = state.waits[i]
                     WaitCard(
                         wait, state.session(wait.sessionId)?.title ?: wait.chat ?: "Untitled", groupShape(i, state.waits.size), now, online,
-                        onOpen = { viewModel.openSession(wait.sessionId) }, onCancel = { viewModel.cancelWait(wait) }, onWake = { viewModel.wakeWait(wait) },
+                        onOpen = { viewModel.openSession(wait.sessionId) }, onCancel = { viewModel.cancelWait(wait) }, onWake = { viewModel.wakeWait(wait) }, onReset = { viewModel.resetWait(wait) },
                     )
                 }
             }

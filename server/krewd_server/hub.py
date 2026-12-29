@@ -46,6 +46,7 @@ from .profiles import (PRESETS, Gateways, ProfileError, check_gateway, set_key, 
 from .routines import Invalid
 from .reminders import RemindersMixin
 from .dispatch import DispatchMixin
+from .recovery import RecoveryMixin
 from .board import BoardMixin, CardChat, krewd_command, with_cards
 from .projects import ProjectsMixin
 from .chat_files import ChatFiles
@@ -410,7 +411,7 @@ def _tidy_notes(text: str) -> str:
     """Notes after a passage was replaced or removed: no runs of blank lines, no blank start or end."""
     return re.sub(r"\n{3,}", "\n\n", "\n".join(line.rstrip() for line in text.splitlines())).strip()
 
-class Hub(DispatchMixin, RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles, WaitsMixin):
+class Hub(RecoveryMixin, DispatchMixin, RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles, WaitsMixin):
     def __init__(self, settings: Settings, pool: asyncpg.Pool):
         self.settings = settings
         self.pool = pool
@@ -447,6 +448,7 @@ class Hub(DispatchMixin, RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles, W
         self.claude_cli_sync: asyncio.Task | None = None
         self.view_folder: asyncio.Task | None = None
         # Whether the owner has a question or secret of a chat to answer (api.py sets it): the fold clock waits.
+        self.owner_actions = lambda sid: []
         self.owner_waits: Callable[[uuid.UUID], bool] = lambda _session_id: False
         self.gateways = Gateways(settings.port)
         self.probe_failed: dict[str, float] = {}  # engine id -> when its last probe failed
@@ -492,6 +494,7 @@ class Hub(DispatchMixin, RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles, W
         await self._board_load()
         await self._recover()
         await self._waits_recover()
+        await self.restore_failures()
         await self._files_start()
         await self._recover_dispatches()
         # Messages stored before a restart still run, in order.
@@ -1332,6 +1335,7 @@ class Hub(DispatchMixin, RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles, W
         rt = self.runtimes.get(uuid.UUID(session["id"]))
         window = self._manager_window(session["engine"]) if session["manager"] else self.windows.get(session["engine"])
         session["usage"] = context.shown(session["usage"], window)
+        session["actions"] = self.owner_actions(uuid.UUID(session["id"]))
         session["browser_in_turn"] = bool(rt and rt.running and rt.turn_tabs)  # apps before 0.46
         session["browser_view"] = (
             {**rt.view, "live": bool(rt.running and rt.view_used and session["status"] == "running")}
@@ -2907,7 +2911,11 @@ class Hub(DispatchMixin, RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles, W
                 log.exception("turn failed for %s", rt.id)
                 rt.running = rt.waiting = False
                 await self._set_status(rt, "error")
-                await self._settle_returns(rt, "error", message["purpose"])
+                if rt.turn_messages:
+                    # Includes failures while preparing the prompt. A failed wake must remain retryable.
+                    rt.last_error = "Krewd could not finish the turn. Check the chat before retrying."
+                    await self.remember_failure(rt, classify("error", rt.last_error), message["purpose"], message["id"])
+                    await self._settle_returns(rt, "error", message["purpose"])
 
     async def _queued_with(self, rt: Runtime, first: asyncpg.Record) -> list[asyncpg.Record]:
         """The owner's other messages queued behind [first] (up to the first one of Krewd's own, such as a routine run
@@ -2991,7 +2999,7 @@ class Hub(DispatchMixin, RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles, W
             )
             if carry:
                 await self.pool.execute("update sessions set carry = null where id = $1", rt.id)
-            stop_reason = result.get("stopReason", "end_turn")
+            stop_reason = result.get("stopReason") or "error"
             usage = result.get("usage")
         except _Cancelled:
             stop_reason = "cancelled"
@@ -3066,6 +3074,7 @@ class Hub(DispatchMixin, RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles, W
         if message_id and purpose == "reminder":
             status = outcome.job_status
             await self._reminder_finished(message_id, status, rt.last_error or rt.assistant_text.strip() or None)
+        await self.remember_failure(rt, outcome, purpose, message_id)
         await self._settle_returns(rt, stop_reason, purpose)
         await self.emit_session(rt.id)
 
@@ -3589,7 +3598,7 @@ class Hub(DispatchMixin, RemindersMixin, BoardMixin, ProjectsMixin, ChatFiles, W
         ids, rt.turn_messages = rt.turn_messages, []
         if not ids:
             return
-        await self._waits_settled(rt.id, ids, stop_reason, rt.cancel_requested)
+        await self._waits_settled(rt.id, ids, stop_reason, rt.cancel_requested, purpose, rt.last_error)
         rows = await self.pool.fetch(
             """update messages set returned_at = now() where id = any($1::uuid[]) and return_to is not null
                    and returned_at is null returning return_to, meta""",

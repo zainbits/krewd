@@ -21,6 +21,10 @@ data class Wait(
     val failed: Boolean,
     val createdAt: String,
     val own: Boolean,
+    val recovery: String? = null,
+    val detail: String? = null,
+    val waking: Boolean = false,
+    val manager: Boolean = false,
 ) {
     /** "Expected 20:15, in 45 min"; "Since 18:21" when nobody knows how long it takes. */
     fun time(now: Instant = Instant.now()): String {
@@ -33,6 +37,11 @@ data class Wait(
 
     /** What the owner has to know about it; null: nothing special. */
     val note: String? get() = when {
+        waking -> "Waking… Waiting for the agent to respond."
+        recovery != null && !failed -> "One retry scheduled. Cancel to keep it stopped."
+        recovery == "quota" -> "Wake now after switching accounts, or schedule one retry at reset."
+        recovery == "login" -> "Sign in under Settings → Agents, then wake this chat."
+        recovery != null -> detail
         failed -> "It is over, but the agent stopped with an error when Krewd woke it. Wake it again once that is fixed."
         own -> "Krewd cannot wake this chat: the wait is lost if Krewd restarts."
         else -> null
@@ -49,6 +58,8 @@ data class Wait(
             failed = o.optString("status") == "failed",
             createdAt = o.optString("created_at"),
             own = o.optBoolean("own"),
+            recovery = o.optStringOrNull("recovery"), detail = o.optStringOrNull("detail"),
+            waking = o.optBoolean("waking"), manager = o.optBoolean("manager"),
         )
 
         private fun clock(iso: String, now: Instant): String {

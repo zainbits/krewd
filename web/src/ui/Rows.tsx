@@ -271,7 +271,7 @@ export function ChatRow({ item, busy, engines, live, last, local, awaiting }: { 
         </div>
       )
     case 'approval':
-      return <ApprovalCard approval={item.approval} engines={engines} compact />
+      return <div id={item.key}><ApprovalCard approval={item.approval} engines={engines} compact /></div>
     case 'chats':
       return <ChatChips chats={item.chats} />
     case 'files':
@@ -297,7 +297,7 @@ export function ChatRow({ item, busy, engines, live, last, local, awaiting }: { 
     case 'ask': {
       // Pending: answered right here. Done: the question and the answer stay in the chat.
       const pending = asks.find((x) => x.id === item.ask.id)
-      if (pending) return <AskCard ask={pending} engines={engines} inChat />
+      if (pending) return <div id={item.key}><AskCard ask={pending} engines={engines} inChat /></div>
       const a = item.ask
       return (
         <div className="ask-done">
