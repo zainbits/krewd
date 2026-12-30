@@ -239,7 +239,7 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel, boardUi: BoardUi = rem
     // A handed-back file whose full name shows in a card by its chip (long press).
     var peek by remember(state.openSessionId) { mutableStateOf<Pair<Attachment, androidx.compose.ui.geometry.Rect>?>(null) }
     val showPeek = remember { { f: Attachment, r: androidx.compose.ui.geometry.Rect -> peek = f to r } }
-    val filePlayer = rememberFilePlayer(state.openSessionId, viewModel::filePieces, viewModel::toast)
+    val filePlayer = rememberFilePlayer(state.openSessionId, viewModel::playSource, viewModel::toast)
     // This chat's sign-in requests, at the bottom of the chat (also under Needs you on the Krewd tab).
     val signIns = state.secrets.filter { it.pending && it.sessionId == session?.id }
     var filling by remember(state.openSessionId) { mutableStateOf<String?>(null) }
@@ -1197,6 +1197,7 @@ private fun ChatRow(
             if (pending != null) AskCard(pending, viewModel, RoundedCornerShape(20.dp)) else AskDoneRow(item.ask)
         }
         is TextItem -> if (item.isThought) ThoughtRow(item.key, item.text) else ReplyText(item, known, viewModel::openChatFrom, onJump)
+        is app.krewd.data.StorageItem -> StorageRow(item)
         is WorkItem -> WorkRow(item, busy, live = busy && last, viewModel::toolImage)
         // Outside a run only as an edit that shows its changes.
         is ToolItem -> if (item.showsDiff()) EditCard(item, busy, awaiting) else WorkRow(WorkItem("work-" + item.key, listOf(item)), busy, live = false, viewModel::toolImage)

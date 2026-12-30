@@ -1,8 +1,9 @@
-"""One-shot file commands for the paired Android app. Only a random job ID is broadcast."""
+"""Paired file commands and their owner-facing chat history."""
 from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 import uuid
 from pathlib import Path
 from typing import Literal
@@ -39,6 +40,15 @@ def relative(path: str, root: bool = False) -> str:
 def describe(path: Path) -> dict:
     with path.open("rb") as f:
         return {"size": path.stat().st_size, "sha256": hashlib.file_digest(f, "sha256").hexdigest()}
+
+
+log = logging.getLogger(__name__)
+
+ACTIONS = {
+    "put": ("Saving", "Saved and verified"),
+    "move": ("Moving", "Moved"),
+    "mkdir": ("Preparing folder", "Folder ready"),
+}
 
 
 class PhoneStorage:
@@ -92,13 +102,37 @@ class PhoneStorage:
         answer = asyncio.get_running_loop().create_future()
         claimed = asyncio.Event()
         self.job = {"id": job_id, "device": device, "command": command, "answer": answer, "claimed": claimed}
+        # Keep read-only checks silent. Only a phone destination and a short status belong in
+        # history. Never include directory listings, server paths, checksums or raw device errors.
+        activity = {"id": str(job_id), "path": command["path"], "op": body.op}
+        state, label = "failed", "Unconfirmed · Check the destination"
         try:
+            if body.op in ACTIONS:
+                await self.hub.emit(sid, "storage_activity", {**activity, "state": "running", "label": ACTIONS[body.op][0]})
             await self.hub.emit(sid, "storage_request", {"id": str(job_id)})
             await asyncio.wait_for(claimed.wait(), 20)
-            return await asyncio.wait_for(answer, 900)
+            result = await asyncio.wait_for(answer, 900)
+            if body.op in ACTIONS:
+                if result["ok"]:
+                    state, label = "done", ACTIONS[body.op][1]
+                else:
+                    label = {
+                        "Destination already exists": "Skipped · Already exists",
+                        "Not enough free space": "Insufficient space",
+                        "Transfer verification failed": "Verification failed",
+                        "Storage access turned off": "Storage access turned off",
+                    }.get(result["text"], "Failed · Check phone storage")
+            return result
         except TimeoutError:
             raise PhoneError("Phone did not confirm. Open Krewd and check the destination before retrying.", 504) from None
         finally:
-            self.job = None
-            if not answer.done():
-                answer.cancel()
+            try:
+                if body.op in ACTIONS:
+                    await self.hub.emit(sid, "storage_activity", {**activity, "state": state, "label": label})
+            except Exception:
+                # A completed move must never look like a failed command just because history failed.
+                log.exception("Could not record phone storage result for %s", job_id)
+            finally:
+                self.job = None
+                if not answer.done():
+                    answer.cancel()

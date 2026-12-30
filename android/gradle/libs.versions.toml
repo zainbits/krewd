@@ -13,6 +13,7 @@ commonmark = "0.24.0"
 kotlinTextmate = "0.3.0"
 credentials = "1.6.0"
 firebaseBom = "35.2.0"
+media3 = "1.11.2"
 
 [libraries]
 meniscus = { group = "io.github.zainbits", name = "meniscus", version.ref = "meniscus" }
@@ -36,6 +37,7 @@ commonmark-ext-autolink = { group = "org.commonmark", name = "commonmark-ext-aut
 kotlin-textmate-core = { group = "io.github.ivan-magda", name = "kotlin-textmate-core", version.ref = "kotlinTextmate" }
 androidx-credentials = { group = "androidx.credentials", name = "credentials", version.ref = "credentials" }
 androidx-credentials-play-services = { group = "androidx.credentials", name = "credentials-play-services-auth", version.ref = "credentials" }
+androidx-media3-exoplayer = { group = "androidx.media3", name = "media3-exoplayer", version.ref = "media3" }
 firebase-bom = { group = "com.google.firebase", name = "firebase-bom", version.ref = "firebaseBom" }
 firebase-messaging = { group = "com.google.firebase", name = "firebase-messaging" }
 

@@ -13,7 +13,16 @@ export interface Note { quote: string; note?: string; ref?: string | null }
 /** A message's margin notes, with the files and chats placed in them. */
 export interface Noted { notes: Note[]; files: FileRef[]; chats: ChatRef[] }
 
+export interface StorageStep {
+  id: string
+  path: string
+  op: 'put' | 'move' | 'mkdir'
+  state: 'running' | 'done' | 'failed'
+  label: string
+}
+
 export type ChatItem =
+  | { type: 'storage'; key: string; steps: StorageStep[] }
   | {
       type: 'user'; key: string; seq: number; text: string; attachments: FileRef[]; tabs: BrowserTabRef[]; messageId?: string
       clientId?: string; delivery?: string; state?: string
@@ -98,6 +107,8 @@ export function groupWork(items: ChatItem[]): ChatItem[] {
 export class Timeline {
   items: ChatItem[] = []
   private index = new Map<string, number>()
+  private storageKey?: string
+  private storageRows = new Map<string, string>()
   private messages = new Map<string, string>()
   /** The running turn's edits that carry a diff (row keys, in order), for its "Changed files" row. */
   private turnEdits = new Set<string>()
@@ -200,7 +211,27 @@ export class Timeline {
             : 'Context compacted: a fresh agent session continues from the handover above',
         })
         return true
+      case 'storage_activity': {
+        const step: StorageStep = p
+        const key = this.storageRows.get(step.id) ?? (this.storageKey ??= `storage-${step.id}`)
+        this.storageRows.set(step.id, key)
+        const row = this.items[this.index.get(key) ?? -1]
+        const steps = row?.type === 'storage' ? row.steps.slice() : []
+        const at = steps.findIndex((s) => s.id === step.id)
+        if (at < 0) steps.push(step)
+        else steps[at] = step
+        this.put({ type: 'storage', key, steps })
+        return true
+      }
       case 'turn_end': {
+        if (this.storageKey) {
+          const row = this.items[this.index.get(this.storageKey) ?? -1]
+          if (row?.type === 'storage') {
+            this.put({ ...row, steps: row.steps.map((s) => s.state === 'running'
+              ? { ...s, state: 'failed', label: 'Unconfirmed' } : s) })
+          }
+          this.storageKey = undefined
+        }
         this.closePlan()
         this.noted.ended()
         this.items.forEach((it, i) => { if (it.type === 'user' && it.state === 'editing') this.items[i] = { ...it, passed: true } })

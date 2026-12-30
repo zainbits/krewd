@@ -1,7 +1,6 @@
 package app.krewd
 
 import app.krewd.data.Board
-import app.krewd.data.FilePieces
 import app.krewd.data.FileAbout
 import app.krewd.data.BoardCard
 import app.krewd.data.BoardResources
@@ -34,6 +33,7 @@ import app.krewd.data.projectOf
 import app.krewd.data.planUsage
 import app.krewd.data.deleteArchived
 import app.krewd.data.FileLoad
+import app.krewd.data.FileSources
 import app.krewd.data.FilePreview
 import app.krewd.data.AlertInfo
 import app.krewd.data.NeedItem
@@ -1124,9 +1124,9 @@ class KrewdViewModel(private val app: Application) {
         when (event.kind) {
             "storage_request" -> {
                 val id = _state.value.settings.deviceId
-                if (PhoneStorage.enabled(app, id)) act { client ->
-                    val text = PhoneStorage.handle(app, client, id, event.payload.getString("id")) ?: return@act
-                    launchMain { toast(text) }
+                // Storage results belong to the requesting chat, including connection failures.
+                if (PhoneStorage.enabled(app, id)) track(silent = true) { client ->
+                    PhoneStorage.handle(app, client, id, event.payload.getString("id"))
                 }
             }
             "session" -> {
@@ -3558,14 +3558,17 @@ class KrewdViewModel(private val app: Application) {
 
     /**
      * Saves a file the agent handed back to Downloads/Krewd (once), then opens it. A paused download, or one that
-     * broke off, resumes where it stopped.
+     * broke off, resumes where it stopped. With [pick] the owner chooses the app that opens it.
      */
-    fun openSharedFile(file: Attachment, open: Boolean = true) {
+    fun openSharedFile(file: Attachment, open: Boolean = true, pick: Boolean = false) {
         val key = file.downloadKey
-        if (key in downloadJobs) return
+        if (key in downloadJobs) {
+            if (pick) toast("Still downloading ${file.name}")
+            return
+        }
         saved[key]?.let { uri ->
             if (exists(uri)) {
-                if (!open || !view(uri, file.mime)) toast("Saved ${file.name} to Downloads/Krewd")
+                if (!open || !view(uri, file.mime, pick)) toast("Saved ${file.name} to Downloads/Krewd")
                 return
             }
             saved.remove(key)
@@ -3587,7 +3590,7 @@ class KrewdViewModel(private val app: Application) {
                 saved[key] = uri
                 prefs.setDownload(key, "done|$uri")
                 _files.update { it + (key to FileLoad.Done) }
-                if (!open || !view(uri, file.mime)) toast("Saved ${file.name} to Downloads/Krewd")
+                if (!open || !view(uri, file.mime, pick)) toast("Saved ${file.name} to Downloads/Krewd")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -3633,9 +3636,15 @@ class KrewdViewModel(private val app: Application) {
         return withContext(Dispatchers.IO) { client.fileAbout(path) }.also { abouts.put(path, now to it) }
     }
 
-    /** A handed-back video or sound, as the phone's own player reads it. */
-    fun filePieces(path: String, size: Long) = FilePieces(size) { from, to ->
-        (api ?: throw java.io.IOException("Not connected to Krewd")).filePiece(path, from, to)
+    private val sources = FileSources(app) { path, from, to -> (api ?: throw java.io.IOException("Not connected to Krewd")).openFile(path, from, to) }
+
+    /** What a handed-back video or sound plays from: its copy in Downloads when that is still the same file, else Krewd. */
+    fun playSource(file: Attachment, about: FileAbout?): androidx.media3.exoplayer.source.MediaSource {
+        val copy = saved[file.downloadKey]?.takeIf { uri ->
+            val size = runCatching { app.contentResolver.openFileDescriptor(uri, "r")?.use { it.statSize } }.getOrNull()
+            size != null && (about == null || size == about.size)
+        }
+        return if (copy != null) sources.saved(copy) else sources.remote(file.path, about?.version)
     }
 
     /** A link in a reply that names a previewable file by its path (`/home/.../outputs/a.md`, `file://...`). */
@@ -3823,8 +3832,8 @@ class KrewdViewModel(private val app: Application) {
         }
     }
 
-    /** Opens a saved file in an app that can show it; false when no app can. */
-    private fun view(uri: Uri, mime: String): Boolean {
+    /** Opens a saved file in an app that can show it, with [pick] the one the owner chooses; false when no app can. */
+    private fun view(uri: Uri, mime: String, pick: Boolean = false): Boolean {
         // An APK needs this app to be allowed to install apps; without it the installer opens and does nothing.
         if (mime == APK_MIME && !app.packageManager.canRequestPackageInstalls()) {
             toast("Allow Krewd to install apps, then tap the file again")
@@ -3834,7 +3843,8 @@ class KrewdViewModel(private val app: Application) {
         }
         val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        return runCatching { app.startActivity(intent) }.isSuccess
+        val opened = if (pick) Intent.createChooser(intent, null).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK) else intent
+        return runCatching { app.startActivity(opened) }.isSuccess
     }
 
     private fun exists(uri: Uri): Boolean = runCatching { app.contentResolver.openFileDescriptor(uri, "r")?.close() }.isSuccess
@@ -4584,20 +4594,20 @@ class KrewdViewModel(private val app: Application) {
     }
 
     /** Runs [block] with the server's API; a problem shows as a message. */
-    private fun act(block: (KrewdApi) -> Unit) { track(block) }
+    private fun act(block: (KrewdApi) -> Unit) { track(block = block) }
 
     /** [act], for a control that shows a pick until the request is done. Null when there is no server to ask. */
-    private fun track(block: (KrewdApi) -> Unit): Job? {
+    private fun track(silent: Boolean = false, block: (KrewdApi) -> Unit): Job? {
         val client = api
         if (client == null) {
-            _state.update { it.copy(message = "Not connected to Krewd") }
+            if (!silent) _state.update { it.copy(message = "Not connected to Krewd") }
             return null
         }
         return scope.launch(Dispatchers.IO) {
             try {
                 block(client)
             } catch (e: Exception) {
-                _state.update { it.copy(message = e.message ?: "Request failed") }
+                if (!silent) _state.update { it.copy(message = e.message ?: "Request failed") }
                 // No answer at all: the connection may be dead too, so check it now instead of at the poll's timeout.
                 if (e !is ApiException) kick(Kick.Resume)
             }

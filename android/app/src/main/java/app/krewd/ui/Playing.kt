@@ -1,18 +1,15 @@
 /**
- * Plays a handed-back video or sound where it stands in the chat (HandedPreviews.kt), read from Krewd piece by piece
- * ([FilePieces]) over the app's own connection. One at a time per chat: a new one ends the one before.
+ * Plays a handed-back video or sound where it stands in the chat (HandedPreviews.kt), with Media3's ExoPlayer: from its copy
+ * on the phone, else from Krewd, some way ahead (data/FileSource.kt). A quick look, on purpose: anything more is for another
+ * app (Open in another app). One at a time per chat: a new one ends the one before.
  */
 package app.krewd.ui
 
 import android.content.Context
 import android.graphics.SurfaceTexture
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
-import android.media.AudioManager
-import android.media.MediaDataSource
-import android.media.MediaPlayer
 import android.view.Surface
 import android.view.TextureView
+import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -22,7 +19,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.CircularProgressIndicator
@@ -53,12 +50,26 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.MediaSource
 import app.krewd.R
+import app.krewd.data.ApiException
+import app.krewd.data.Attachment
+import app.krewd.data.FileAbout
 import app.krewd.data.clock
 import kotlinx.coroutines.delay
 
+@OptIn(UnstableApi::class)
 @Stable
-class FilePlayer(context: Context, private val pieces: (path: String, size: Long) -> MediaDataSource, private val onFailed: (String) -> Unit) {
+class FilePlayer(private val context: Context, private val source: (Attachment, FileAbout?) -> MediaSource, private val onFailed: (String) -> Unit) {
     /** What plays, or is paused; null: nothing. */
     var path by mutableStateOf<String?>(null); private set
     var playing by mutableStateOf(false); private set
@@ -70,122 +81,107 @@ class FilePlayer(context: Context, private val pieces: (path: String, size: Long
     /** A video's width for its height. */
     var ratio by mutableFloatStateOf(16f / 9f); private set
 
-    private var player: MediaPlayer? = null
-    private var ready = false
+    private var player: ExoPlayer? = null
     private var surface: Surface? = null
-    private val audio = context.getSystemService(AudioManager::class.java)
-    private val sounds = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build()
-    private val focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN).setAudioAttributes(sounds)
-        .setOnAudioFocusChangeListener { if (it < 0) pause() }.build()
 
-    fun start(path: String, size: Long, video: Boolean) {
+    fun start(file: Attachment, about: FileAbout?) {
         stop()
-        this.path = path
+        path = file.path
         waiting = true
-        playing = true
-        val made = MediaPlayer()
+        val made = ExoPlayer.Builder(context, DefaultRenderersFactory(context).setEnableDecoderFallback(true))
+            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(AHEAD_MS, AHEAD_MS, 1_500, 4_000).setTargetBufferBytes(AHEAD_BYTES).setPrioritizeTimeOverSizeThresholds(false).build())
+            // It pauses for a call or another app's sound, and when headphones are pulled out.
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
+            .setHandleAudioBecomingNoisy(true)
+            .build()
         player = made
-        try {
-            made.setAudioAttributes(sounds)
-            made.setDataSource(pieces(path, size))
-            if (video) surface?.let(made::setSurface)
-            made.setOnVideoSizeChangedListener { _, w, h -> if (made === player && w > 0 && h > 0) ratio = w.toFloat() / h }
-            made.setOnPreparedListener {
-                if (made !== player) return@setOnPreparedListener
-                ready = true
-                waiting = false
-                length = made.duration.coerceAtLeast(0).toLong()
-                if (playing) resume()
+        made.addListener(object : Player.Listener {
+            override fun onEvents(p: Player, events: Player.Events) {
+                if (made !== player) return
+                playing = made.playWhenReady
+                waiting = made.playbackState == Player.STATE_BUFFERING
+                length = made.duration.coerceAtLeast(0)
             }
-            made.setOnInfoListener { _, what, _ ->
-                if (made === player && what == MediaPlayer.MEDIA_INFO_BUFFERING_START) waiting = true
-                if (made === player && what == MediaPlayer.MEDIA_INFO_BUFFERING_END) waiting = false
-                false
-            }
-            made.setOnCompletionListener {
-                if (made !== player) return@setOnCompletionListener
-                playing = false
+            override fun onPlaybackStateChanged(state: Int) {
+                if (made !== player || state != Player.STATE_ENDED) return
+                made.pause()
                 made.seekTo(0)
                 at = 0
-                audio.abandonAudioFocusRequest(focus)
             }
-            made.setOnErrorListener { _, _, _ -> if (made === player) fail(); true }
-            made.prepareAsync()
-        } catch (e: Exception) {
-            android.util.Log.w("Krewd", "cannot play $path", e)
-            fail()
-        }
-    }
-
-    private fun fail() {
-        val name = path?.substringAfterLast('/').orEmpty()
-        stop()
-        onFailed("Cannot play $name here. Download it to open it in another app.")
-    }
-
-    private fun resume() {
-        if (audio.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) { playing = false; return }
-        player?.start()
+            override fun onVideoSizeChanged(size: VideoSize) {
+                if (made === player && size.width > 0 && size.height > 0) ratio = size.width * size.pixelWidthHeightRatio / size.height
+            }
+            override fun onPlayerError(e: PlaybackException) { if (made === player) fail(file.name, e) }
+        })
+        surface?.let(made::setVideoSurface)
+        made.setMediaSource(source(file, about))
+        made.playWhenReady = true
         playing = true
+        made.prepare()
     }
 
-    fun pause() {
-        playing = false
-        if (ready) player?.takeIf { it.isPlaying }?.pause()
-        audio.abandonAudioFocusRequest(focus)
+    private fun fail(name: String, e: PlaybackException) {
+        android.util.Log.w("Krewd", "cannot play $name: ${e.errorCodeName}", e)
+        val refused = generateSequence<Throwable>(e) { it.cause }.firstNotNullOfOrNull { it as? ApiException }?.takeIf { it.refusal }
+        stop()
+        onFailed(
+            refused?.message ?: if (e.errorCode in 2000..2999) "The connection broke off while $name played. Tap it to try again, or download it."
+            else "Cannot play $name here. Open it in another app.",
+        )
     }
 
-    fun toggle() = when {
-        playing -> pause()
-        ready -> resume()
-        else -> playing = true // it starts once it is ready
-    }
+    fun pause() { player?.pause() }
+
+    fun toggle() { player?.let { if (it.playWhenReady) it.pause() else it.play() } }
 
     fun seek(ms: Long) {
-        if (!ready) return
+        val p = player ?: return
+        if (length <= 0) return
         at = ms.coerceIn(0, length)
-        player?.seekTo(at, MediaPlayer.SEEK_CLOSEST)
+        p.seekTo(at)
     }
 
     /** Reads where it is; called a few times a second while it plays. */
-    fun tick() {
-        if (ready && playing) at = player?.currentPosition?.toLong() ?: at
-    }
+    fun tick() { player?.let { if (it.playbackState != Player.STATE_IDLE) at = it.currentPosition } }
 
     fun stop() {
         val old = player
         player = null
-        ready = false
         path = null
         playing = false
         waiting = false
         at = 0
         length = 0
         ratio = 16f / 9f
-        audio.abandonAudioFocusRequest(focus)
-        // It waits for a read that is under way: not on the screen's thread.
-        if (old != null) Thread({ runCatching { old.release() } }, "krewd-player-end").start()
+        old?.release()
     }
 
     internal fun shownOn(to: Surface) {
         surface = to
-        player?.setSurface(to)
+        val p = player ?: return
+        p.setVideoSurface(to)
         // A paused video draws its picture again on the new screen.
-        if (ready && !playing) player?.seekTo(at, MediaPlayer.SEEK_CLOSEST)
+        if (!p.playWhenReady) p.seekTo(p.currentPosition)
     }
 
     internal fun hiddenFrom(gone: Surface) {
         if (surface !== gone) return
         surface = null
-        player?.setSurface(null)
+        player?.clearVideoSurface(gone)
+    }
+
+    private companion object {
+        /** How far it loads ahead: this long, but no more than these bytes, which a full-quality video fills in about 10 s. */
+        const val AHEAD_MS = 50_000
+        const val AHEAD_BYTES = 32 shl 20
     }
 }
 
 /** The chat's player: it stops with the chat, and pauses when the app leaves the screen. */
 @Composable
-fun rememberFilePlayer(key: Any?, pieces: (String, Long) -> MediaDataSource, onFailed: (String) -> Unit): FilePlayer {
+fun rememberFilePlayer(key: Any?, source: (Attachment, FileAbout?) -> MediaSource, onFailed: (String) -> Unit): FilePlayer {
     val context = androidx.compose.ui.platform.LocalContext.current
-    val player = remember(key) { FilePlayer(context.applicationContext, pieces, onFailed) }
+    val player = remember(key) { FilePlayer(context.applicationContext, source, onFailed) }
     DisposableEffect(player) { onDispose { player.stop() } }
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_STOP) { player.pause() }
     LaunchedEffect(player, player.playing) {
@@ -199,20 +195,22 @@ fun rememberFilePlayer(key: Any?, pieces: (String, Long) -> MediaDataSource, onF
 
 /** The video that plays, in its card; its button opens it over the whole screen, going on where it is. */
 @Composable
-fun VideoFrame(player: FilePlayer, name: String) {
+fun VideoFrame(player: FilePlayer, name: String, onOpenWith: () -> Unit) {
     var full by remember { mutableStateOf(false) }
     // Scrolled away: it does not go on unseen.
     val mine = remember { player.path }
     DisposableEffect(player) { onDispose { if (player.path == mine) player.pause() } }
-    if (!full) VideoStage(player, name, R.drawable.ic_ph_arrows_out_24, "Full screen", Modifier.fillMaxSize()) { full = true }
+    if (!full) VideoStage(player, name, R.drawable.ic_ph_arrows_out_24, "Full screen", Modifier.fillMaxSize(), onOpenWith) { full = true }
     else Dialog(onDismissRequest = { full = false }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        VideoStage(player, name, R.drawable.ic_ph_arrows_in_24, "Back to the chat", Modifier.fillMaxSize().navigationBarsPadding()) { full = false }
+        VideoStage(player, name, R.drawable.ic_ph_arrows_in_24, "Back to the chat", Modifier.fillMaxSize().systemBarsPadding(), onOpenWith) { full = false }
     }
 }
 
 @Composable
-private fun VideoStage(player: FilePlayer, name: String, icon: Int, label: String, modifier: Modifier, onSize: () -> Unit) {
+private fun VideoStage(player: FilePlayer, name: String, icon: Int, label: String, modifier: Modifier, onOpenWith: () -> Unit, onSize: () -> Unit) {
     var controls by remember { mutableStateOf(true) }
+    // Where the finger is on the line: the video goes there once it lets go, not at every step on the way.
+    var sliding by remember { mutableStateOf<Float?>(null) }
     var touched by remember { mutableLongStateOf(0L) }
     LaunchedEffect(player.playing, touched) {
         controls = true
@@ -236,14 +234,18 @@ private fun VideoStage(player: FilePlayer, name: String, icon: Int, label: Strin
             if (!player.waiting) IconButton(onClick = { player.toggle(); touched++ }, Modifier.size(56.dp).background(Color.Black.copy(alpha = 0.5f), androidx.compose.foundation.shape.CircleShape)) {
                 Icon(painterResource(if (player.playing) R.drawable.ic_pause_24 else R.drawable.ic_play_24), contentDescription = if (player.playing) "Pause" else "Play", tint = Color.White, modifier = Modifier.size(28.dp))
             }
+            IconButton(onClick = { player.pause(); onOpenWith() }, Modifier.align(Alignment.TopEnd).padding(4.dp).background(Color.Black.copy(alpha = 0.5f), androidx.compose.foundation.shape.CircleShape)) {
+                Icon(painterResource(R.drawable.ic_ph_open_with_24), contentDescription = "Open in another app", tint = Color.White, modifier = Modifier.size(20.dp))
+            }
             Row(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.7f)))).padding(start = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val words = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum")
-                Text(clock(player.at / 1000.0), style = words, color = Color.White)
+                Text(clock((sliding?.let { it * player.length } ?: player.at.toFloat()) / 1000.0), style = words, color = Color.White)
                 Slider(
-                    value = if (player.length > 0) player.at.toFloat() / player.length else 0f, onValueChange = { player.seek((it * player.length).toLong()); touched++ },
+                    value = sliding ?: if (player.length > 0) (player.at.toFloat() / player.length).coerceIn(0f, 1f) else 0f, onValueChange = { sliding = it; touched++ },
+                    onValueChangeFinished = { sliding?.let { player.seek((it * player.length).toLong()) }; sliding = null },
                     modifier = Modifier.weight(1f).padding(horizontal = 10.dp).semantics { contentDescription = "Position" },
                     colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color.White, inactiveTrackColor = Color.White.copy(alpha = 0.35f)),
                 )

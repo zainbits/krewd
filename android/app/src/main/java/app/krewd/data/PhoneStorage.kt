@@ -27,14 +27,14 @@ object PhoneStorage {
         api.rawCall("POST", "/api/phone/storage/register?enabled=$on", JSONObject())
     }
 
-    fun handle(context: Context, api: KrewdApi, id: String, job: String): String? {
+    fun handle(context: Context, api: KrewdApi, id: String, job: String) {
         require(java.util.UUID.fromString(job).toString() == job)
         val path = "/api/phone/storage/$job"
         val command = try {
             JSONObject(api.rawCall("POST", "$path/claim", JSONObject()))
         } catch (error: ApiException) {
             // Reconnection can replay an event after the job expired or another delivery already claimed it.
-            if (error.code == 404 || error.code == 409) return null
+            if (error.code == 404 || error.code == 409) return
             throw error
         }
         val result = runCatching {
@@ -58,7 +58,6 @@ object PhoneStorage {
         }
         val text = result.getOrElse { it.message ?: "File operation failed" }
         api.rawCall("POST", "$path/result", JSONObject().put("ok", result.isSuccess).put("text", text.take(100000)))
-        return if (result.isFailure) text else "Phone storage · ${command.getString("op")} ${command.getString("path")}"
     }
 }
 

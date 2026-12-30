@@ -1289,3 +1289,15 @@ button.card-chip > svg, .card-origin > svg { flex: none; font-size: 13px; }
 [data-phone] .card-inner h1 { font-size: 25px; }
 [data-phone] .card-foot { padding: 12px 12px max(12px, env(safe-area-inset-bottom)); }
 [data-phone][data-keyboard] .card-foot { padding-bottom: 8px; }
+
+.storage-history { font-size: 14px; overflow-wrap: anywhere; }
+.storage-history summary { display: flex; align-items: center; gap: 8px; cursor: pointer; min-height: 44px; list-style: none; }
+.storage-history summary::-webkit-details-marker { display: none; }
+.storage-history summary svg { flex: none; font-size: 18px; }
+.storage-history summary svg:last-child { font-size: 14px; transition: transform .2s; }
+.storage-history[open] summary svg:last-child { transform: rotate(90deg); }
+.storage-history > div { margin: 0 0 8px 26px; display: grid; gap: 8px; }
+@media (prefers-reduced-motion: no-preference) {
+  .storage-history[open] > div { animation: reveal-storage .18s ease-out; }
+  @keyframes reveal-storage { from { opacity: 0; transform: translateY(-4px); } }
+}

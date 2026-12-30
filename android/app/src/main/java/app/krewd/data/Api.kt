@@ -1092,20 +1092,21 @@ class KrewdApi(
     fun fileAbout(path: String): FileAbout =
         FileAbout.from(JSONObject(call("GET", "/api/files/about?path=" + java.net.URLEncoder.encode(path, "UTF-8"), null, readTimeoutMs = 45_000)))
 
-    /** Bytes [from] until and with [to] of a shared file. */
-    fun filePiece(path: String, from: Long, to: Long, again: Boolean = true): ByteArray {
+    /** A shared file from byte [from], until and with [to] or to its end, for the player: the caller reads and closes the answer. */
+    fun openFile(path: String, from: Long, to: Long?, again: Boolean = true): HttpURLConnection {
         val conn = open("$baseUrl/api/files?path=" + java.net.URLEncoder.encode(path, "UTF-8"))
         val code = conn.keepAlive {
             conn.connectTimeout = Timing.CONNECT_TIMEOUT_MS
-            conn.readTimeout = 30_000
+            conn.readTimeout = 15_000
             conn.setRequestProperty("Authorization", "Bearer ${bearer()}")
-            conn.setRequestProperty("Range", "bytes=$from-$to")
-            if (conn.responseCode == 206) return conn.inputStream.use { it.readBytes() }
+            conn.setRequestProperty("Range", "bytes=$from-${to ?: ""}")
             conn.responseCode
         }
+        if (code == 206) return conn
+        conn.disconnect()
         if (code == 401 && again && creds.paired) {
             creds.session = null
-            return filePiece(path, from, to, again = false)
+            return openFile(path, from, to, again = false)
         }
         throw ApiException(code, if (code == 404) "The file is no longer there" else "Could not read the file (HTTP $code)")
     }

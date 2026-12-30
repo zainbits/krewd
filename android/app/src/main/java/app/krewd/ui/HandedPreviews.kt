@@ -107,6 +107,8 @@ class FileActions(private val viewModel: KrewdViewModel) {
     fun save(f: Attachment) = viewModel.openSharedFile(f, open = false)
     /** Goes on with a paused or broken download, or opens the saved copy. */
     fun goOn(f: Attachment) = viewModel.openSharedFile(f)
+    /** In an app the owner picks, such as VLC; downloaded first where it is not yet. */
+    fun openWith(f: Attachment) = viewModel.openSharedFile(f, pick = true)
     fun pause(f: Attachment) = viewModel.pauseSharedFile(f)
     fun cancel(f: Attachment) = viewModel.cancelSharedFile(f)
 }
@@ -216,7 +218,7 @@ private fun FileCard(file: Attachment, id: Int, size: CardSize, host: HandedHost
                     .onGloballyPositioned { bounds = it.boundsInWindow() },
                 contentAlignment = Alignment.Center,
             ) {
-                if (plays) VideoFrame(host.player, file.name) else {
+                if (plays) VideoFrame(host.player, file.name) { host.actions.openWith(file) } else {
                     Face(file, look, about, size)
                     if (video) {
                         PlayMark(if (size == CardSize.Tile) 44.dp else 54.dp)
@@ -224,7 +226,7 @@ private fun FileCard(file: Attachment, id: Int, size: CardSize, host: HandedHost
                     }
                     Box(
                         Modifier.matchParentSize().opens("${if (video) "Play" else "Open"} ${file.name}", peek?.let { show -> { show(file, bounds) } }) {
-                            if (video) host.player.start(file.path, about.got?.size ?: file.size, video = true) else host.open(file)
+                            if (video) host.player.start(file, about.got) else host.open(file)
                         },
                     )
                 }
@@ -351,7 +353,7 @@ private fun FileLine(file: Attachment, id: Int, host: HandedHost, shape: Rounded
     val press: () -> Unit = {
         when {
             mine -> player.toggle()
-            sound -> player.start(file.path, about.got?.size ?: file.size, video = false)
+            sound -> player.start(file, about.got)
             load is FileLoad.Running -> {} // its buttons pause and cancel
             else -> host.open(file)
         }
@@ -437,6 +439,7 @@ internal fun LoadButtons(f: Attachment, load: FileLoad?, actions: FileActions) {
         }
         is FileLoad.Paused, FileLoad.Failed -> button(R.drawable.ic_play_24, "Go on with", colors.primary) { actions.goOn(f) }
     }
+    if (!load.underWay && f.look == FileLook.Video) button(R.drawable.ic_ph_open_with_24, "Open in another app", colors.primary) { actions.openWith(f) }
     if (load.underWay) button(R.drawable.ic_close_24, "Cancel", colors.onSurfaceVariant) { actions.cancel(f) }
 }
 

@@ -203,6 +203,27 @@ data class FilesItem(override val key: String, val files: List<Attachment>) : Ch
 /** The cards the turn put on the task board, as they were called then (`cards` on turn_end). */
 data class CardsItem(override val key: String, val cards: List<CardRef>) : ChatItem
 
+data class StorageStep(val id: String, val path: String, val op: String, val state: String, val label: String)
+data class StorageItem(override val key: String, val steps: List<StorageStep>) : ChatItem {
+    val summary: String get() {
+        val done = steps.filter { it.state == "done" }
+        val saved = done.all { it.op == "put" }
+        val noun = if (saved) "file" else "change"
+        val completed = buildString {
+            append("${done.size} $noun")
+            if (done.size != 1) append("s")
+            if (saved) append(" saved")
+        }
+        val failed = steps.count { it.state == "failed" }
+        val active = steps.lastOrNull { it.state == "running" }
+        return listOfNotNull(
+            completed.takeIf { done.isNotEmpty() },
+            active?.label?.plus("…"),
+            if (failed > 0) "$failed need" + (if (failed == 1) "s" else "") + " attention" else null,
+        ).joinToString(" · ")
+    }
+}
+
 data class NoticeItem(override val key: String, val text: String, val isError: Boolean) : ChatItem
 
 /**
@@ -213,6 +234,8 @@ data class NoticeItem(override val key: String, val text: String, val isError: B
 class Timeline {
     private val items = ArrayList<ChatItem>()
     private val index = HashMap<String, Int>()
+    private var storageKey: String? = null
+    private val storageRows = HashMap<String, String>()
     private val messages = HashMap<String, String>() // message id -> row key
     /** The running turn's edits that carry a diff (row keys, in order), for its "Changed files" row. */
     private val turnEdits = LinkedHashSet<String>()
@@ -379,7 +402,28 @@ class Timeline {
                 },
             )
             "phone_stop" -> add(NoticeItem("phone-stop-${event.seq}", "You stopped phone control on ${p.optString("phone", "the phone")}", isError = false))
+            "storage_activity" -> {
+                val step = StorageStep(
+                    p.getString("id"), p.getString("path"), p.getString("op"),
+                    p.getString("state"), p.getString("label"),
+                )
+                val key = storageRows.getOrPut(step.id) {
+                    storageKey ?: "storage-${step.id}".also { storageKey = it }
+                }
+                val prior = index[key]?.let { items[it] as StorageItem }
+                val steps = prior?.steps.orEmpty().toMutableList()
+                val at = steps.indexOfFirst { it.id == step.id }
+                if (at < 0) steps.add(step) else steps[at] = step
+                put(key, StorageItem(key, steps))
+            }
             "turn_end" -> {
+                storageKey?.let { key ->
+                    val row = items[index.getValue(key)] as StorageItem
+                    if (row.steps.any { it.state == "running" }) put(key, row.copy(steps = row.steps.map {
+                        if (it.state == "running") it.copy(state = "failed", label = "Unconfirmed") else it
+                    }))
+                }
+                storageKey = null
                 closePlan()
                 noted.ended()
                 items.forEachIndexed { i, it -> if (it is UserItem && it.state == "editing") items[i] = it.copy(passed = true) }

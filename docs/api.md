@@ -427,7 +427,7 @@ The apps show each file as a preview where a reply names it, once the turn has e
 - In a group, sounds, apps and other files are rows (at most 5, else the first 4); the rest are cards: one large, then tiles two in a row, and with more than 6 only the first 4 and "+N", which opens the chat's Files. Only pictures: the picture grid as before.
 - A file no reply names that way (only in a code block) is a small row under the reply.
 
-A tap opens the file in the app's own viewer; a video and a sound play in place, never by themselves. All of them take margin notes: the note's `ref` is `<row key>#f<i>` and its quote `Picture NAME: PATH` or `File NAME: PATH`.
+A tap opens the file in the app's own viewer; a video and a sound play in place, never by themselves. In the Android app a video also has Open in another app (downloaded first where it is not yet), and a downloaded video or sound plays from the phone. All of them take margin notes: the note's `ref` is `<row key>#f<i>` and its quote `Picture NAME: PATH` or `File NAME: PATH`.
 
 `GET /api/files?path=<path>` returns the file as a download. Only regular files inside the shared folders are served, after resolving symlinks and `..`; anything else is 404. It answers `Range` requests, which is how the Android app plays a video or a sound.
 
@@ -505,6 +505,8 @@ A `tool` event is the whole tool call as Krewd knows it; each later event with t
 When a tool result carries an image (an ACP image content block, or an `image` block with base64 `source` in the raw output, as Claude Code's Read returns for a screenshot), Krewd saves it once as `~/.krewd/common/tool-images/<first 8 characters of the session id>-<content hash>.<png|jpg|gif|webp>` and lists the names on the `tool` event as `images: [name, ...]`. The base64 never appears in `output`. `GET /api/tool-images/{name}` returns the image; any other name is 404.
 
 ## Phone storage
+
+Each phone write (`put`, `move` or `mkdir`) emits `storage_activity` in the requesting chat. Events have `id`, `op`, the relative destination `path`, `state` (`running`, `done` or `failed`) and a short display `label`. Clients group the operations of one turn into an expandable row, replace each step by ID and mark an outstanding step unconfirmed at turn end. A late result updates the original step. Read-only listings are silent. These events omit directory contents, source paths and raw errors.
 
 The owner enables file management on one paired Android phone in Settings and grants All files access. The app must be connected. The phone can turn this feature off at any time. Android app-private files and the Android folder are excluded.
 

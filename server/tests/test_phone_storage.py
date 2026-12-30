@@ -38,7 +38,7 @@ async def test_transfer_checks_source_and_claim(tmp_path):
     task = asyncio.create_task(storage.run(body, sid))
     await asyncio.wait_for(ready.wait(), 3)
     job = storage.job["id"]
-    storage.hub.emit.assert_awaited_once_with(sid, "storage_request", {"id": str(job)})
+    storage.hub.emit.assert_awaited_with(sid, "storage_request", {"id": str(job)})
     with pytest.raises(PhoneError):
         storage.claim(uuid.uuid4(), job)
     with pytest.raises(PhoneError):
@@ -50,12 +50,14 @@ async def test_transfer_checks_source_and_claim(tmp_path):
     storage.register(phone, False)
     with pytest.raises(PhoneError):
         await task
+    assert storage.hub.emit.await_args.args[2]["state"] == "failed"
     with pytest.raises(PhoneError):
         storage.complete(phone, job, {})
 
 
 @pytest.mark.skipif(not DATABASE_URL, reason="KREWD_TEST_DATABASE_URL is not set")
-async def test_only_local_commands_and_paired_receiver(hub, served):
+@pytest.mark.parametrize("operation", ["list", "mkdir", "move"])
+async def test_only_local_commands_and_paired_receiver(hub, served, operation):
     app, _ = served
     pin = tls.pin(hub.settings.tls_cert)
     async with lan(app, SETUP) as c:
@@ -63,7 +65,9 @@ async def test_only_local_commands_and_paired_receiver(hub, served):
     token = hub.settings.token_file.read_text().strip()
     chat = await hub.create_session("files", "fake")
     path = "/api/phone/storage"
-    body = {"op": "list", "path": "", "session_id": chat["id"]}
+    body = {"op": operation, "path": "Documents", "session_id": chat["id"]}
+    if operation == "move":
+        body["source"] = "Download/example"
     async with local(app, token) as agent, lan(app, session) as phone:
         assert (await agent.post(path + "/register?enabled=true")).status_code == 403
         assert (await agent.post(path + "/command", json=body)).status_code == 409
@@ -78,9 +82,42 @@ async def test_only_local_commands_and_paired_receiver(hub, served):
                 await asyncio.sleep(0.02)
         job = path + "/" + ids[0]
         assert (await agent.post(job + "/claim")).status_code == 403
-        assert (await phone.post(job + "/claim")).json()["op"] == "list"
+        assert (await phone.post(job + "/claim")).json()["op"] == operation
         assert (await phone.post(job + "/claim")).status_code == 409
-        result = {"ok": True, "text": "Documents"}
+        result = {"ok": True, "text": "Documents"} if operation != "move" else {"ok": False, "text": "Destination already exists"}
         assert (await phone.post(job + "/result", json=result)).is_success
         assert (await request).json() == result
+        history = (await phone.get(f"/api/sessions/{chat['id']}/events")).json()["events"]
+        steps = [e["payload"] for e in history if e["kind"] == "storage_activity"]
+        if operation == "list":
+            assert not steps
+        else:
+            assert [step["state"] for step in steps] == ["running", "done" if result["ok"] else "failed"]
+            assert all(step["id"] == ids[0] and step["path"] == body["path"] for step in steps)
         assert (await phone.post(job + "/claim")).status_code == 404
+
+
+@pytest.mark.parametrize("ok,label", [(True, "Saved and verified"), (False, "Skipped · Already exists")])
+async def test_write_history_is_scoped_and_omits_private_data(tmp_path, ok, label):
+    source = tmp_path / "private.txt"
+    source.write_text("content")
+    phone, sid = uuid.uuid4(), uuid.uuid4()
+    events = []
+
+    async def emit(chat, kind, payload):
+        assert chat == sid
+        if kind == "storage_request":
+            job = uuid.UUID(payload["id"])
+            storage.claim(phone, job)
+            storage.complete(phone, job, {"ok": ok, "text": "private" if ok else "Destination already exists"})
+        else:
+            assert kind == "storage_activity"
+            events.append(payload)
+
+    storage = PhoneStorage(SimpleNamespace(settings=SimpleNamespace(shared=[tmp_path]), emit=emit))
+    storage.register(phone, True)
+    await storage.run(StorageCommand(op="put", path="Download/a", source=str(source)), sid)
+    assert [e["state"] for e in events] == ["running", "done" if ok else "failed"]
+    assert events[0]["id"] == events[1]["id"]
+    assert events[1]["label"] == label
+    assert "private" not in str(events) and "sha256" not in str(events)

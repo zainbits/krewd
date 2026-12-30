@@ -2,9 +2,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowsClockwise, BellSimpleRinging, CalendarBlank, Check, Checks, ChatsCircle, File as FileIcon, Globe, Microphone, ArrowsLeftRight,
-  ArrowBendDownRight, CaretRight, Hourglass, Kanban,
+  ArrowBendDownRight, CaretRight, Folder, Hourglass, Kanban,
 } from '@phosphor-icons/react'
-import type { ChatItem, Noted } from '../lib/timeline'
+import type { ChatItem, Noted, StorageStep } from '../lib/timeline'
 import type { ChatRef, EngineInfo, FileRef } from '../lib/models'
 import { store, useStore, type OutboxMsg } from '../lib/store'
 import { bytes } from '../lib/format'
@@ -254,6 +254,8 @@ export function ChatRow({ item, busy, engines, live, last, local, awaiting }: { 
       return <UserBubble item={item} busy={busy} local={local} />
     case 'text':
       return item.role === 'thought' ? <Thought text={item.text} /> : <StreamedReply itemKey={item.key} text={item.text} at={item.at} shows={item.shows} names={item.names} noted={item.noted} live={live} last={!!last} />
+    case 'storage':
+      return <StorageRow steps={item.steps} />
     case 'work':
       return <WorkCard item={item} busy={busy} live={live} images={toolImages} />
     case 'tool':
@@ -379,5 +381,29 @@ function StreamedReply({ itemKey, text, at, shows, names, noted, live, last }: {
       {/* Written once the agent went on to its next step, also while the turn runs. */}
       <MessageFoot text={text} at={at} quiet={(live && last) || shown.length < text.length} />
     </div>
+  )
+}
+
+function StorageRow({ steps }: { steps: StorageStep[] }) {
+  const done = steps.filter((s) => s.state === 'done')
+  const failed = steps.filter((s) => s.state === 'failed').length
+  const active = steps.find((s) => s.state === 'running')
+  const noun = done.every((s) => s.op === 'put') ? 'file' : 'change'
+  const summary = [
+    done.length && `${done.length} ${noun}${done.length === 1 ? '' : 's'}${noun === 'file' ? ' saved' : ''}`,
+    active && `${active.label}…`,
+    failed && `${failed} need${failed === 1 ? 's' : ''} attention`,
+  ].filter(Boolean).join(' · ')
+  return (
+    <details className="storage-history">
+      <summary className={failed ? 'error-ink' : 'muted'}>
+        <Folder className={failed ? 'error-ink' : 'primary-ink'} />Phone · {summary}<CaretRight />
+      </summary>
+      <div>{steps.map((step) => (
+        <div key={step.id}>{step.path}
+          <div className={step.state === 'failed' ? 'small error-ink' : 'small muted'}>{step.label}</div>
+        </div>
+      ))}</div>
+    </details>
   )
 }
