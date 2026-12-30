@@ -153,6 +153,7 @@ fun StorageSection(viewModel: KrewdViewModel, storage: StorageState) {
                     modifier = Modifier.fillMaxWidth(),
                 ) { Text(if (r.reclaimableBytes > 0) "Free ${formatBytes(r.reclaimableBytes)}" else "Nothing to free") }
             }
+            GeneratedFiles(viewModel)
             Text("Largest chats", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 4.dp))
             Text(
                 "Trim keeps the messages, replies and attachments and the agent's session, and shortens tool details and removes tool images. Delete removes the chat for good.",

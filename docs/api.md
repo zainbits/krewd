@@ -394,6 +394,16 @@ A place: `{id, name, lat, lon, accuracy, source, applied_at | created_at}`. `cur
 - `transcript`: the agent's own record of the chat's ACP sessions (Claude Code `~/.claude/projects/*/<id>.jsonl` and `<id>/`, Codex `~/.codex/sessions/**/rollout-*-<id>.jsonl`; `CLAUDE_CONFIG_DIR` and `CODEX_HOME` are honoured). The agent resumes the chat from it, so only deleting the chat removes it.
 - `loose_files`: attachments and tool images of chats that no longer exist. `loose_transcripts`: transcripts Krewd's agents wrote (Claude Code through the SDK in `KREWD_WORKDIR`, Codex through codex-acp) that no chat uses (deleted chats, sessions replaced by a handover compact, probes) and that nothing changed for 24 hours. The owner's own terminal sessions never count.
 
+### Generated files
+
+Agents receive the permanent chat directory `$KREWD_WORKDIR/outputs/chats/<chat UUID>/` for new deliverables when the standard outputs folder is shared. Switching agents keeps the same directory. Deleting a chat leaves those files available to manual cleanup under “Deleted chat”. Files elsewhere still work with the usual Files view.
+
+- `GET /api/storage/outputs?days=30` previews regular files last modified strictly more than that many 24-hour periods ago (1–3650). Returns `{enabled, files, more}`. Each item has `key, chat, title, name, bytes, age`. Names are relative to the chat folder. The largest 500 matches from up to 50,000 inspected files are shown. A partial preview has `more=true`.
+- `POST /api/storage/outputs/delete` takes `{days, keys}` for 1–500 previewed files. The clients confirm the exact selection for a file, a chat or the entire preview. Each key includes the age filter, path and file version. Changed or missing items are skipped. Returns `deleted` (count), `bytes` (logical size) and `failed` (unlink errors). Repeating a selection cannot delete a replacement file.
+- Cleanup skips links, hidden and temporary files, sensitive names and Git working trees. No scheduled deletion. Legacy outputs, shared folders outside the standard root and files on the phone are outside its scope.
+
+### Chat storage cleanup
+
 `POST /api/storage/clean` frees all of `reclaimable` (repeats only in chats that are not working), then runs `VACUUM FULL events` so the space goes back to the disk. Returns `{repeats_bytes, files_bytes, transcripts_bytes, bytes}`. Live chats keep their messages, attachments and agent sessions, and each tool call stays in its place with its latest state.
 
 `POST /api/sessions/{id}/trim` goes further for one chat, still without touching the agent: it drops the repeats, cuts each tool call's input and output to 600 characters, drops the patch of each file change longer than that (`trimmed: true`; the file and its counts stay) and removes its tool images. Messages, replies, attachments and the agent's session stay, so the agent resumes it as before.

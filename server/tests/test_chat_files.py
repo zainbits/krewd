@@ -208,3 +208,70 @@ def test_a_file_only_read_before_somebody_else_changed_it_is_not_ours():
     assert evidence(s, read, [(990, 1100)]) == 0
     fresh = Suspect("/o/outputs/r.md", at=5000, born=4000, folder="", name="r.md", root="outputs")
     assert evidence(fresh, read, [(990, 1100)]) == chat_files.LATER
+
+
+@needs_db
+async def test_generated_cleanup(hub, client, out):
+    chat = await work(hub, {"say": "Ready"})
+    own = out / "chats" / chat
+    other = out / "chats" / str(uuid.uuid4())
+    own.mkdir(parents=True)
+    other.mkdir()
+    old = time.time() - 31 * 86400
+    for folder in (own, other, out):
+        file = folder / "build.apk"
+        file.write_text("first")
+        os.utime(file, (old, old))
+    (own / "fresh.apk").write_text("new")
+    (own / "link").symlink_to(out / "build.apk")
+    (own / "folder").symlink_to(out)
+    assert set(await listed(client, chat)) == {"build.apk", "fresh.apk"}
+    url = "/api/storage/outputs"
+    assert (await client.get(url + "?days=0")).status_code == 422
+    assert not (await client.get(url + "?days=32")).json()["files"]
+    async def preview():
+        return (await client.get(url + "?days=30")).json()["files"]
+
+    async def remove(files):
+        return (await client.post(url + "/delete", json={"days": 30, "keys": [f["key"] for f in files]})).json()
+
+    files = await preview()
+    assert len(files) == 2
+    (own / "build.apk").write_text("other")
+    os.utime(own / "build.apk", (old, old))
+    assert (await remove(files))["deleted"] == 1
+    assert (own / "build.apk").exists() and not (other / "build.apk").exists()
+    assert (await remove(await preview()))["bytes"] == 5
+    assert not await preview()
+    assert (out / "build.apk").exists() and (own / "fresh.apk").exists()
+
+
+def test_output_cleanup_boundaries(tmp_path):
+    from krewd_server.outputs import scan
+
+    root = tmp_path / "outputs"
+    folder = root / "chats" / str(uuid.uuid4())
+    folder.mkdir(parents=True)
+    external = tmp_path / "memory"
+    external.mkdir()
+    old = time.time() - 5 * 86400
+    target = external / "notes.md"
+    target.write_text("untouched")
+    os.utime(target, (old, old))
+    (folder / "nested").symlink_to(external)
+    (root / "chats" / str(uuid.uuid4())).symlink_to(external)
+    (folder / "notes.md").symlink_to(target)
+    assert not scan(root, 1)["files"]
+    repo = folder / "repo"
+    (repo / ".git").mkdir(parents=True)
+    for parent in (folder, repo):
+        f = parent / "app.apk"
+        f.write_text("build")
+        os.utime(f, (old, old))
+    [preview] = scan(root, 1)["files"]
+    keys = {preview["key"]}
+    assert not scan(root, 2, keys)["deleted"]
+    assert not scan(root, 1, {str(target)})["deleted"]
+    assert scan(root, 1, keys)["deleted"] == 1
+    assert not scan(root, 1, keys)["deleted"]
+    assert target.exists() and (repo / "app.apk").exists()

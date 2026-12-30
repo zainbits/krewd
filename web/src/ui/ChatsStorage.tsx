@@ -11,7 +11,7 @@ import { shortAge } from '../lib/format'
 import { store, useStore } from '../lib/store'
 import { navigate } from './nav'
 import { SectionTitle } from './Home'
-import { Button, IconButton, Segments, TextField } from './kit'
+import { Button, Dialog, IconButton, Segments, TextField } from './kit'
 
 /** The page's storage report, shared by its sections (sizes in Archived too) and measured again after a change. */
 interface Measured { report: StorageReport | null; measuring: boolean; load: () => Promise<void> }
@@ -117,6 +117,7 @@ function Storage({ storage }: { storage: Measured }) {
               {reclaim > 0 ? `Free ${formatBytes(reclaim)}` : 'Nothing to free'}
             </Button>
           </div>
+          <GeneratedFiles />
           <p className="small muted storage-hint">Largest chats. Trim keeps the messages, replies, attachments and the agent's session, and shortens tool details and removes tool images. Delete removes the chat for good.</p>
           <div className="card list">
             {(all ? r.chats : r.chats.slice(0, SHOWN)).map((c) => {
@@ -308,5 +309,107 @@ function OldChats({ storage }: { storage: Measured }) {
         </Button>
       </div>
     </>
+  )
+}
+
+interface OutputFile { key: string; chat: string; title: string; name: string; bytes: number; age: number }
+interface OutputReport { enabled: boolean; files: OutputFile[]; more: boolean }
+const outputSummary = (files: OutputFile[]) =>
+  `${files.length} ${files.length === 1 ? 'file' : 'files'} · ${formatBytes(files.reduce((sum, f) => sum + f.bytes, 0))}`
+
+function GeneratedFiles() {
+  const [days, setDays] = useState('30')
+  const [revision, refresh] = useState(0)
+  const [note, setNote] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [mode, setMode] = useState('chats')
+  const [selection, select] = useState<OutputFile[]>([])
+  const [report, setReport] = useState<OutputReport | null>(null)
+  const [error, setError] = useState('')
+  const valid = Number(days) >= 1 && Number(days) <= MAX_DAYS
+  useEffect(() => {
+    if (!valid) return
+    const controller = new AbortController()
+    const signal = controller.signal
+    const timer = setTimeout(async () => {
+      try {
+        const r = await store.api.call<OutputReport>('GET', '/api/storage/outputs?days=' + Number(days), { signal })
+        if (!signal.aborted) setReport(r)
+      } catch (e) {
+        if (!signal.aborted) setError((e as Error).message)
+      }
+    }, 350)
+    return () => { clearTimeout(timer); controller.abort() }
+  }, [days, revision, valid])
+  const files = report?.files ?? []
+  const groups = new Map<string, OutputFile[]>()
+  for (const f of files) {
+    if (!groups.has(f.chat)) groups.set(f.chat, [])
+    groups.get(f.chat)!.push(f)
+  }
+  const remove = async () => {
+    setBusy(true)
+    select([])
+    try {
+      const body = { days: Number(days), keys: selection.map(f => f.key) }
+      const r = await store.api.call<{ deleted: number; bytes: number; failed: number }>('POST', '/api/storage/outputs/delete', { body })
+      const skipped = selection.length - r.deleted
+      setNote(`Removed ${r.deleted} · ${formatBytes(r.bytes)}` + (skipped ? ` · ${skipped} skipped (${r.failed} errors)` : ''))
+    } catch (e) {
+      setNote((e as Error).message)
+    } finally {
+      setBusy(false)
+      setReport(null)
+      refresh(n => n + 1)
+    }
+  }
+  const fileRow = (f: OutputFile) => (
+    <div className="old-chat small" key={f.key}>
+      <div className="grow" style={{ overflowWrap: 'anywhere' }}>{f.name}
+        <div className="muted">{mode === 'files' && f.title + ' · '}{formatBytes(f.bytes)} · {dayWord(f.age)} ago</div>
+      </div>
+      <Button size="s" variant="text" disabled={busy} onClick={() => select([f])}>Delete</Button>
+    </div>
+  )
+  return (
+    <div className="card">
+      <div className="title-m">Clean generated files</div>
+      <p className="small muted">Only files in dedicated chat output folders. Legacy files, chats, code and memory stay intact.</p>
+      <TextField label="Last edited more than (days)" value={days} inputMode="numeric" maxLength={4} disabled={busy}
+        error={!valid} onChange={v => { setReport(null); setError(''); setNote(''); setDays(v.replace(/\D/g, '')); refresh(n => n + 1) }} />
+      {note && <p role="status">{note}</p>}
+      {!valid ? 'Enter 1 to 3650 days.' : error ? <div>{error} <Button onClick={() => { setError(''); refresh(n => n + 1) }}>Retry</Button></div>
+        : !report ? 'Looking…' : !report.enabled ? 'The outputs folder is not shared.' : <>
+          {report.more && <div>Partial list. Only the files shown can be removed.</div>}
+          {!files.length ? 'No matching files.' : <>
+            <div className="title-m">{outputSummary(files)}</div>
+            <Button full variant="primary" disabled={busy} onClick={() => select(files)}>
+              {report.more ? 'Clean listed files' : 'Clean all matching files'}
+            </Button>
+            <Segments label="Group files by" value={mode} onChange={setMode}
+              options={[{ id: 'chats', label: chatCount(groups.size) }, { id: 'files', label: files.length + ' files' }]} />
+            <div style={{ maxHeight: '50vh', overflowY: 'auto' }}>
+              {mode === 'files' ? files.map(fileRow) : [...groups.entries()].map(([id, items]) => (
+                <div key={id} className="old-chat" style={{ alignItems: 'baseline' }}>
+                  <details className="grow">
+                    <summary style={{ cursor: 'pointer', overflowWrap: 'anywhere' }}>{items[0].title}
+                      <div className="small muted">{outputSummary(items)}</div>
+                    </summary>
+                    {items.map(fileRow)}
+                  </details>
+                  <Button size="s" disabled={busy} onClick={() => select(items)}>Clean</Button>
+                </div>
+              ))}
+            </div>
+          </>}
+        </>}
+      {selection.length > 0 && <Dialog title={'Delete ' + outputSummary(selection) + '?'} onClose={() => select([])}>
+        <p>Older than {dayWord(Number(days))}. These files will no longer open from chat. This cannot be undone.</p>
+        {selection.map(f => <p key={f.key} style={{ overflowWrap: 'anywhere' }}>{f.name}<br />
+          <span className="small muted">{f.title} · {formatBytes(f.bytes)}</span></p>)}
+        <Button onClick={() => select([])}>Cancel</Button>
+        <Button variant="danger" disabled={busy} onClick={remove}>Delete files</Button>
+      </Dialog>}
+    </div>
   )
 }

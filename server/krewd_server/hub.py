@@ -50,6 +50,7 @@ from .recovery import RecoveryMixin
 from .board import BoardMixin, CardChat, krewd_command, with_cards
 from .projects import ProjectsMixin
 from .chat_files import ChatFiles
+from .outputs import root_for
 from .voice import RULES as VOICE_RULES, Voice
 from .waits import WaitsMixin
 
@@ -2983,6 +2984,8 @@ class Hub(RecoveryMixin, DispatchMixin, RemindersMixin, BoardMixin, ProjectsMixi
             prompt_text = _prompt_text((await self._voice_text(rt, text, meta))[0], tabs, chats, (meta or {}).get("notes"), files)
             if purpose != "compact" and (rules := await self._board_preface(rt, fresh)):
                 prompt_text = rules + "\n\n---\n\n" + prompt_text
+            if purpose != "compact" and not prompt_text.startswith("/") and (root := root_for(self.settings)):
+                prompt_text += f"\n\n(Krewd deliverables folder: {root}/chats/{rt.id}/. Create as needed and save new deliverables only there.)"
             if fresh:
                 # A new agent session learns which chat it is, for `krewd chat history` and `krewd side`. At the end,
                 # since agents name a chat after the start of its first prompt.

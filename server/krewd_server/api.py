@@ -23,7 +23,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query, Reques
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import AwareDatetime, BaseModel, Field, ValidationError, field_validator, model_validator
 
-from . import __version__, tls
+from . import __version__, outputs, tls
 from .asks import DEFAULT_SECONDS as ASK_SECONDS, MAX_SECONDS as ASK_MAX_SECONDS, Ask, Asks, location_text
 from .secrets_store import SecretRequest, Secrets, origin as url_origin, parse_fields
 from . import sudo_runs
@@ -253,6 +253,11 @@ class BoardSays(BaseModel):
     keep: bool = False
     n: float | None = Field(default=None, ge=0)
     of: float | None = Field(default=None, gt=0)
+
+
+class DeleteOutputs(BaseModel):
+    days: int = Field(ge=1, le=3650)
+    keys: list[str] = Field(min_length=1, max_length=outputs.LIMIT)
 
 
 class DeleteOldChats(BaseModel):
@@ -1543,6 +1548,16 @@ def create_app(hub: Hub, token: str, lifespan_hub: bool = True) -> FastAPI:
     @app.post("/api/sessions/{session_id}/trim", dependencies=auth)
     async def trim_session(session_id: uuid.UUID) -> dict[str, Any]:
         return await hub.trim_session(session_id)
+
+    @app.get("/api/storage/outputs", dependencies=auth)
+    async def generated_outputs(days: int = Query(ge=1, le=3650)) -> dict[str, Any]:
+        return await outputs.report(hub, days)
+
+    @app.post("/api/storage/outputs/delete", dependencies=auth)
+    async def delete_outputs(body: DeleteOutputs) -> dict[str, Any]:
+        if any(len(k) != 64 for k in body.keys):
+            raise HTTPException(422, "Invalid file selection")
+        return await outputs.report(hub, body.days, set(body.keys))
 
     @app.get("/api/storage", dependencies=auth)
     async def storage() -> dict[str, Any]:

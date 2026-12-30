@@ -340,7 +340,12 @@ class ChatFiles:
             since = chat["files_at"] or chat["created_at"]
             shelf = await asyncio.to_thread(self.shelf.look, self.settings.shared)
             named = await self._named_files(session_id, since)
-            made = await self._made_files(session_id, since.timestamp(), shelf)
+            # A managed directory identifies its chat even across engine changes and background writes.
+            base = self.settings.workdir / "outputs" / "chats"
+            own = base / str(session_id)
+            made = [Suspect.of(path, entry) for path, entry in shelf.items() if Path(path).is_relative_to(own)]
+            legacy = {path: entry for path, entry in shelf.items() if not Path(path).is_relative_to(base)}
+            made.extend(await self._made_files(session_id, since.timestamp(), legacy))
             async with self.pool.acquire() as conn, conn.transaction():
                 # The chat may have been deleted meanwhile.
                 if await conn.fetchval("select 1 from sessions where id = $1 for key share", session_id) is None:
