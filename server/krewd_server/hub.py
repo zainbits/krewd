@@ -2133,6 +2133,9 @@ class Hub(RecoveryMixin, DispatchMixin, RemindersMixin, BoardMixin, ProjectsMixi
         )
         if row:
             await self.emit(row["session_id"], "message", db.message_json(row))
+            if (row["meta"] or {}).get("waits"):
+                # Hide the wake card on delivery. Keep tracking the retry until its turn settles.
+                await self.waits_changed()
         return row
 
     async def _voice_text(self, rt: Runtime, text: str, meta: dict[str, Any] | None) -> tuple[str, bool]:
@@ -3312,6 +3315,14 @@ class Hub(RecoveryMixin, DispatchMixin, RemindersMixin, BoardMixin, ProjectsMixi
                 tool["diffs"] = await asyncio.to_thread(file_diffs.locate, tool["diffs"], "new")
         # Images come back as base64 (content blocks, or raw output): saved as files, never shown as text.
         names = self.tool_images.save(rt.id, images or raw_images)
+        # Some ACP adapters report only the path on a successful View Image read.
+        if (not names and not tool.get("images") and tool.get("status") == "completed"
+                and before.get("status") not in DONE_TOOL and tool.get("kind") == "read"
+                and str(tool.get("title", "")).startswith("View Image ")):
+            roots = [self.settings.workdir / "cases", *self.settings.shared, *self.settings.tool_image_dirs]
+            preview = await asyncio.to_thread(self.tool_images.preview, tool, roots)
+            if preview:
+                names = self.tool_images.save(rt.id, [preview])
         if "krewd phone" in str(tool.get("input") or "") and isinstance(tool.get("output"), str):
             # A phone screenshot: the command printed where it saved it; the step shows that picture.
             names += [n for n in named_in(tool["output"], rt.id) if self.tool_images.path(n) is not None]

@@ -285,7 +285,7 @@ Only a completed turn can finish a job successfully. Routine and reminder attemp
 
 Sessions expose `actions`, the pending questions and secret requests with their kind, ID and owner-facing text. Approvals retain their own pending list. Board cards expose `ready` and a nullable `blocker` with `kind`, `text` and an optional request `id`. Use Answer only for a question. A review has no answer form. A failed manager has status `failed` and its own wait on the board.
 
-Failed chats can offer a manual retry. A manager retry uses the original operation and card. Ordinary retries ask the agent to check previous results before continuing. Wait JSON adds `recovery` (failure kind), `detail`, `manager` and `waking`. A manual retry stays visible while queued or running. A new failure reports the latest reason. An owner can dismiss it or retry. No account changes happen automatically.
+Failed chats can offer a manual retry. A manager retry uses the original operation and card. Ordinary retries ask the agent to check previous results before continuing. Wait JSON adds `recovery` (failure kind), `detail`, `manager` and `waking`. A manual retry stays visible until its message is delivered. Krewd tracks the result through the end of the turn. A new failure reports the latest reason. An owner can dismiss it or retry. No account changes happen automatically.
 
 ## Waits
 
@@ -511,6 +511,8 @@ A `tool` event is the whole tool call as Krewd knows it; each later event with t
 - `diffs`: the files an edit changes, from the ACP `diff` items in the call's content (`diffs.py`): `[{path, patch, adds, dels, op?, cut?, big?, trimmed?}]`, one entry per file. `patch` is unified hunks without file headers: a `@@ -12,7 +12,9 @@` line, then lines that start with a space (unchanged), `-` or `+`. A bare `@@ @@` header means the place in the file is not known (the agent sent no line and the lines were not found exactly once in the file). `op` is `add` for a new file and `delete` for a removed one. One call keeps at most 1,200 patch lines and 60,000 characters; `cut` counts the lines left out, and `big` marks a change too large to diff (no patch). The apps colour these lines and never diff anything themselves. An approval's `tool` carries the same `diffs` for the edit it asks about.
 
 ## Images in tool results
+
+For a completed `View Image` read with only a path, Krewd can save a preview up to 1920 pixels on the longest side. The title and input must agree on the absolute path. Its resolved file must be under the work directory’s `cases` folder, a shared folder or a folder in `KREWD_TOOL_IMAGE_DIRS`. Missing or unsupported images keep the path alone.
 
 When a tool result carries an image (an ACP image content block, or an `image` block with base64 `source` in the raw output, as Claude Code's Read returns for a screenshot), Krewd saves it once as `~/.krewd/common/tool-images/<first 8 characters of the session id>-<content hash>.<png|jpg|gif|webp>` and lists the names on the `tool` event as `images: [name, ...]`. The base64 never appears in `output`. `GET /api/tool-images/{name}` returns the image; any other name is 404.
 

@@ -376,3 +376,21 @@ async def test_quota_without_reset_does_not_guess_a_time(hub, monkeypatch):
     with pytest.raises(Conflict, match="No confirmed reset"):
         await hub.schedule_recovery(uuid.UUID(w["id"]))
     assert await status(hub, w) == "failed"
+
+
+async def test_manual_retry_card_clears_on_delivery_before_turn_end(hub, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    sid = await chat(hub)
+    await hub.offer_recovery(sid, "quota", "Usage limit")
+    [w] = await hub.list_waits()
+    monkeypatch.setattr(hub, "retry_prompt", AsyncMock(return_value=("wait", "hold", {})))
+    await hub.wake_now(uuid.UUID(w["id"]))
+
+    async def cleared():
+        return not await hub.list_waits() and not hub.waits_sent
+
+    await until(cleared)
+    assert await status(hub, w) == "woken"
+    await hub.cancel(sid)
+    await settled(hub, w)

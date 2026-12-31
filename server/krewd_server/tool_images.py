@@ -13,10 +13,14 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import io
+import json
 import os
 import re
 from pathlib import Path
 from typing import Any
+
+from PIL import Image, ImageOps
 
 MAX_IMAGES = 8
 MAX_BYTES = 20 * 1024 * 1024
@@ -76,6 +80,43 @@ class ToolImages:
     def prepare(self) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
         os.chmod(self.root, 0o700)
+
+    @staticmethod
+    def preview(tool: dict[str, Any], roots: list[Path]) -> tuple[str, str] | None:
+        """Snapshot pixels only from approved work folders. Never serve an agent-supplied path."""
+        try:
+            args = json.loads(tool.get("input") or "{}")
+            name = args.get("path") if isinstance(args, dict) else None
+            if not isinstance(name, str) or tool["title"] != f"View Image {name}" or not Path(name).is_absolute():
+                return None
+            path = Path(name).resolve(strict=True)
+            if not any(path.is_relative_to(root.resolve()) for root in roots):
+                return None
+            if not path.is_file() or path.stat().st_size > MAX_BYTES:
+                return None
+            with path.open("rb") as file:
+                # A linked project may move while the agent works. Check the opened file too.
+                if Path(f"/proc/self/fd/{file.fileno()}").resolve(strict=True) != path:
+                    return None
+                data = file.read(MAX_BYTES + 1)
+            if len(data) > MAX_BYTES:
+                return None
+            with Image.open(io.BytesIO(data), formats=["JPEG", "PNG", "WEBP", "GIF"]) as source:
+                if source.width * source.height > 40_000_000:
+                    return None
+                source.thumbnail((1920, 1920))
+                jpeg = source.format == "JPEG"
+                pixels = ImageOps.exif_transpose(source).convert("RGB" if jpeg else "RGBA")
+                pixels.info.clear()
+                output = io.BytesIO()
+                if jpeg:
+                    pixels.save(output, "JPEG", quality=90)
+                else:
+                    pixels.save(output, "PNG")
+                return base64.b64encode(output.getvalue()).decode("ascii"), "image/jpeg" if jpeg else "image/png"
+        except (OSError, ValueError, RuntimeError, SyntaxError, Image.DecompressionBombError):
+            # Missing, clipped, corrupt or already removed: retain the original path-only step.
+            return None
 
     def save(self, session_id: Any, images: list[tuple[str, str]]) -> list[str]:
         """Writes each image once (named by its content hash) and returns the file names."""

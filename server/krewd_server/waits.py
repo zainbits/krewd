@@ -181,7 +181,8 @@ class WaitsMixin:
         rows = await self.pool.fetch(
             """select w.*, s.title from waits w join sessions s on s.id = w.session_id
                where w.status in ('waiting', 'failed') or
-                     (w.status in ('firing','woken') and (w.recovery is not null or w.reason in ('reset','the owner woke you')))
+                     (w.status in ('firing','woken') and (w.recovery is not null or w.reason in ('reset','the owner woke you'))
+                      and not exists (select 1 from messages m where m.id=w.message_id and m.state='delivered'))
                order by w.status = 'waiting', coalesce(w.expect_at, w.at) nulls last, w.created_at""")
         return [*(wait_json(r) for r in rows), *self.waits_own]
 

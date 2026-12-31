@@ -1967,3 +1967,40 @@ async def test_recover_queued_routine_before_message_is_stored(hub, monkeypatch)
     await wait_run(hub, rid, "done")
     assert await hub.pool.fetchval("select count(*) from messages where session_id=$1", uuid.UUID(run["session_id"])) == 1
     assert await hub.pool.fetchval("select dispatch from routine_runs where routine_id=$1", rid) is None
+
+
+async def test_path_only_view_image(hub, tmp_path):
+    from PIL import Image
+
+    sid = uuid.UUID((await hub.create_session("hello"))["id"])
+    await wait_for(hub, sid, "turn_end")
+    rt = await hub._runtime(sid)
+    folder = tmp_path / "cases"
+    folder.mkdir()
+    photo = folder / "master.jpg"
+    Image.new("RGB", (100, 50), "red").save(photo)
+    outside = tmp_path / "private.jpg"
+    outside.write_bytes(photo.read_bytes())
+    link = folder / "link.jpg"
+    link.symlink_to(outside)
+    for key, path in [("good", photo), ("link", link), ("missing", folder / "missing.jpg"), ("failed", photo)]:
+        await hub._tool(rt, {"toolCallId": key, "kind": "read", "title": f"View Image {path}",
+                             "rawInput": {"path": str(path)}})
+        assert "images" not in rt.tools[key]
+        await hub._tool(rt, {"toolCallId": key, "status": "failed" if key == "failed" else "completed"})
+        assert ("images" in rt.tools[key]) == (key == "good")
+    from dataclasses import replace
+
+    studio = tmp_path / "studio"
+    studio.mkdir()
+    (studio / "cover.jpg").write_bytes(photo.read_bytes())
+    (folder / "project").symlink_to(studio, target_is_directory=True)
+    cover = folder / "project" / "cover.jpg"
+    hub.settings = replace(hub.settings, tool_image_dirs=(studio,))
+    await hub._tool(rt, {"toolCallId": "studio", "kind": "read", "title": f"View Image {cover}",
+                         "rawInput": {"path": str(cover)}, "status": "completed"})
+    assert rt.tools["studio"]["images"] == rt.tools["good"]["images"]
+    assert studio not in hub.settings.shared
+    photo.unlink()
+    with Image.open(hub.tool_images.path(rt.tools["good"]["images"][0])) as saved:
+        assert saved.size == (100, 50)

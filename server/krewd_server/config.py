@@ -95,6 +95,7 @@ class Settings:
     max_upload_mb: int = 1024
     # The owner's services (KREWD_SERVICES_FILE, YAML; resources.py): the board never closes them with a task.
     services_file: Path | None = None
+    tool_image_dirs: tuple[Path, ...] = ()  # extra roots for successful image reads only
     share_dirs: tuple[Path, ...] = ()  # folders the agents hand files back from; empty means workdir/outputs
     # HTTPS on every non-loopback address with Krewd's own certificate ("auto"), or plain HTTP everywhere ("off").
     tls: str = "auto"
@@ -247,6 +248,10 @@ def load_settings() -> Settings:
         data_dir=Path(os.path.expanduser(os.environ.get("KREWD_DATA_DIR", "~/.krewd"))),
         max_upload_mb=int(os.environ.get("KREWD_MAX_UPLOAD_MB", "1024")),
         services_file=Path(os.path.expanduser(os.environ["KREWD_SERVICES_FILE"])) if os.environ.get("KREWD_SERVICES_FILE") else None,
+        tool_image_dirs=tuple(
+            Path(d.strip()).expanduser() for d in os.environ.get("KREWD_TOOL_IMAGE_DIRS", "").split(os.pathsep)
+            if d.strip() and Path(d.strip()).expanduser().is_absolute()
+        ),
         share_dirs=tuple(
             Path(os.path.expanduser(d)) for d in os.environ.get("KREWD_SHARE_DIRS", "").split(os.pathsep) if d.strip()
         ),
