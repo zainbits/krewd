@@ -19,6 +19,8 @@ data class PlanUsage(
     val checkedAt: String?,
     /** Whose limits these are, for an agent that can have several accounts (Codex). */
     val account: String? = null,
+    val accounts: List<AgentAccount> = emptyList(),
+    val windows: List<PlanLimit> = emptyList(),
 ) {
     companion object {
         fun from(o: JSONObject) = PlanUsage(
@@ -31,6 +33,8 @@ data class PlanUsage(
             error = o.optString("error").takeIf { o.has("error") && !o.isNull("error") },
             checkedAt = o.optString("checked_at").takeIf { o.has("checked_at") && !o.isNull("checked_at") },
             account = o.optStringOrNull("account"),
+            accounts = o.optJSONArray("accounts").objects().map { AgentAccount.from(it) },
+            windows = PlanMeter.from(o)?.windows.orEmpty(),
         )
     }
 }

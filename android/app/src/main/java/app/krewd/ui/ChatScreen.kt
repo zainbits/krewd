@@ -563,7 +563,6 @@ fun ChatScreen(state: UiState, viewModel: KrewdViewModel, boardUi: BoardUi = rem
                         }
                         // At full height and minimised only the message itself (or the chat) counts; the box says what waits.
                         if (boxSize == BoxSize.Auto) {
-                            if (slot.panel == null) PlanWarning(plan) { slot.open(PanelTab.Agent); plan.expanded = true }
                             if (tabs.isNotEmpty()) {
                                 Row(Modifier.padding(start = 4.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     tabs.forEach { tab ->

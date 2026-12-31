@@ -12,7 +12,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -30,18 +29,18 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
 import app.krewd.Connection
 import app.krewd.KrewdViewModel
 import app.krewd.UiState
 import app.krewd.data.PlanLimit
 import app.krewd.data.PlanMeter
 import app.krewd.data.planMeter
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import java.time.Instant
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
 import java.util.Optional
 import kotlin.coroutines.resume
 
@@ -49,42 +48,20 @@ import kotlin.coroutines.resume
 class ChatPlan {
     var meter by mutableStateOf<PlanMeter?>(null)
     var expanded by mutableStateOf(false)
-    var now by mutableStateOf(Instant.now())
 }
 
-/** Only the visible chat asks, never all the owner's agents. The server coalesces checks for a minute. */
+/** A reading belongs to one opening of the Agent panel. Discard late replies after closing. */
 @Composable
 fun rememberChatPlan(state: UiState, vm: KrewdViewModel, tab: PanelTab?): ChatPlan {
     val chat = state.openSession
     val engine = chat?.engine
-    val online = state.connection is Connection.Online
-    val login = state.logins.find { it.engine == engine }
-    val plan = remember(chat?.id, engine, online, login?.profile, login?.account) { ChatPlan() }
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(plan, tab) { if (tab != PanelTab.Agent) plan.expanded = false }
-    LaunchedEffect(lifecycle, plan, chat?.status == "running", tab == PanelTab.Agent) {
-        if (engine == null || !online) return@LaunchedEffect
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (true) {
-                val reading = suspendCancellableCoroutine<PlanMeter?> { continuation ->
-                    vm.request({ Optional.ofNullable(it.planMeter(engine)) }) { result, _ ->
-                        continuation.resume(result?.orElse(null))
-                    }
-                }
-                plan.meter = reading
-                plan.now = Instant.now()
-                if (reading == null) break
-                // No background CLI checks for idle chats. Recheck on next open, turn or resume.
-                if (tab != PanelTab.Agent && chat.status != "running") break
-                delay(90_000)
-            }
-        }
-    }
-    LaunchedEffect(plan, lifecycle) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            while (true) {
-                plan.now = Instant.now()
-                delay(30_000)
+    val open = tab == PanelTab.Agent
+    val plan = remember(chat?.id, engine, open) { ChatPlan() }
+    LaunchedEffect(plan) {
+        if (!open || engine == null || state.connection !is Connection.Online) return@LaunchedEffect
+        plan.meter = suspendCancellableCoroutine<PlanMeter?> { continuation ->
+            vm.request({ Optional.ofNullable(it.planMeter(engine)) }) { result, _ ->
+                continuation.resume(result?.orElse(null))
             }
         }
     }
@@ -144,6 +121,26 @@ fun PlanRing(plan: ChatPlan) {
     }
 }
 
+/** Only the reset label ticks. The reading itself stays fixed until the next visit. */
+@Composable
+internal fun ResetCountdown(window: PlanLimit, modifier: Modifier = Modifier) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val reset = window.reset
+    val now by produceState(Instant.now(), lifecycle, reset) {
+        if (reset == null) return@produceState
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                value = Instant.now()
+                val remaining = reset.toEpochMilli() - value.toEpochMilli()
+                if (remaining <= 0) break
+                delay((remaining - 1) % 60_000 + 1)
+            }
+        }
+    }
+    val left = window.countdown(now) ?: return
+    Text(left, modifier, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
 @Composable
 fun PlanDetails(plan: ChatPlan) {
     val meter = plan.meter ?: return
@@ -166,24 +163,11 @@ fun PlanDetails(plan: ChatPlan) {
                     Box(Modifier.padding(vertical = 5.dp).fillMaxWidth().height(4.dp).background(ink.copy(alpha = .25f), CircleShape)) {
                         Box(Modifier.fillMaxHeight().fillMaxWidth(window.left / 100f).background(ink, CircleShape))
                     }
-                    val time = window.resetTime(plan.now)
+                    ResetCountdown(window)
+                    val time = window.resetTime(Instant.now())
                     Text(if (time == null) "Reset unknown" else "Resets $time", style = MaterialTheme.typography.bodySmall)
-                    window.countdown(plan.now)?.let { Text(it, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall) }
                 }
             }
         }
-    }
-}
-
-@Composable
-fun PlanWarning(plan: ChatPlan, open: () -> Unit) {
-    val limit = plan.meter?.warning ?: return
-    if (limit.reset?.isAfter(plan.now) == false) return
-    val colors = MaterialTheme.colorScheme
-    val label = if (limit.left == 0) "limit reached" else "· ${limit.left}% left"
-    val reset = limit.resetTime(plan.now)?.let { " · Resets $it" }.orEmpty()
-    Surface(onClick = open, shape = CircleShape, color = colors.surfaceContainerHighest, modifier = Modifier.padding(bottom = 6.dp)) {
-        Text("${limit.name} $label$reset", Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-            color = leftInk(limit.left), style = MaterialTheme.typography.labelMedium)
     }
 }

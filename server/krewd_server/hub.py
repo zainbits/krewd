@@ -40,7 +40,7 @@ from .config import Engine, Profile, Settings
 from .logins import LoginError, Logins
 from .outcomes import classify
 from .plan_meter import claude_windows, meter_windows
-from .plan_usage import PlanUsage
+from .plan_usage import MIN_GAP_S, PlanUsage
 from .profiles import (PRESETS, Gateways, ProfileError, check_gateway, set_key, slug, valid_url,
                        write_claude_settings, write_profiles)
 from .routines import Invalid
@@ -746,21 +746,21 @@ class Hub(RecoveryMixin, DispatchMixin, RemindersMixin, BoardMixin, ProjectsMixi
             self.accounts.remember(engine.id, account_id, status)
         return status
 
-    def _refresh_login(self, engine: Engine, account_id: str | None = None, full: bool = False) -> bool:
+    def _refresh_login(self, engine: Engine, account_id: str | None = None) -> bool:
         """Check a sign-in in the background when what is known is old. True while a check runs."""
         if engine.gateway == "codex":
             account_id = account_id or self.accounts.active(engine.id)
         on = self._on_account(engine, account_id)
-        name = f"{on.id} full" if full else on.id
+        name = on.id
         if name in self.checking:
             return True
-        if self.closing or not (self.logins.stale_full(on.id) if full else self.logins.stale(on.id)):
+        if self.closing or not self.logins.stale(on.id):
             return False
         self.checking.add(name)
 
         async def check() -> None:
             try:
-                await self._check_login(engine, account_id, full)
+                await self._check_login(engine, account_id)
             except (AccountError, OSError) as exc:
                 log.warning("could not check the sign-in of %s: %s", on.id, exc)
             finally:
@@ -778,7 +778,7 @@ class Hub(RecoveryMixin, DispatchMixin, RemindersMixin, BoardMixin, ProjectsMixi
         self._refresh_login(engine)
         return self.logins.known(self._on_account(engine).id)
 
-    def _account_list(self, engine: Engine) -> list[dict[str, Any]]:
+    def _account_list(self, engine: Engine, *, usage: bool = False) -> list[dict[str, Any]]:
         listing = []
         for account in self.accounts.all(engine.id):
             status = self.logins.status.get(self._on_account(engine, account["id"]).id) or {}
@@ -790,7 +790,7 @@ class Hub(RecoveryMixin, DispatchMixin, RemindersMixin, BoardMixin, ProjectsMixi
                 "plan": account.get("plan"),
                 "logged_in": status.get("logged_in"),
                 "expired": bool(status.get("expired")),
-                "usage": status.get("usage"),
+                "usage": status.get("usage") if usage else None,
                 "error": status.get("error"),
             })
         return listing
@@ -801,8 +801,8 @@ class Hub(RecoveryMixin, DispatchMixin, RemindersMixin, BoardMixin, ProjectsMixi
             if not engine.gateway:
                 continue
             codex = engine.gateway == "codex"
-            if codex:  # the list shows each account's email and used limits, so all of them are asked
-                checking = any([self._refresh_login(engine, a["id"], full=True) for a in self.accounts.all(engine.id)])
+            if codex:  # account selection needs sign-in state only
+                checking = any([self._refresh_login(engine, a["id"]) for a in self.accounts.all(engine.id)])
             else:
                 checking = self._refresh_login(engine)
             status = self.logins.status.get(self._on_account(engine).id) or {}
@@ -946,6 +946,23 @@ class Hub(RecoveryMixin, DispatchMixin, RemindersMixin, BoardMixin, ProjectsMixi
             windows = meter_windows(windows, datetime.now(UTC))
             return {"state": "ok", "windows": windows} if windows else unavailable
 
+    async def _usage_accounts(self, engine: Engine, refresh: bool) -> list[dict[str, Any]]:
+        """Only Plan usage asks all accounts. Coalesce visits with active panel checks."""
+        async def check(account_id: str) -> None:
+            key = self._on_account(engine, account_id).id
+            last = (self.logins.status.get(key) or {}).get("asked")
+            if not self.logins.stale_full(key) and not (refresh and last is not None and time.monotonic() - last >= MIN_GAP_S):
+                return
+            try:
+                await self._check_login(engine, account_id, full=True)
+            except (AccountError, OSError) as exc:
+                log.warning("Account usage unavailable for %s: %s", key, type(exc).__name__)
+                raise Conflict("Could not check account usage") from None
+
+        async with self.meter_locks.setdefault(engine.id, asyncio.Lock()):
+            await asyncio.gather(*(check(a["id"]) for a in self.accounts.all(engine.id)))
+            return self._account_list(engine, usage=True)
+
     async def usage(self, refresh: bool = False) -> dict[str, Any]:
         """Plan usage of every agent (Settings > Plan usage). Only an agent on its sign-in account has plan limits:
         one on a profile is billed by its gateway and is not asked, nor is one that is not signed in. The agents
@@ -956,14 +973,21 @@ class Hub(RecoveryMixin, DispatchMixin, RemindersMixin, BoardMixin, ProjectsMixi
             profile = self._profile_of(engine)
             if profile:
                 return {**entry, "state": "profile", "profile": profile.name}
+            on = self._on_account(engine)
+            if engine.gateway == "codex":
+                entry["accounts"] = await self._usage_accounts(engine, refresh)
+                entry["account"] = next((a["email"] for a in entry["accounts"] if a["active"]), None)
             if self._signed_in(engine) is False:
                 return {**entry, "state": "signed_out"}
-            on = self._on_account(engine)
-            if engine.gateway == "codex":  # whose limits these are
-                entry["account"] = (self.accounts.get(engine.id, self.accounts.active(engine.id)) or {}).get("email")
             env = dict(on.env)
             env.setdefault("BH_AGENT_WORKSPACE", str(self.harness_workspace))
-            return {**entry, **await self.plan_usage.get(on, env, refresh)}
+            report = await self.plan_usage.get(on, env, refresh)
+            if self._profile_of(engine) or on.id != self._on_account(engine).id:
+                raise Conflict("Account changed during check")
+            if engine.gateway == "claude" and report["state"] == "ok":
+                windows = claude_windows(report["text"], datetime.fromisoformat(report["checked_at"]))
+                entry["windows"] = meter_windows(windows, datetime.now(UTC))
+            return {**entry, **report}
 
         if self.closing:
             raise Conflict("Krewd is shutting down")

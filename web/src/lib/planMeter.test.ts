@@ -14,3 +14,12 @@ test('the weekly warning leaves the centre on the short window', () => {
   assert.equal(windowName(week.minutes), 'Weekly')
   assert.equal(lowWindow([{ ...five, used_percent: 100 }], now + 3600000), undefined)
 })
+
+test('countdown retains minutes for weekly limits and stops at the exact reset', () => {
+  const w = { minutes: 10080, used_percent: 15, resets_at: '2026-12-31T10:00:00Z' }
+  const at = Date.parse(w.resets_at)
+  assert.equal(resetTime(w, at - 93780000)?.left, 'in 1d 2h 3m')
+  assert.equal(resetTime(w, at - 7380000)?.left, 'in 2h 3m')
+  assert.equal(resetTime(w, at - 500)?.left, 'in 1m')
+  assert.equal(resetTime(w, at)?.left, 'Reset due')
+})

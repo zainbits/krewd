@@ -1,53 +1,32 @@
 import { useEffect, useState } from 'react'
-import { lowWindow, resetTime, windowName, type Meter, type PlanWindow } from '../lib/planMeter'
-import { store, useStore } from '../lib/store'
+import { resetTime, windowName, type Meter, type PlanWindow } from '../lib/planMeter'
+import { store } from '../lib/store'
 import './planMeter.css'
 
-export function useChatPlan(engine: string | undefined, running: boolean, open: boolean) {
-  const online = useStore(s => s.connection.kind === 'online')
-  const [reading, setReading] = useState<{ engine: string; meter: Meter }>()
+export function useChatPlan(chat: string, engine: string | undefined, open: boolean) {
+  const [reading, setReading] = useState<{ chat: string; engine: string; meter: Meter }>()
   const [expanded, setExpanded] = useState(false)
-  const [now, setNow] = useState(Date.now)
-  useEffect(() => { if (!open) setExpanded(false) }, [open])
-  useEffect(() => { setExpanded(false) }, [engine])
   useEffect(() => {
-    if (!online || !engine) { setReading(undefined); return }
-    let timer: ReturnType<typeof setTimeout> | undefined
-    let request: AbortController | undefined
-    async function check(id: string) {
-      clearTimeout(timer)
-      request?.abort()
-      if (document.hidden) return
-      const controller = request = new AbortController()
+    setExpanded(false)
+    setReading(undefined)
+    if (!open || !engine || store.state.connection.kind !== 'online') return
+    const controller = new AbortController()
+    // React StrictMode can clean up a mount immediately. Only the surviving opening issues a request.
+    queueMicrotask(async () => {
+      if (controller.signal.aborted) return
       try {
-        const meter = await store.api.call<Meter>('GET', `/api/usage/${encodeURIComponent(id)}/meter`,
+        const meter = await store.api.call<Meter>('GET', `/api/usage/${encodeURIComponent(engine)}/meter`,
           { timeoutMs: 100000, signal: controller.signal, retry: false })
-        if (controller.signal.aborted) return
-        setReading({ engine: id, meter })
-        setNow(Date.now())
-        if (meter.state !== 'hidden' && (open || running)) timer = setTimeout(() => void check(id), 90000)
+        if (!controller.signal.aborted) setReading({ chat, engine, meter })
       } catch {
-        // Offline or an older server: never show a stale allowance.
         if (!controller.signal.aborted) setReading(undefined)
       }
-    }
-    const visibility = () => void check(engine)
-    visibility()
-    document.addEventListener('visibilitychange', visibility)
-    return () => {
-      request?.abort()
-      clearTimeout(timer)
-      document.removeEventListener('visibilitychange', visibility)
-    }
-  }, [engine, online, open, running])
-  useEffect(() => {
-    if (!expanded) return
-    setNow(Date.now())
-    const tick = setInterval(() => setNow(Date.now()), 30000)
-    return () => clearInterval(tick)
-  }, [expanded])
-  const meter = reading && reading.engine === engine && reading.meter.state !== 'hidden' ? reading.meter : undefined
-  return { meter, expanded, setExpanded, now }
+    })
+    return () => controller.abort()
+  }, [chat, engine, open])
+  const meter = open && reading?.chat === chat && reading.engine === engine && reading.meter.state !== 'hidden'
+    ? reading.meter : undefined
+  return { meter, expanded, setExpanded }
 }
 
 export type ChatPlan = ReturnType<typeof useChatPlan>
@@ -82,6 +61,31 @@ export function PlanRing({ plan }: { plan: ChatPlan }) {
   </button>
 }
 
+/** A local clock only. Wake on the next displayed minute change and stop at reset. */
+export function ResetCountdown({ window: w }: { window: PlanWindow }) {
+  const [now, setNow] = useState(Date.now)
+  const at = Date.parse(w.resets_at ?? '')
+  useEffect(() => {
+    if (!Number.isFinite(at)) return
+    let timer: ReturnType<typeof setTimeout>
+    function tick() {
+      clearTimeout(timer)
+      if (document.hidden) return
+      const current = Date.now()
+      setNow(current)
+      if (at > current) timer = setTimeout(tick, (at - current - 1) % 60000 + 1)
+    }
+    tick()
+    document.addEventListener('visibilitychange', tick)
+    return () => {
+      clearTimeout(timer)
+      document.removeEventListener('visibilitychange', tick)
+    }
+  }, [at])
+  const reset = resetTime(w, now)
+  return reset ? <span className="small muted">{reset.left}</span> : null
+}
+
 export function PlanDetails({ plan }: { plan: ChatPlan }) {
   if (!plan.meter) return null
   const windows = plan.meter.windows
@@ -89,22 +93,13 @@ export function PlanDetails({ plan }: { plan: ChatPlan }) {
     <div><div className="plan-limits">
       {!windows.length && <span>Limits unavailable</span>}
       {windows.map(w => {
-        const reset = resetTime(w, plan.now)
+        const reset = resetTime(w, Date.now())
         return <div key={w.minutes} className={period(w)}>
           <div><i />{windowName(w.minutes)}<b className={tone(w)}>{percent(w)} left</b></div>
           <div className="plan-bar"><div style={{ width: percent(w) }} /></div>
-          {reset ? <>Resets {reset.time}<span>{reset.left}</span></> : 'Reset unknown'}
+          {reset ? <>{plan.expanded && <ResetCountdown window={w} />}Resets {reset.time}</> : 'Reset unknown'}
         </div>
       })}
     </div></div>
   </div>
-}
-
-export function PlanWarning({ plan, open }: { plan: ChatPlan; open: () => void }) {
-  const limit = lowWindow(plan.meter?.windows ?? [], Date.now())
-  if (!limit) return null
-  const reset = resetTime(limit, Date.now())
-  return <button type="button" className={'plan-warning ' + tone(limit)} onClick={() => { open(); plan.setExpanded(true) }}>
-    {windowName(limit.minutes)} {limit.used_percent === 100 ? 'limit reached' : `· ${percent(limit)} left`}{reset && ` · Resets ${reset.time}`}
-  </button>
 }

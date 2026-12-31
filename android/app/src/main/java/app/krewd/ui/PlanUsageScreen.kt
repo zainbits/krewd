@@ -1,28 +1,21 @@
 package app.krewd.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import app.krewd.Connection
@@ -30,112 +23,131 @@ import app.krewd.KrewdViewModel
 import app.krewd.R
 import app.krewd.UiState
 import app.krewd.data.PlanUsage
-import java.time.OffsetDateTime
+import app.krewd.data.PlanLimit
+import app.krewd.data.planName
+import app.krewd.data.windowName
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
-/**
- * Settings > Plan usage: how much of each agent's subscription limits (5-hour, weekly...) is used. Only an agent on
- * its sign-in account has them; each one's own usage command answers (Claude Code `/usage`, Codex `/status`), and
- * the page shows that answer as the agent wrote it. A page of its own, without the nav bar: Back returns to Settings.
- */
+/** Opening the page starts the check in openPlanUsage. Reconnecting never replaces the report. */
 @Composable
 fun PlanUsageScreen(state: UiState, viewModel: KrewdViewModel, padding: PaddingValues) {
     BackHandler { viewModel.closeSettingsPage() }
     val online = state.connection is Connection.Online
     val agents = state.planUsage
     val loading = state.planUsageLoading
-    // Back online after a failed or missing answer: ask by itself (the server keeps answers a minute).
-    LaunchedEffect(online) {
-        if (online && (agents == null || state.planUsageError != null)) viewModel.loadPlanUsage(refresh = false)
-    }
-    LazyColumn(
-        Modifier.fillMaxSize(),
-        contentPadding = padding,
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
+    val colors = MaterialTheme.colorScheme
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = padding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item(key = "head") {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { viewModel.closeSettingsPage() }) {
-                    Icon(painterResource(R.drawable.ic_chevron_left_24), contentDescription = "Back to Settings")
+                    Icon(painterResource(R.drawable.ic_chevron_left_24), "Back to Settings")
                 }
                 Text("Plan usage", style = MaterialTheme.typography.headlineSmall, modifier = Modifier.weight(1f))
-                Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                    if (loading) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
-                    else IconButton(onClick = { viewModel.loadPlanUsage(refresh = true) }, enabled = online) {
-                        Icon(painterResource(R.drawable.ic_refresh_24), contentDescription = "Check again")
-                    }
+                FilledTonalButton(onClick = { viewModel.loadPlanUsage(refresh = true) }, enabled = online && !loading,
+                    contentPadding = PaddingValues(horizontal = 14.dp)) {
+                    if (loading) CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    else Icon(painterResource(R.drawable.ic_refresh_24), null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(7.dp))
+                    Text("Refresh")
                 }
             }
+            val status = when {
+                loading -> "Checking usage…"
+                !online -> "Offline"
+                state.planUsageError != null -> "Refresh failed"
+                agents.isNullOrEmpty() -> "No agents available"
+                else -> "Usage since each limit last reset"
+            }
+            val stale = !agents.isNullOrEmpty() && (!online || state.planUsageError != null)
+            Text(status + if (stale) " · Showing previous report" else "",
+                Modifier.padding(horizontal = 6.dp, vertical = 6.dp), style = MaterialTheme.typography.bodySmall,
+                color = if (!online || state.planUsageError != null) colors.error else colors.onSurfaceVariant)
         }
-        item(key = "about") {
-            Text(
-                "How much of each agent's plan limits is used, in the agent's own words. Only an agent on its sign-in " +
-                    "account has plan limits; one on a profile is billed by its gateway. Checking costs no tokens.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 4.dp),
-            )
+        items(agents.orEmpty(), key = { it.engine }) { agent ->
+            UsageCard(agent, lookFor(agent.engine, state.engines))
         }
-        val problem = when {
-            !online -> "Offline: plan usage needs a connection to Krewd."
-            state.planUsageError != null -> "Could not check: ${state.planUsageError}"
-            else -> null
-        }
-        if (problem != null) item(key = "problem") {
-            SectionCard {
-                Text(problem, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
-                if (online) OutlinedButton(
-                    onClick = { viewModel.loadPlanUsage(refresh = false) },
-                    enabled = !loading,
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text("Try again") }
+    }
+}
+
+private val stamp = DateTimeFormatter.ofPattern("MMM d, h:mm a").withZone(ZoneId.systemDefault())
+
+@Composable
+private fun UsageCard(agent: PlanUsage, look: KrewdLook) {
+    var expanded by rememberSaveable(agent.engine, agent.account) { mutableStateOf(false) }
+    val colors = MaterialTheme.colorScheme
+    val quiet = colors.onSurfaceVariant
+    val ink = if (colors.surface.luminance() < .5f) look.color else colors.primary
+    SectionCard {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            CrewFace(look, FaceState.Idle, 40.dp, animate = false)
+            Column(Modifier.weight(1f)) {
+                Text(agent.name, style = MaterialTheme.typography.titleLarge)
+                val checked = agent.checkedAt?.let { runCatching { stamp.format(java.time.Instant.parse(it)) }.getOrNull() }
+                if (checked != null) Text("Checked $checked", style = MaterialTheme.typography.bodySmall, color = quiet)
             }
         }
-        if (agents == null) {
-            if (loading) item(key = "asking") {
-                SectionCard {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                        Text("Asking the agents… this takes a few seconds.", style = MaterialTheme.typography.bodyMedium)
-                    }
+        if (agent.accounts.isNotEmpty()) {
+            for (account in agent.accounts) {
+                HorizontalDivider()
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(listOfNotNull(account.label, account.plan?.let(::planName)).joinToString(" · "),
+                        Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                    if (account.active) Text("Active", color = ink, style = MaterialTheme.typography.labelMedium)
+                }
+                when {
+                    account.needsSignIn -> Text(account.status, color = quiet)
+                    account.usage.isEmpty() -> Text("Limits unavailable", color = quiet)
+                    else -> account.usage.forEach { UsageBar(PlanLimit(it.minutes, 100 - it.usedPercent, it.resetsAt), ink) }
                 }
             }
-        } else if (agents.isEmpty()) {
-            item(key = "empty") { SectionCard { Text("No agents are set up.", style = MaterialTheme.typography.bodyMedium) } }
         } else {
-            items(agents, key = { it.engine }) { agent -> AgentUsageCard(agent) }
+            agent.account?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
+            agent.windows.forEach { UsageBar(it, ink) }
+        }
+        val note = when (agent.state) {
+            "profile" -> "Billed by ${agent.profile ?: "the gateway"}"
+            "signed_out" -> "Signed out"
+            "none" -> "No usage command available"
+            "error" -> agent.error ?: "Could not check usage"
+            else -> if (agent.accounts.isEmpty() && agent.windows.isEmpty()) "No plan limits reported" else null
+        }
+        if (note != null) Text(note, color = if (agent.state == "error") colors.error else quiet,
+            style = MaterialTheme.typography.bodyMedium)
+        agent.text?.let { report ->
+            HorizontalDivider()
+            Row(Modifier.fillMaxWidth().clickable { expanded = !expanded }.heightIn(min = 44.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("Full report", Modifier.weight(1f), color = quiet, style = MaterialTheme.typography.labelLarge)
+                Icon(painterResource(R.drawable.ic_ph_caret_down_24), if (expanded) "Collapse" else "Expand",
+                    Modifier.size(18.dp).rotate(if (expanded) 180f else 0f))
+            }
+            if (expanded) SelectionContainer { Markdown(report, Modifier.fillMaxWidth(), notes = false) }
         }
     }
 }
 
 @Composable
-private fun AgentUsageCard(agent: PlanUsage) {
-    SectionCard {
-        Text(agent.name, style = MaterialTheme.typography.titleMedium)
-        val muted = MaterialTheme.colorScheme.onSurfaceVariant
-        val line: String? = when (agent.state) {
-            "ok" -> listOfNotNull(agent.account, agent.command?.let { "From its $it" }, checkedAt(agent.checkedAt)).joinToString(" · ")
-            "profile" -> "Runs on ${agent.profile?.let { "the $it profile" } ?: "a profile"}: billed by that gateway, so no plan limits. " +
-                "Switch it to its sign-in account under Settings > Agents to see them."
-            "signed_out" -> "Not signed in. Sign in under Settings > Agents to see its plan limits."
-            "none" -> "This agent has no usage command, so Krewd cannot ask it." + (checkedAt(agent.checkedAt)?.let { " · $it" } ?: "")
-            else -> listOfNotNull(agent.error ?: "The check failed.", checkedAt(agent.checkedAt)).joinToString(" · ")
-        }
-        if (!line.isNullOrBlank()) Text(
-            line,
-            style = MaterialTheme.typography.bodySmall,
-            color = if (agent.state == "error") MaterialTheme.colorScheme.error else muted,
-        )
-        agent.text?.let { text ->
-            SelectionContainer { Markdown(text, Modifier.fillMaxWidth(), notes = false) }
-        }
+private fun UsageBar(window: PlanLimit, accent: Color) {
+    val colors = MaterialTheme.colorScheme
+    val used = (100 - window.left).coerceIn(0, 100)
+    val ink = when {
+        used >= 100 -> colors.error
+        used < 85 -> accent
+        colors.surface.luminance() < .5f -> Color(0xffffcc73)
+        else -> Color(0xff865000)
     }
-}
-
-private val CHECKED = DateTimeFormatter.ofPattern("HH:mm")
-
-/** "Checked at 23:41" in the phone's time zone, from the server's ISO time; null when unknown or unreadable. */
-private fun checkedAt(iso: String?): String? = iso?.let {
-    runCatching { "Checked at " + OffsetDateTime.parse(it).atZoneSameInstant(ZoneId.systemDefault()).format(CHECKED) }.getOrNull()
+    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(windowName(window.minutes), style = MaterialTheme.typography.bodyLarge)
+            ResetCountdown(window, Modifier.padding(horizontal = 8.dp))
+            Spacer(Modifier.weight(1f))
+            Text("$used% used", style = MaterialTheme.typography.titleMedium, color = ink)
+        }
+        Box(Modifier.fillMaxWidth().height(8.dp).background(colors.surfaceContainerHighest, CircleShape)) {
+            Box(Modifier.fillMaxHeight().fillMaxWidth(used / 100f).background(ink, CircleShape))
+        }
+        Text(window.reset?.let { "Resets ${stamp.format(it)}" } ?: "Reset unknown",
+            style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+    }
 }

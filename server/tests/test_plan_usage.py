@@ -143,3 +143,16 @@ async def test_chat_meter_subscription_only_and_missing_limits(hub, monkeypatch)
         monkeypatch.setattr(hub, "_profile_of", lambda _: object())
         assert (await c.get(path)).json()["state"] == "hidden"
         assert report.await_count == 2
+
+
+async def test_report_only_shows_explicit_claude_quota(hub, monkeypatch):
+    from dataclasses import replace
+    from unittest.mock import AsyncMock
+
+    hub.settings.engines["plan"] = replace(hub.settings.engines["plan"], gateway="claude")
+    monkeypatch.setattr(hub, "_signed_in", lambda engine: True)
+    report = {"state": "ok", "checked_at": "2026-12-29T04:12:00+00:00", "text": "37% Sessions"}
+    monkeypatch.setattr(hub.plan_usage, "get", AsyncMock(return_value=report))
+    assert (await hub.usage())["agents"][0]["windows"] == []
+    report["text"] += "\n**Weekly · all models** — **62%**"
+    assert (await hub.usage())["agents"][0]["windows"][0]["used_percent"] == 62

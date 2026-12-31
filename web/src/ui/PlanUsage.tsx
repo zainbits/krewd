@@ -1,102 +1,119 @@
-/**
- * Settings > Plan usage (`/settings/usage`, the app's PlanUsageScreen.kt): how much of each agent's subscription limits
- * (5-hour, weekly...) is used. Only an agent on its sign-in account has them; its own usage command answers (Claude
- * Code `/usage`, Codex `/status`) and the page shows that answer as the agent wrote it (Markdown).
- */
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ArrowClockwise, ArrowLeft } from '@phosphor-icons/react'
-import { store } from '../lib/store'
+import { store, useStore } from '../lib/store'
+import { windowName, type PlanWindow } from '../lib/planMeter'
+import { ResetCountdown } from './PlanMeter'
 import { Markdown } from './Markdown'
+import { CrewFace, lookFor } from './CrewFace'
 import { navigate } from './nav'
 import { Button, IconButton } from './kit'
+import './planUsage.css'
 
-/** One agent's plan usage (`GET /api/usage`). */
+interface Account {
+  id: string
+  email?: string
+  active: boolean
+  expired: boolean
+  logged_in: boolean | null
+  plan?: string
+  usage?: { windows: PlanWindow[] } | null
+}
+
 interface AgentUsage {
   engine: string
   name: string
   state: 'ok' | 'profile' | 'signed_out' | 'none' | 'error'
   text?: string
-  command?: string
   profile?: string
-  /** Whose limits these are, for an agent that can have several accounts (Codex). */
   account?: string | null
+  accounts?: Account[]
+  windows?: PlanWindow[]
   error?: string
   checked_at?: string
 }
 
-// The last answer, kept while the page is closed: it shows at once when the page opens again, while Krewd checks.
 let last: AgentUsage[] | null = null
 
 export function PlanUsage() {
-  const [agents, setAgents] = useState<AgentUsage[] | null>(last)
+  const [agents, setAgents] = useState(last)
   const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  // A check starts each agent's own process, so it may take a few seconds. The server keeps answers a minute and
-  // checks again at most every 10 s, so Check again is cheap to repeat.
+  const [error, setError] = useState(false)
+  const request = useRef<AbortController | null>(null)
+  const online = useStore(s => s.connection.kind === 'online')
   const load = async (refresh: boolean) => {
+    if (request.current) return
+    const controller = request.current = new AbortController()
     setLoading(true)
+    setError(false)
     try {
-      const res = await store.api.call<{ agents: AgentUsage[] }>('GET', `/api/usage${refresh ? '?refresh=true' : ''}`, { timeoutMs: 150_000 })
+      const res = await store.api.call<{ agents: AgentUsage[] }>('GET', refresh ? '/api/usage?refresh=true' : '/api/usage',
+        { timeoutMs: 150_000, retry: false, signal: controller.signal })
+      if (controller.signal.aborted) return
       last = res.agents
       setAgents(res.agents)
-      setError(null)
-    } catch (e) {
-      setError((e as Error).message || 'Request failed')
+    } catch {
+      if (!controller.signal.aborted) setError(true)
+    } finally {
+      if (!controller.signal.aborted) {
+        request.current = null
+        setLoading(false)
+      }
     }
-    setLoading(false)
   }
-  useEffect(() => { void load(false) }, [])
+  useEffect(() => {
+    let closed = false
+    queueMicrotask(() => { if (!closed) void load(false) })
+    return () => { closed = true; request.current?.abort(); request.current = null }
+  }, [])
 
-  return (
-    <div className="page">
-      <div className="page-inner">
-        <div className="routine-head">
-          <IconButton label="Back to Settings" onClick={() => navigate('/settings')}><ArrowLeft /></IconButton>
-          <h1 className="grow">Plan usage</h1>
-          {loading ? <span className="spinner" /> : <IconButton label="Check again" onClick={() => void load(true)}><ArrowClockwise /></IconButton>}
-        </div>
-        <p className="small muted">
-          How much of each agent's plan limits is used, in the agent's own words. Only an agent on its sign-in account has
-          plan limits; one on a profile is billed by its gateway. Checking costs no tokens.
-        </p>
-        {error && (
-          <div className="card">
-            <p className="small error-ink">Could not check: {error}</p>
-            <Button disabled={loading} onClick={() => void load(false)}>Try again</Button>
-          </div>
-        )}
-        {agents === null && loading && <div className="card muted">Asking the agents… this takes a few seconds.</div>}
-        {agents?.length === 0 && <div className="card muted">No agents are set up.</div>}
-        {agents?.map((a) => <AgentCard key={a.engine} agent={a} />)}
-      </div>
+  return <div className="page"><div className="page-inner usage-page">
+    <div className="routine-head">
+      <IconButton label="Back to Settings" onClick={() => navigate('/settings')}><ArrowLeft /></IconButton>
+      <h1 className="grow">Plan usage</h1>
+      <Button disabled={loading || !online} icon={loading ? <span className="spinner" /> : <ArrowClockwise />}
+        onClick={() => void load(true)}>Refresh</Button>
     </div>
-  )
+    <p role="status" className={'small ' + (error || !online ? 'error-ink' : 'muted')}>
+      {!online ? 'Offline' : error ? 'Refresh failed' : loading ? 'Checking usage…' :
+        agents?.length ? 'Usage since each limit last reset' : 'No agents available'}
+      {(error || !online) && agents?.length ? ' · Showing previous report' : ''}
+    </p>
+    {agents?.map(a => <AgentCard key={a.engine} agent={a} />)}
+  </div></div>
 }
 
-function AgentCard({ agent }: { agent: AgentUsage }) {
-  const checked = checkedAt(agent.checked_at)
-  const line = (() => {
-    switch (agent.state) {
-      case 'ok': return [agent.account, agent.command && `From its ${agent.command}`, checked].filter(Boolean).join(' · ')
-      case 'profile': return `Runs on ${agent.profile ? `the ${agent.profile} profile` : 'a profile'}: billed by that gateway, so no plan limits. Switch it to its sign-in account in the phone app (Settings > Agents) to see them.`
-      case 'signed_out': return 'Not signed in. Sign in from the phone app (Settings > Agents) to see its plan limits.'
-      case 'none': return ['This agent has no usage command, so Krewd cannot ask it.', checked].filter(Boolean).join(' · ')
-      default: return [agent.error || 'The check failed.', checked].filter(Boolean).join(' · ')
-    }
-  })()
-  return (
-    <div className="card">
-      <h2 className="title-s">{agent.name}</h2>
-      {line && <p className={`small ${agent.state === 'error' ? 'error-ink' : 'muted'}`}>{line}</p>}
-      {agent.text && <Markdown text={agent.text} />}
-    </div>
-  )
+function stamp(value?: string | null) {
+  if (!value || !Number.isFinite(Date.parse(value))) return null
+  return new Date(value).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
 }
 
-/** "Checked at 23:41" in this computer's time zone; null when unknown. */
-function checkedAt(iso?: string): string | null {
-  if (!iso) return null
-  const d = new Date(iso)
-  return Number.isNaN(d.getTime()) ? null : `Checked at ${d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+function Bars({ windows }: { windows: PlanWindow[] }) {
+  return windows.map(w => <div className={'quota-row' + (w.used_percent >= 85 ? ' near' : '')} key={w.minutes}>
+    <div>{windowName(w.minutes)} <ResetCountdown window={w} /><b>{w.used_percent}% used</b></div>
+    <progress max={100} value={w.used_percent} aria-label={windowName(w.minutes) + ' usage'} />
+    <span className="small muted">{stamp(w.resets_at) ? 'Resets ' + stamp(w.resets_at) : 'Reset unknown'}</span>
+  </div>)
+}
+
+function AgentCard({ agent: a }: { agent: AgentUsage }) {
+  const engines = useStore(s => s.engines)
+  const look = lookFor(a.engine, engines)
+  const checked = stamp(a.checked_at)
+  const note = a.state === 'profile' ? 'Billed by ' + (a.profile || 'the gateway')
+    : a.state === 'signed_out' ? 'Signed out' : a.state === 'none' ? 'No usage command available'
+    : a.state === 'error' ? a.error || 'Could not check usage'
+    : !a.accounts?.length && !a.windows?.length ? 'No plan limits reported' : ''
+  return <div className={'card usage-card ' + look.body}>
+    <div className="usage-title"><CrewFace look={look} state="idle" size={40} animate={false} />
+      <div><h2 className="title-s">{a.name}</h2>{checked && <span className="small muted">Checked {checked}</span>}</div>
+    </div>
+    {a.accounts?.length ? a.accounts.map(account => <section key={account.id}>
+      <div>{[account.email || 'Sign-in account', account.plan?.replace(/^./, c => c.toUpperCase())].filter(Boolean).join(' · ')}
+        {account.active && <b className="small">Active</b>}</div>
+      {account.expired || account.logged_in === false ? <span className="small muted">Signed out</span>
+        : account.usage?.windows.length ? <Bars windows={account.usage.windows} /> : <span className="small muted">Limits unavailable</span>}
+    </section>) : <>{a.account && <span>{a.account}</span>}<Bars windows={a.windows ?? []} /></>}
+    {note && <p className="small muted">{note}</p>}
+    {a.text && <details key={a.account}><summary>Full report</summary><Markdown text={a.text} /></details>}
+  </div>
 }

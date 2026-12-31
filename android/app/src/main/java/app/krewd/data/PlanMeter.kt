@@ -19,10 +19,10 @@ data class PlanLimit(val minutes: Int, val left: Int, val reset: Instant?) {
     }
 
     fun countdown(now: Instant): String? {
-        val mins = (Duration.between(now, reset ?: return null).seconds + 59) / 60
+        val mins = (Duration.between(now, reset ?: return null).toMillis() + 59_999) / 60_000
         return when {
             mins <= 0 -> "Reset due"
-            mins >= 1440 -> "in ${mins / 1440}d ${mins / 60 % 24}h"
+            mins >= 1440 -> "in ${mins / 1440}d ${mins / 60 % 24}h ${mins % 60}m"
             mins >= 60 -> "in ${mins / 60}h ${mins % 60}m"
             else -> "in ${mins}m"
         }

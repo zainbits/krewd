@@ -16,7 +16,7 @@ export function resetTime(window: PlanWindow, now: number) {
     : at - now >= 6 * 86400000 ? { month: 'short', day: 'numeric' } : { weekday: 'short' }
   const time = when.toLocaleString(undefined, { ...day, hour: 'numeric', minute: '2-digit' })
   const m = Math.ceil((at - now) / 60000)
-  const left = m <= 0 ? 'Reset due' : m >= 1440 ? `in ${Math.floor(m / 1440)}d ${Math.floor(m / 60) % 24}h`
+  const left = m <= 0 ? 'Reset due' : m >= 1440 ? `in ${Math.floor(m / 1440)}d ${Math.floor(m / 60) % 24}h ${m % 60}m`
     : m >= 60 ? `in ${Math.floor(m / 60)}h ${m % 60}m` : `in ${m}m`
   return { time, left }
 }

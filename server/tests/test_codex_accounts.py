@@ -155,7 +155,11 @@ async def test_accounts_are_added_switched_and_chats_follow(managed, tmp_path): 
         second = await sign_in(c, tmp_path, "two@example.com")
         assert emails(second) == [("one@example.com", True, True), ("two@example.com", False, True)]
         assert second["account"] == "one@example.com (plus)"
-        assert second["accounts"][1]["usage"]["windows"][0] == {**second["accounts"][1]["usage"]["windows"][0], "minutes": 300, "used_percent": 42}
+        assert all(a["usage"] is None for a in second["accounts"])
+        reports = (await c.get("/api/usage")).json()["agents"]
+        accounts = next(r["accounts"] for r in reports if r["engine"] == "cx")
+        assert [a["email"] for a in accounts] == ["one@example.com", "two@example.com"]
+        assert all(a["usage"]["windows"][0]["used_percent"] == 42 for a in accounts)
         assert "key" not in second["accounts"][1]
         two = second["accounts"][1]["id"]
         home = managed.accounts.home(managed.settings.engines["cx"], two)
@@ -323,3 +327,20 @@ async def test_manager_can_finish_on_old_account_without_an_ordinary_chat(manage
     managed.procs.pop(rt.slot)
     if ordinary:
         managed.procs.pop("cx")
+
+
+async def test_account_picker_never_requests_usage_and_report_coalesces(managed, tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    async with client(managed) as c:
+        await sign_in(c, tmp_path, "one@example.com")
+        managed.logins.status["cx"].pop("asked", None)
+        check = AsyncMock(wraps=managed._check_login)
+        monkeypatch.setattr(managed, "_check_login", check)
+        for _ in range(2):
+            assert (await codex(c))["accounts"][0]["usage"] is None
+        check.assert_not_awaited()
+        engine = managed.settings.engines["cx"]
+        first, second = await asyncio.gather(*(managed._usage_accounts(engine, True) for _ in range(2)))
+        assert first == second and first[0]["usage"]["windows"]
+        check.assert_awaited_once_with(engine, "main", full=True)

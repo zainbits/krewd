@@ -1,9 +1,19 @@
 package app.krewd.data
 
 import org.json.JSONObject
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.DateTimeParseException
 
 /** How much of one of the plan's limits is used: [minutes] is the window's length (300 is 5 hours, 10080 a week). */
-data class UsageWindow(val minutes: Int, val usedPercent: Int)
+data class UsageWindow(val minutes: Int, val usedPercent: Int, val resetsAt: Instant? = null) {
+    fun description(zone: ZoneId = ZoneId.systemDefault()): String {
+        val time = resetsAt?.atZone(zone)?.format(DateTimeFormatter.ofPattern("EEE, MMM d, h:mm a"))
+        val reset = if (time == null) "Reset unknown" else "Resets $time"
+        return "${windowName(minutes)}: $usedPercent% used\n$reset"
+    }
+}
 
 /**
  * One of an agent's sign-ins (Codex can have several, one of them [active]). [email] and [plan] are what the agent
@@ -33,13 +43,12 @@ data class AgentAccount(
         else -> listOfNotNull(label, plan?.let(::planName)).joinToString(" · ")
     }
 
-    /** The line under its name: the used limits, or why there are none. */
+    /** The account picker shows sign-in state only. */
     val status: String get() = when {
         loggedIn == null -> "Checking…"
         expired -> "The sign-in has expired"
         loggedIn == false -> "Signed out"
-        usage.isEmpty() -> "Signed in"
-        else -> usage.joinToString(" · ") { "${windowName(it.minutes)}: ${it.usedPercent}% used" }
+        else -> "Signed in"
     }
 
     companion object {
@@ -51,7 +60,14 @@ data class AgentAccount(
             plan = o.optStringOrNull("plan"),
             loggedIn = if (o.isNull("logged_in") || !o.has("logged_in")) null else o.optBoolean("logged_in"),
             expired = o.optBoolean("expired"),
-            usage = o.optJSONObject("usage")?.optJSONArray("windows").objects().map { UsageWindow(it.optInt("minutes"), it.optInt("used_percent")) },
+            usage = o.optJSONObject("usage")?.optJSONArray("windows").objects().map { window ->
+                val reset = try {
+                    window.optStringOrNull("resets_at")?.let(Instant::parse)
+                } catch (_: DateTimeParseException) {
+                    null
+                }
+                UsageWindow(window.optInt("minutes"), window.optInt("used_percent"), reset)
+            },
         )
     }
 }
